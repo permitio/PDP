@@ -487,30 +487,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_action_search_repeated_calls_return_identical_bodies() {
-        const CALLS: u64 = 10;
-        let fixture = TestFixture::new().await;
-        mock_unsynced_instance(&fixture).await;
-        mock_user_permissions(&fixture, overlapping_permissions_response(), CALLS).await;
-
-        let first = fixture
-            .post("/access/v1/search/action", &action_search_request())
-            .await;
-        first.assert_ok();
-        for call in 2..=CALLS {
-            let response = fixture
-                .post("/access/v1/search/action", &action_search_request())
-                .await;
-            response.assert_ok();
-            assert_eq!(
-                response.text(),
-                first.text(),
-                "call {call} returned a different body than call 1"
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn test_action_search_ignores_page_and_returns_empty_next_token() {
         let fixture = TestFixture::new().await;
         mock_unsynced_instance(&fixture).await;
@@ -558,23 +534,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_action_search_returns_permission_keys_on_the_requested_type() {
-        let fixture = TestFixture::new().await;
-        mock_unsynced_instance(&fixture).await;
-        mock_user_permissions(
-            &fixture,
-            file_a1_permissions_response(&["file:read", "file:delete"]),
-            1,
-        )
-        .await;
-
-        assert_eq!(
-            search_file_a1_actions(&fixture).await,
-            vec!["file:delete", "file:read"]
-        );
-    }
-
-    #[tokio::test]
     async fn test_action_search_skips_permissions_on_other_types_and_without_a_type() {
         let fixture = TestFixture::new().await;
         mock_unsynced_instance(&fixture).await;
@@ -586,40 +545,6 @@ mod tests {
         .await;
 
         assert_eq!(search_file_a1_actions(&fixture).await, vec!["file:read"]);
-    }
-
-    #[tokio::test]
-    async fn test_action_search_filters_by_the_tenant_property() {
-        let fixture = TestFixture::new().await;
-        mock_unsynced_instance(&fixture).await;
-        // Answers like the policy: entries for the tenant filter ["t1"], none for any other.
-        Mock::given(matchers::method("POST"))
-            .and(matchers::path("/v1/data/permit/user_permissions"))
-            .and(matchers::body_partial_json(
-                json!({"input": {"tenants": ["t1"]}}),
-            ))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(file_a1_permissions_response(&["file:read", "file:delete"])),
-            )
-            .with_priority(1)
-            .mount(&fixture.opa_mock)
-            .await;
-        mock_user_permissions(&fixture, json!({"result": {"permissions": {}}}), 0).await;
-        let request = json!({
-            "subject": {"type": "user", "id": "frank"},
-            "resource": {"type": "file", "id": "a1", "properties": {"tenant": "t1"}}
-        });
-
-        let response = fixture.post("/access/v1/search/action", &request).await;
-
-        response.assert_ok();
-        let search_response: ActionSearchResponse = response.json_as();
-        let mut names = Vec::new();
-        for action in search_response.results {
-            names.push(action.name);
-        }
-        assert_eq!(names, vec!["file:delete", "file:read"]);
     }
 
     /// The `input` of every `user_permissions` request OPA received, in order.

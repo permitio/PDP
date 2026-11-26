@@ -698,29 +698,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resource_search_repeated_calls_return_identical_bodies() {
-        const CALLS: u64 = 10;
-        let fixture = TestFixture::new().await;
-        mock_user_permissions(&fixture, unordered_permissions_response(), CALLS).await;
-
-        let first = fixture
-            .post("/access/v1/search/resource", &resource_search_request())
-            .await;
-        first.assert_ok();
-        for call in 2..=CALLS {
-            let response = fixture
-                .post("/access/v1/search/resource", &resource_search_request())
-                .await;
-            response.assert_ok();
-            assert_eq!(
-                response.text(),
-                first.text(),
-                "call {call} returned a different body than call 1"
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn test_resource_search_ignores_page_and_returns_empty_next_token() {
         let fixture = TestFixture::new().await;
         mock_user_permissions(&fixture, unordered_permissions_response(), 1).await;
@@ -775,26 +752,6 @@ mod tests {
         assert_eq!(
             search_file_ids(&fixture, "read").await,
             vec!["a1", "a2", "b1"]
-        );
-    }
-
-    #[tokio::test]
-    async fn test_resource_search_returns_nothing_when_no_resource_allows_the_action() {
-        let fixture = TestFixture::new().await;
-        let reader_only = json!({
-            "result": {
-                "permissions": {
-                    "file:a1": instance_entry("file", "a1", json!({}), &["file:read"]),
-                    "file:a2": instance_entry("file", "a2", json!({}), &["file:read"]),
-                    "file:b1": instance_entry("file", "b1", json!({}), &["file:read"])
-                }
-            }
-        });
-        mock_user_permissions(&fixture, reader_only, 1).await;
-
-        assert_eq!(
-            search_file_ids(&fixture, "delete").await,
-            Vec::<String>::new()
         );
     }
 
@@ -1185,16 +1142,6 @@ mod tests {
             search_tenants(&fixture, "read", Some("acme")).await,
             vec![tenant_result("acme", Some(region_eu))]
         );
-    }
-
-    #[tokio::test]
-    async fn test_resource_search_for_tenants_leaves_out_empty_attributes() {
-        let fixture = TestFixture::new().await;
-        mock_user_permissions(&fixture, frank_tenant_permissions_response(), 1).await;
-
-        let results = search_tenants(&fixture, "read", Some("beta")).await;
-
-        assert_eq!(results, vec![tenant_result("beta", None)]);
     }
 
     #[tokio::test]

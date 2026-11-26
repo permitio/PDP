@@ -57,3 +57,55 @@ pub async fn query_resource_instance_tenant(
         .next()
         .and_then(|row| row.tenant))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::TestFixture;
+    use serde_json::json;
+    use wiremock::{matchers, Mock, ResponseTemplate};
+
+    /// Looks up the tenant of doc:d1 against a mock OPA that expects exactly this query and
+    /// input once, and gives `answer`.
+    async fn lookup_doc_d1_tenant(answer: serde_json::Value) -> Option<String> {
+        let fixture = TestFixture::new().await;
+        Mock::given(matchers::method("POST"))
+            .and(matchers::path("/v1/query"))
+            .and(matchers::body_json(json!({
+                "query": "tenant := data.resource_instances[input.key].tenant",
+                "input": {"key": "doc:d1"}
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .expect(1)
+            .mount(&fixture.opa_mock)
+            .await;
+
+        let tenant = query_resource_instance_tenant(&fixture.state, "doc", "d1")
+            .await
+            .expect("the lookup succeeds");
+        fixture.opa_mock.verify().await;
+        tenant
+    }
+
+    #[tokio::test]
+    async fn test_tenant_lookup_sends_its_query_and_reads_the_tenant() {
+        let tenant = lookup_doc_d1_tenant(json!({"result": [{"tenant": "t1"}]})).await;
+
+        assert_eq!(tenant, Some("t1".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_tenant_lookup_reads_a_null_tenant_as_unknown() {
+        let tenant = lookup_doc_d1_tenant(json!({"result": [{"tenant": null}]})).await;
+
+        assert_eq!(tenant, None);
+    }
+
+    #[tokio::test]
+    async fn test_tenant_lookup_reads_no_result_as_unknown() {
+        // OPA leaves `result` out when the PDP has no such instance.
+        let tenant = lookup_doc_d1_tenant(json!({})).await;
+
+        assert_eq!(tenant, None);
+    }
+}

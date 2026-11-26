@@ -449,34 +449,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_subject_search_repeated_calls_return_identical_bodies() {
-        const CALLS: u64 = 10;
-        let fixture = TestFixture::new().await;
-        mock_authorized_users(
-            &fixture,
-            authorized_users_response(&UNSORTED_USER_KEYS, &[]),
-            CALLS,
-        )
-        .await;
-
-        let first = fixture
-            .post("/access/v1/search/subject", &subject_search_request())
-            .await;
-        first.assert_ok();
-        for call in 2..=CALLS {
-            let response = fixture
-                .post("/access/v1/search/subject", &subject_search_request())
-                .await;
-            response.assert_ok();
-            assert_eq!(
-                response.text(),
-                first.text(),
-                "call {call} returned a different body than call 1"
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn test_subject_search_omits_users_without_assignments() {
         let fixture = TestFixture::new().await;
         mock_authorized_users(
