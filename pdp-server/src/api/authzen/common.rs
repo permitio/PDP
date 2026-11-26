@@ -1,4 +1,3 @@
-use crate::api::authzen::errors::AuthZenError;
 use crate::api::authzen::schema::AuthZenResource;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -10,25 +9,14 @@ pub const TENANT_TYPE: &str = "__tenant";
 
 /// Reads a search request's `resource.properties.tenant`.
 ///
-/// Returns `None` when the property is absent.
-///
-/// # Errors
-///
-/// Returns an `invalid_request` (400) error when the property is not a JSON string.
-pub fn tenant_property(resource: &AuthZenResource) -> Result<Option<String>, AuthZenError> {
-    let Some(tenant) = resource
-        .properties
-        .as_ref()
-        .and_then(|properties| properties.get("tenant"))
-    else {
-        return Ok(None);
-    };
-    let serde_json::Value::String(tenant) = tenant else {
-        return Err(AuthZenError::invalid_request(
-            "resource.properties.tenant must be a string",
-        ));
-    };
-    Ok(Some(tenant.clone()))
+/// Returns `None` when the property is absent. A value that is not a JSON string is read as its
+/// JSON text, so `42` selects the tenant `42`.
+pub fn tenant_property(resource: &AuthZenResource) -> Option<String> {
+    let tenant = resource.properties.as_ref()?.get("tenant")?;
+    Some(match tenant {
+        serde_json::Value::String(tenant) => tenant.clone(),
+        other => other.to_string(),
+    })
 }
 
 /// Pagination request parameters. Search results are not paged: the PDP accepts this object,

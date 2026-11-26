@@ -19,8 +19,8 @@ use utoipa::ToSchema;
 pub struct ActionSearchRequest {
     /// Subject making the request
     pub subject: AuthZenSubject,
-    /// Resource being accessed. `properties.tenant`, when set, must be a string and limits
-    /// the search to that tenant.
+    /// Resource being accessed. `properties.tenant`, when set, limits the search to that
+    /// tenant; a value that is not a string is read as its JSON text.
     pub resource: AuthZenResource,
     /// Context for the evaluation
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,7 +58,7 @@ async fn resource_tenant(
     state: &AppState,
     resource: &AuthZenResource,
 ) -> Result<Option<String>, AuthZenError> {
-    if let Some(tenant) = tenant_property(resource)? {
+    if let Some(tenant) = tenant_property(resource) {
         return Ok(Some(tenant));
     }
     let Some(resource_key) = &resource.id else {
@@ -622,27 +622,51 @@ mod tests {
         assert_eq!(names, vec!["file:delete", "file:read"]);
     }
 
-    #[tokio::test]
-    async fn test_action_search_rejects_a_tenant_that_is_not_a_string() {
-        let fixture = TestFixture::new().await;
-        mock_unsynced_instance(&fixture).await;
-        mock_user_permissions(&fixture, json!({"result": {"permissions": {}}}), 0).await;
+    /// The `input` of every `user_permissions` request OPA received, in order.
+    async fn user_permissions_inputs(fixture: &TestFixture) -> Vec<serde_json::Value> {
+        let requests = fixture
+            .opa_mock
+            .received_requests()
+            .await
+            .unwrap_or_default();
+        let mut inputs = Vec::new();
+        for request in &requests {
+            if request.url.path() == "/v1/data/permit/user_permissions" {
+                let body: serde_json::Value = serde_json::from_slice(&request.body)
+                    .expect("user_permissions request body is JSON");
+                inputs.push(body["input"].clone());
+            }
+        }
+        inputs
+    }
 
-        for tenant in [json!(7), json!(null), json!(["t1"]), json!({"key": "t1"})] {
+    #[tokio::test]
+    async fn test_action_search_sends_a_tenant_that_is_not_a_string_as_its_text() {
+        let fixture = TestFixture::new().await;
+        mock_user_permissions(&fixture, json!({"result": {"permissions": {}}}), 4).await;
+
+        for tenant in [json!(42), json!(null), json!(["t1"]), json!({"key": "t1"})] {
             let request = json!({
                 "subject": {"type": "user", "id": "frank"},
                 "resource": {"type": "file", "id": "a1", "properties": {"tenant": tenant}}
             });
-
             let response = fixture.post("/access/v1/search/action", &request).await;
-
-            response.assert_status(http::StatusCode::BAD_REQUEST);
-            assert_eq!(
-                response.text(),
-                "resource.properties.tenant must be a string",
-                "tenant {tenant}"
-            );
+            response.assert_ok();
         }
+
+        let mut sent_tenants = Vec::new();
+        for input in user_permissions_inputs(&fixture).await {
+            sent_tenants.push(input["tenants"].clone());
+        }
+        assert_eq!(
+            sent_tenants,
+            vec![
+                json!(["42"]),
+                json!(["null"]),
+                json!(["[\"t1\"]"]),
+                json!(["{\"key\":\"t1\"}"]),
+            ]
+        );
     }
 
     fn tenant_role_entry(tenant: &str, permissions: &[&str]) -> serde_json::Value {
@@ -758,19 +782,7 @@ mod tests {
         let response = search_alice_actions(&fixture, json!({"type": "doc", "id": "ghost"})).await;
 
         assert_eq!(action_names(&response), Vec::<String>::new());
-        let requests = fixture
-            .opa_mock
-            .received_requests()
-            .await
-            .unwrap_or_default();
-        let mut user_permissions_inputs = Vec::new();
-        for request in &requests {
-            if request.url.path() == "/v1/data/permit/user_permissions" {
-                let body: serde_json::Value = serde_json::from_slice(&request.body)
-                    .expect("user_permissions request body is JSON");
-                user_permissions_inputs.push(body["input"].clone());
-            }
-        }
+        let user_permissions_inputs = user_permissions_inputs(&fixture).await;
         assert_eq!(user_permissions_inputs.len(), 1);
         let input = &user_permissions_inputs[0];
         assert_eq!(input["resource_types"], json!(["doc"]));

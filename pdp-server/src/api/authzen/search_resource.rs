@@ -20,8 +20,8 @@ pub struct ResourceSearchRequest {
     pub subject: AuthZenSubject,
     /// Action being performed
     pub action: AuthZenAction,
-    /// Resource type to filter by. `properties.tenant`, when set, must be a string and limits
-    /// the search to that tenant.
+    /// Resource type to filter by. `properties.tenant`, when set, limits the search to that
+    /// tenant; a value that is not a string is read as its JSON text.
     pub resource: AuthZenResource,
     /// Context for the evaluation
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,10 +102,7 @@ pub async fn search_resource_handler(
     let resource_type = request.resource.r#type.clone();
     let action = request.action.name.clone();
     let searching_tenants = resource_type == TENANT_TYPE;
-    let tenant = match tenant_property(&request.resource) {
-        Ok(tenant) => tenant,
-        Err(authzen_error) => return authzen_error.into_response(),
-    };
+    let tenant = tenant_property(&request.resource);
     let query = user_permissions_query(request, tenant.clone());
 
     // Query OPA using the existing function
@@ -848,12 +845,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resource_search_rejects_a_tenant_that_is_not_a_string() {
+    async fn test_resource_search_sends_a_tenant_that_is_not_a_string_as_its_text() {
         let fixture = TestFixture::new().await;
-        mock_user_permissions(&fixture, json!({"result": {"permissions": {}}}), 0).await;
+        mock_user_permissions(&fixture, json!({"result": {"permissions": {}}}), 4).await;
 
         for tenant in [
-            json!(7),
+            json!(42),
             json!(null),
             json!(["tenant1"]),
             json!({"key": "tenant1"}),
@@ -863,16 +860,23 @@ mod tests {
                 "action": {"name": "read"},
                 "resource": {"type": "file", "properties": {"tenant": tenant}}
             });
-
             let response = fixture.post("/access/v1/search/resource", &request).await;
-
-            response.assert_status(http::StatusCode::BAD_REQUEST);
-            assert_eq!(
-                response.text(),
-                "resource.properties.tenant must be a string",
-                "tenant {tenant}"
-            );
+            response.assert_ok();
         }
+
+        let mut sent_tenants = Vec::new();
+        for input in user_permissions_inputs(&fixture).await {
+            sent_tenants.push(input["tenants"].clone());
+        }
+        assert_eq!(
+            sent_tenants,
+            vec![
+                json!(["42"]),
+                json!(["null"]),
+                json!(["[\"tenant1\"]"]),
+                json!(["{\"key\":\"tenant1\"}"]),
+            ]
+        );
     }
 
     fn tenant_role_entry(
