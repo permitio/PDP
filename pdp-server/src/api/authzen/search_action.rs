@@ -1,4 +1,6 @@
-use crate::api::authzen::common::{tenant_property, PageRequest, PageResponse, TENANT_TYPE};
+use crate::api::authzen::common::{
+    tenant_key_of, tenant_property, PageRequest, PageResponse, TENANT_TYPE,
+};
 use crate::api::authzen::errors::AuthZenError;
 use crate::api::authzen::schema::{AuthZenAction, AuthZenResource, AuthZenSubject};
 use crate::opa_client::resource_instances::query_resource_instance_tenant;
@@ -43,8 +45,10 @@ pub struct ActionSearchResponse {
     /// resource type. A resource that is not synced to the PDP and has no `properties.tenant`
     /// returns no actions.
     ///
-    /// For a `__tenant` resource the tenant is its `id`, and the results are every permission
-    /// key in the subject's `user_permissions` entry for that tenant, on any resource type.
+    /// For a `__tenant` resource the tenant is its `id`, given as `<key>` or `__tenant:<key>`,
+    /// and the results are every permission key in the subject's `user_permissions` entry for
+    /// that tenant, on any resource type. Without an `id`, they are every permission key in the
+    /// subject's tenant entries, of the tenant in `properties.tenant` when it is given.
     ///
     /// With a `resource.id`, only grants on that resource and on its tenant count. Without one,
     /// the results are the union of the actions on every resource of the type that OPA lists
@@ -62,54 +66,65 @@ pub struct ActionSearchResponse {
     pub context: Option<HashMap<String, serde_json::Value>>,
 }
 
-/// The tenant of the searched resource: the id of a `__tenant` resource, otherwise
+/// The searched resource's key: its `id`, with a `__tenant:` prefix removed for a `__tenant`
+/// resource, so that `t1` and `__tenant:t1` name the same tenant.
+fn resource_key(resource: &AuthZenResource) -> Option<&str> {
+    let id = resource.id.as_deref()?;
+    if resource.r#type == TENANT_TYPE {
+        return Some(tenant_key_of(id).unwrap_or(id));
+    }
+    Some(id)
+}
+
+/// The tenant of the searched resource: the key of a `__tenant` resource, otherwise
 /// `resource.properties.tenant` when it is given, otherwise the tenant of the resource instance
 /// synced to the PDP. `None` when none is known.
 async fn resource_tenant(
     state: &AppState,
     resource: &AuthZenResource,
 ) -> Result<Option<String>, AuthZenError> {
-    if resource.r#type == TENANT_TYPE && resource.id.is_some() {
-        return Ok(resource.id.clone());
+    let resource_type = &resource.r#type;
+    let resource_key = resource_key(resource);
+    if resource_type == TENANT_TYPE {
+        if let Some(tenant) = resource_key {
+            return Ok(Some(tenant.to_string()));
+        }
     }
     if let Some(tenant) = tenant_property(resource) {
         return Ok(Some(tenant));
     }
-    let Some(resource_key) = &resource.id else {
+    let Some(resource_key) = resource_key else {
         return Ok(None);
     };
-    query_resource_instance_tenant(state, &resource.r#type, resource_key)
+    query_resource_instance_tenant(state, resource_type, resource_key)
         .await
         .map_err(|err| {
             // AuthZenError::from logs the error itself.
             log::error!(
-                "Failed to look up the tenant of resource type {:?}, id {resource_key:?} for an \
-                 AuthZen action search",
-                resource.r#type
+                "Failed to look up the tenant of resource type {resource_type:?}, id \
+                 {resource_key:?} for an AuthZen action search"
             );
             AuthZenError::from(err)
         })
 }
 
+/// `resource_opa_key` is the resource's `<type>:<key>`, the form user_permissions takes
+/// resources in. For a `__tenant` resource it is `__tenant:<key>`, the form it matches tenants
+/// by.
 fn user_permissions_query(
     req: ActionSearchRequest,
     tenant: Option<String>,
+    resource_opa_key: Option<String>,
 ) -> UserPermissionsQuery {
-    let resource_type = req.resource.r#type;
-    // user_permissions takes resources as `<type>:<key>`, which for a `__tenant` resource is
-    // the `__tenant:<key>` form it matches tenants by.
-    let resources = req
-        .resource
-        .id
-        .map(|id| vec![format!("{resource_type}:{id}")]);
-    let mut resource_types = vec![resource_type];
-    if tenant.is_some() && resource_types[0] != TENANT_TYPE {
+    let searching_tenant = req.resource.r#type == TENANT_TYPE;
+    let mut resource_types = vec![req.resource.r#type];
+    if tenant.is_some() && !searching_tenant {
         resource_types.push(TENANT_TYPE.to_string());
     }
     UserPermissionsQuery {
         user: req.subject.into(),
         tenants: tenant.map(|tenant| vec![tenant]),
-        resources,
+        resources: resource_opa_key.map(|key| vec![key]),
         resource_types: Some(resource_types),
         context: Some(req.context.unwrap_or_default()),
     }
@@ -143,15 +158,13 @@ pub async fn search_action_handler(
         Err(authzen_error) => return authzen_error.into_response(),
     };
     // With an id, only the resource's own entry and its tenant's entry describe it.
-    let resource_opa_key = request
-        .resource
-        .id
-        .as_ref()
-        .map(|id| format!("{resource_type}:{id}"));
+    let resource_opa_key =
+        resource_key(&request.resource).map(|key| format!("{resource_type}:{key}"));
     let tenant_opa_key = tenant
         .as_ref()
         .map(|tenant| format!("{TENANT_TYPE}:{tenant}"));
-    let user_permissions_query = user_permissions_query(request, tenant.clone());
+    let user_permissions_query =
+        user_permissions_query(request, tenant.clone(), resource_opa_key.clone());
 
     // Query user permissions using the existing client
     let permissions_map = match query_user_permissions(&state, &user_permissions_query).await {
@@ -186,7 +199,10 @@ pub async fn search_action_handler(
             }
         }
         if searching_tenant {
-            action_names.extend(result.permissions.iter().cloned());
+            // Only `__tenant:<key>` entries describe tenants.
+            if tenant_key_of(opa_key).is_some() {
+                action_names.extend(result.permissions.iter().cloned());
+            }
             continue;
         }
         for permission in &result.permissions {
@@ -697,6 +713,16 @@ mod tests {
         })
     }
 
+    /// Mounts a mock OPA ad-hoc query endpoint that fails the test if it is called.
+    async fn mock_no_ad_hoc_query(fixture: &TestFixture) {
+        Mock::given(matchers::method("POST"))
+            .and(matchers::path("/v1/query"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&fixture.opa_mock)
+            .await;
+    }
+
     /// Mounts a mock OPA lookup of the synced instance `key`'s tenant.
     async fn mock_instance_tenant_lookup(
         fixture: &TestFixture,
@@ -840,6 +866,7 @@ mod tests {
     async fn test_action_search_on_a_tenant_lists_every_permission_in_its_entry() {
         for resource in [
             json!({"type": "__tenant", "id": "t1"}),
+            json!({"type": "__tenant", "id": "__tenant:t1"}),
             json!({"type": "__tenant", "id": "t1", "properties": {"tenant": "t1"}}),
         ] {
             let fixture = TestFixture::new().await;
@@ -857,12 +884,7 @@ mod tests {
                 .expect(1)
                 .mount(&fixture.opa_mock)
                 .await;
-            Mock::given(matchers::method("POST"))
-                .and(matchers::path("/v1/query"))
-                .respond_with(ResponseTemplate::new(500))
-                .expect(0)
-                .mount(&fixture.opa_mock)
-                .await;
+            mock_no_ad_hoc_query(&fixture).await;
 
             let response = search_alice_actions(&fixture, resource.clone()).await;
 
@@ -880,6 +902,28 @@ mod tests {
             );
             fixture.opa_mock.verify().await;
         }
+    }
+
+    #[tokio::test]
+    async fn test_action_search_on_tenants_without_an_id_lists_only_tenant_entries() {
+        let fixture = TestFixture::new().await;
+        let permissions = json!({"result": {"permissions": {
+            "__tenant:t1": tenant_role_entry("t1", &["doc:read"]),
+            "__tenant:t2": tenant_role_entry("t2", &["file:write"]),
+            "doc:d1": {
+                "permissions": ["doc:delete"],
+                "resource": {"attributes": {}, "key": "d1", "type": "doc"},
+                "roles": ["owner"],
+                "tenant": {"attributes": {}, "key": "t1", "type": "__tenant"}
+            }
+        }}});
+        mock_user_permissions(&fixture, permissions, 1).await;
+        mock_no_ad_hoc_query(&fixture).await;
+
+        let response = search_alice_actions(&fixture, json!({"type": "__tenant"})).await;
+
+        assert_eq!(action_names(&response), vec!["doc:read", "file:write"]);
+        fixture.opa_mock.verify().await;
     }
 
     #[tokio::test]

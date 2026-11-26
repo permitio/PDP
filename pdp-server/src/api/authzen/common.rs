@@ -7,6 +7,11 @@ use utoipa::ToSchema;
 /// the query's `resource_types`.
 pub const TENANT_TYPE: &str = "__tenant";
 
+/// The tenant key in `__tenant:<tenant key>`, or `None` when `key` has no `__tenant:` prefix.
+pub fn tenant_key_of(key: &str) -> Option<&str> {
+    key.strip_prefix(TENANT_TYPE)?.strip_prefix(':')
+}
+
 /// Reads a search request's `resource.properties.tenant`.
 ///
 /// Returns `None` when the property is absent. A value that is not a JSON string is read as its

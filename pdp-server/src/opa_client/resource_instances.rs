@@ -10,9 +10,9 @@ pub(crate) const RESOURCE_INSTANCE_TENANT_QUERY: &str =
     "tenant := data.resource_instances[input.key].tenant";
 
 #[derive(Serialize)]
-struct QueryRequest<I> {
+struct TenantQueryRequest<'a> {
     query: &'static str,
-    input: I,
+    input: TenantQueryInput<'a>,
 }
 
 #[derive(Serialize)]
@@ -21,10 +21,10 @@ struct TenantQueryInput<'a> {
 }
 
 #[derive(Deserialize)]
-struct QueryResponse<R> {
+struct TenantQueryResponse {
     /// OPA leaves `result` out when nothing matches.
-    #[serde(default = "Vec::new")]
-    result: Vec<R>,
+    #[serde(default)]
+    result: Vec<TenantRow>,
 }
 
 #[derive(Deserialize)]
@@ -45,11 +45,11 @@ pub async fn query_resource_instance_tenant(
     resource_key: &str,
 ) -> Result<Option<String>, ForwardingError> {
     let key = format!("{resource_type}:{resource_key}");
-    let request = QueryRequest {
+    let request = TenantQueryRequest {
         query: RESOURCE_INSTANCE_TENANT_QUERY,
         input: TenantQueryInput { key: &key },
     };
-    let response: QueryResponse<TenantRow> =
+    let response: TenantQueryResponse =
         send_raw_request_to_opa(state, "/v1/query", &request).await?;
     Ok(response
         .result
