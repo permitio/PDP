@@ -612,14 +612,8 @@ mod tests {
         let logs = LogCapture::start();
 
         assert_eq!(search_file_a1_actions(&fixture).await, vec!["file:read"]);
-        let mut warnings = Vec::new();
-        for line in logs.lines() {
-            if line.starts_with("WARN") {
-                warnings.push(line);
-            }
-        }
         assert_eq!(
-            warnings,
+            logs.warnings(),
             vec![
                 "WARN Ignoring 1 permission(s) from OPA user_permissions that are not \
                  <resource type>:<action>"
@@ -660,20 +654,9 @@ mod tests {
 
     /// The `input` of every `user_permissions` request OPA received, in order.
     async fn user_permissions_inputs(fixture: &TestFixture) -> Vec<serde_json::Value> {
-        let requests = fixture
-            .opa_mock
-            .received_requests()
+        fixture
+            .opa_request_inputs("/v1/data/permit/user_permissions")
             .await
-            .unwrap_or_default();
-        let mut inputs = Vec::new();
-        for request in &requests {
-            if request.url.path() == "/v1/data/permit/user_permissions" {
-                let body: serde_json::Value = serde_json::from_slice(&request.body)
-                    .expect("user_permissions request body is JSON");
-                inputs.push(body["input"].clone());
-            }
-        }
-        inputs
     }
 
     #[tokio::test]

@@ -1,4 +1,6 @@
-use crate::api::authzen::common::{tenant_property, PageRequest, PageResponse, TENANT_TYPE};
+use crate::api::authzen::common::{
+    tenant_key_of, tenant_property, PageRequest, PageResponse, TENANT_TYPE,
+};
 use crate::api::authzen::errors::AuthZenError;
 use crate::api::authzen::schema::{AuthZenAction, AuthZenResource, AuthZenSubject};
 use crate::opa_client::user_permissions::{query_user_permissions, UserPermissionsQuery};
@@ -34,11 +36,11 @@ pub struct ResourceSearchRequest {
 /// AuthZen Resource Search Response - contains list of resources a subject can access
 #[derive(Debug, Serialize, Deserialize, ToSchema, Clone, PartialEq)]
 pub struct ResourceSearchResponse {
-    /// Resources on which the subject can perform the action, one per type and id, sorted by
-    /// type, then id, comparing strings by code point.
+    /// Resources of the requested type on which the subject can perform the action, one per
+    /// id, sorted by id, comparing strings by code point.
     ///
-    /// A tenant-level role does not list the resources of its tenant: the results are the
-    /// resources that OPA's `user_permissions` lists for the subject.
+    /// A tenant-level role alone does not make a resource a result: the results are the
+    /// resources whose own entry in OPA's `user_permissions` grants the action.
     ///
     /// Resources granted only by ABAC rules are listed when the request's `context` has
     /// `enable_abac_user_permissions: true`, and are returned without properties.
@@ -123,7 +125,8 @@ pub async fn search_resource_handler(
     // one (the first by OPA key) supplies the properties every time.
     let permissions: BTreeMap<_, _> = permissions.into_iter().collect();
 
-    // Keyed by (type, id): one result per resource, sorted by type, then id.
+    // Keyed by (type, id): one result per resource. Every result has the requested type, so
+    // they are sorted by id.
     let mut unique_resources = BTreeMap::new();
     // OPA lists permissions as `<resource type>:<action>`.
     let required_permission = format!("{resource_type}:{action}");
@@ -143,16 +146,18 @@ pub async fn search_resource_handler(
             // A `__tenant` search lists the tenants in which the subject holds a tenant-level
             // role, whatever the action, so a caller must not gate an action on it. Only
             // `__tenant:<key>` entries describe tenants, and the result is the entry's `tenant`.
-            let is_tenant_entry = opa_key
-                .strip_prefix(TENANT_TYPE)
-                .is_some_and(|rest| rest.starts_with(':'));
-            if !is_tenant_entry {
+            if tenant_key_of(&opa_key).is_none() {
                 continue;
             }
             let Some(tenant_details) = perm.tenant.filter(|details| !details.key.is_empty()) else {
                 unparsable_entries += 1;
                 continue;
             };
+            // A tenant where the subject holds no role is not listed.
+            let holds_a_role = perm.roles.is_some_and(|roles| !roles.is_empty());
+            if !holds_a_role {
+                continue;
+            }
             unique_resources
                 .entry((TENANT_TYPE.to_string(), tenant_details.key.clone()))
                 .or_insert_with(|| AuthZenResource {
@@ -593,13 +598,14 @@ mod tests {
     /// A `user_permissions` OPA result whose entries are in no particular order. Ids such as
     /// `doc-10` and `Doc-9` sort by code point, not by number or case. `document:shared`
     /// appears under three OPA keys with different attributes. `folder:doc-1` is of another
-    /// type. The tenant-level entry has no resource and grants an action other than `can_read`.
+    /// type and carries `document:can_read`. The tenant-level entry has no resource and grants
+    /// an action other than `can_read`.
     fn unordered_permissions_response() -> serde_json::Value {
         json!({
             "result": {
                 "permissions": {
                     "document:doc-2": permission_entry("document", "doc-2", json!({})),
-                    "folder:doc-1": permission_entry("folder", "doc-1", json!({})),
+                    "folder:doc-1": instance_entry("folder", "doc-1", json!({}), &["document:can_read"]),
                     "document:doc-10": permission_entry("document", "doc-10", json!({})),
                     "shared-copy-b": permission_entry("document", "shared", json!({"copy": "b"})),
                     "document:Doc-9": permission_entry("document", "Doc-9", json!({})),
@@ -643,7 +649,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resource_search_sorts_results_by_type_then_id() {
+    async fn test_resource_search_sorts_results_by_id() {
         let fixture = TestFixture::new().await;
         mock_user_permissions(&fixture, unordered_permissions_response(), 1).await;
 
@@ -877,27 +883,16 @@ mod tests {
 
     /// The `input` of every `user_permissions` request OPA received, in order.
     async fn user_permissions_inputs(fixture: &TestFixture) -> Vec<serde_json::Value> {
-        let requests = fixture
-            .opa_mock
-            .received_requests()
+        fixture
+            .opa_request_inputs("/v1/data/permit/user_permissions")
             .await
-            .unwrap_or_default();
-        let mut inputs = Vec::new();
-        for request in &requests {
-            if request.url.path() == "/v1/data/permit/user_permissions" {
-                let body: serde_json::Value = serde_json::from_slice(&request.body)
-                    .expect("user_permissions request body is JSON");
-                inputs.push(body["input"].clone());
-            }
-        }
-        inputs
     }
 
     #[tokio::test]
     async fn test_resource_search_never_lists_a_tenant_row_for_another_type() {
         let fixture = TestFixture::new().await;
         let permissions = json!({"result": {"permissions": {
-            "__tenant:t1": tenant_role_entry("t1", json!({}), &["__tenant:read"]),
+            "__tenant:t1": tenant_role_entry("t1", json!({}), &["doc:read"]),
             "doc:d-public": {
                 "permissions": ["doc:read"],
                 "resource": {"attributes": {"public": true}, "key": "d-public", "type": "doc"},
@@ -910,13 +905,15 @@ mod tests {
         assert_eq!(search_doc_ids(&fixture, "read").await, vec!["d-public"]);
     }
 
-    /// A doc search for `read` whose OPA answer is one `__tenant:t1` entry with `roles` that
-    /// carries `doc:read`.
-    async fn assert_tenant_entry_lists_no_docs_and_queries_nothing(roles: &[&str]) {
+    #[tokio::test]
+    async fn test_resource_search_tenant_entry_without_roles_lists_no_instances_and_queries_nothing(
+    ) {
         let fixture = TestFixture::new().await;
+        // A `__tenant` entry that grants `doc:read` lists no doc, and the search makes no
+        // ad-hoc query.
         let permissions = json!({"result": {"permissions": {"__tenant:t1": {
             "permissions": ["doc:read", "doc:write"],
-            "roles": roles,
+            "roles": [],
             "tenant": {"attributes": {}, "key": "t1", "type": "__tenant"}
         }}}});
         mock_user_permissions(&fixture, permissions, 1).await;
@@ -924,18 +921,6 @@ mod tests {
 
         assert_eq!(search_doc_ids(&fixture, "read").await, Vec::<String>::new());
         fixture.opa_mock.verify().await;
-    }
-
-    // Tenant expansion removed per review.
-    #[tokio::test]
-    async fn test_resource_search_tenant_entry_without_roles_lists_no_instances_and_queries_nothing(
-    ) {
-        assert_tenant_entry_lists_no_docs_and_queries_nothing(&[]).await;
-    }
-
-    #[tokio::test]
-    async fn test_resource_search_tenant_entry_with_roles_lists_no_instances_and_queries_nothing() {
-        assert_tenant_entry_lists_no_docs_and_queries_nothing(&["editor"]).await;
     }
 
     #[tokio::test]
@@ -1181,6 +1166,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_resource_search_for_tenants_does_not_list_a_tenant_where_the_subject_holds_no_role(
+    ) {
+        let fixture = TestFixture::new().await;
+        let permissions = json!({
+            "result": {
+                "permissions": {
+                    "__tenant:t1": tenant_role_entry("t1", json!({}), &[]),
+                    "__tenant:t2": {
+                        "permissions": [],
+                        "roles": [],
+                        "tenant": {"attributes": {}, "key": "t2", "type": "__tenant"}
+                    },
+                    "__tenant:t3": {
+                        "permissions": ["doc:read"],
+                        "tenant": {"attributes": {}, "key": "t3", "type": "__tenant"}
+                    }
+                }
+            }
+        });
+        mock_user_permissions(&fixture, permissions, 1).await;
+
+        assert_eq!(
+            search_tenants(&fixture, "read", None).await,
+            vec![tenant_result("t1", None)]
+        );
+    }
+
+    #[tokio::test]
     async fn test_resource_search_for_tenants_skips_and_counts_entries_without_a_tenant_key() {
         let fixture = TestFixture::new().await;
         let permissions = json!({
@@ -1199,14 +1212,8 @@ mod tests {
             search_tenants(&fixture, "read", None).await,
             vec![tenant_result("t1", None)]
         );
-        let mut warnings = Vec::new();
-        for line in logs.lines() {
-            if line.starts_with("WARN") {
-                warnings.push(line);
-            }
-        }
         assert_eq!(
-            warnings,
+            logs.warnings(),
             vec![
                 "WARN Ignoring 2 user_permissions entr(ies) from OPA that have no resource and a \
                  key that is not <resource type>:<resource key>, or no tenant key"

@@ -521,6 +521,20 @@ impl TestFixture {
             .mount(&self.opa_mock)
             .await;
     }
+
+    /// The `input` of every request the mock OPA received on `path`, in order.
+    pub async fn opa_request_inputs(&self, path: &str) -> Vec<serde_json::Value> {
+        let requests = self.opa_mock.received_requests().await.unwrap_or_default();
+        requests
+            .iter()
+            .filter(|request| request.url.path() == path)
+            .map(|request| {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&request.body).expect("OPA request body is JSON");
+                body["input"].clone()
+            })
+            .collect()
+    }
 }
 
 /// Response from a test request that provides convenient access to status and JSON body.
@@ -770,6 +784,13 @@ impl LogCapture {
     /// Each line collected so far, as "LEVEL message".
     pub fn lines(&self) -> Vec<String> {
         CAPTURED_LOG_LINES.with_borrow(|lines| lines.clone().unwrap_or_default())
+    }
+
+    /// Each WARN line collected so far, as "WARN message".
+    pub fn warnings(&self) -> Vec<String> {
+        let mut lines = self.lines();
+        lines.retain(|line| line.starts_with("WARN"));
+        lines
     }
 }
 
