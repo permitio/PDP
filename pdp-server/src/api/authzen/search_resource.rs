@@ -36,21 +36,22 @@ pub struct ResourceSearchRequest {
 /// AuthZen Resource Search Response - contains list of resources a subject can access
 #[derive(Debug, Serialize, Deserialize, ToSchema, Clone, PartialEq)]
 pub struct ResourceSearchResponse {
-    /// Resources of the requested type on which the subject can perform the action, one per
-    /// id, sorted by id, comparing strings by code point.
+    /// Results are one per id, sorted by id, comparing strings by code point.
     ///
-    /// A tenant-level role alone does not make a resource a result: the results are the
-    /// resources whose own entry in OPA's `user_permissions` grants the action.
-    ///
-    /// Resources granted only by ABAC rules are listed when the request's `context` has
-    /// `enable_abac_user_permissions: true`, and are returned without properties.
+    /// For a type other than `__tenant`, the results are the resources of that type on which the
+    /// subject can perform the action. A tenant-level role alone does not make a resource a
+    /// result: the results are the resources whose own entry in OPA's `user_permissions` grants
+    /// the action. Resources granted only by ABAC rules are listed when the request's `context`
+    /// has `enable_abac_user_permissions: true`, and are returned without properties.
     ///
     /// A search for the `__tenant` type returns every tenant synced to the PDP that OPA's
-    /// `user_permissions` lists for the subject, whether the subject holds a tenant-level role
-    /// there or is only a member, whatever the requested action, with the tenant's key as `id`
-    /// and its attributes as `properties` (left out when empty). A tenant where the subject holds
-    /// only a resource-instance role is not returned. A returned tenant need not evaluate to
-    /// `decision: true` for the action, so a caller must not gate an action on these results.
+    /// `user_permissions` lists for the subject, whatever the requested action, with the
+    /// tenant's key as `id` and its attributes as `properties` (left out when empty). A tenant
+    /// where the subject holds a tenant-level role is listed. A tenant where the subject is only
+    /// a member is listed when the PDP's role data includes that membership. A tenant where the
+    /// subject holds only a resource-instance role is not returned. A returned tenant need not
+    /// evaluate to `decision: true` for the action, so a caller must not gate an action on these
+    /// results.
     pub results: Vec<AuthZenResource>,
     /// Pagination information
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,9 +144,11 @@ pub async fn search_resource_handler(
             }
         }
         if searching_tenants {
-            // A `__tenant` search lists the subject's tenants, a tenant-level role or not,
-            // whatever the action, so a caller must not gate an action on it. Only
-            // `__tenant:<key>` entries describe tenants, and the result is the entry's `tenant`.
+            // A `__tenant` search lists every tenant OPA has an entry for, whatever the action,
+            // so a caller must not gate an action on it. That is each tenant where the subject
+            // holds a tenant-level role, and each where the subject is only a member when the
+            // PDP's role data includes that membership. Only `__tenant:<key>` entries describe
+            // tenants, and the result is the entry's `tenant`.
             if tenant_key_of(&opa_key).is_none() {
                 continue;
             }

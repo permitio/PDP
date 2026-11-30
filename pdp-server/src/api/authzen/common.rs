@@ -2,9 +2,9 @@ use crate::api::authzen::schema::AuthZenResource;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-/// The resource type of tenant-level roles in OPA's user_permissions. Their entries are keyed
-/// `__tenant:<tenant key>` and have no `resource`. OPA returns them only when this type is in
-/// the query's `resource_types`.
+/// The resource type of the subject's tenants in OPA's user_permissions. Their entries are keyed
+/// `__tenant:<tenant key>`, hold the subject's tenant-level roles there (which may be none), and
+/// have no `resource`. OPA returns them only when this type is in the query's `resource_types`.
 pub const TENANT_TYPE: &str = "__tenant";
 
 /// The tenant key in `__tenant:<tenant key>`, or `None` when `key` has no `__tenant:` prefix.
