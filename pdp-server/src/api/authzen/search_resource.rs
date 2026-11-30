@@ -904,16 +904,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resource_search_tenant_entry_without_roles_lists_no_instances_and_queries_nothing(
-    ) {
+    async fn test_resource_search_lists_no_instance_from_a_tenant_entry_and_queries_nothing() {
         let fixture = TestFixture::new().await;
         // A `__tenant` entry that grants `doc:read` lists no doc, and the search makes no
         // ad-hoc query.
-        let permissions = json!({"result": {"permissions": {"__tenant:t1": {
-            "permissions": ["doc:read", "doc:write"],
-            "roles": [],
-            "tenant": {"attributes": {}, "key": "t1", "type": "__tenant"}
-        }}}});
+        let permissions = json!({"result": {"permissions": {
+            "__tenant:t1": tenant_role_entry("t1", json!({}), &["doc:read", "doc:write"]),
+        }}});
         mock_user_permissions(&fixture, permissions, 1).await;
         mock_no_ad_hoc_query(&fixture).await;
 
