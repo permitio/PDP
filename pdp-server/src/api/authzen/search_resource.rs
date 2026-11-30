@@ -45,12 +45,12 @@ pub struct ResourceSearchResponse {
     /// Resources granted only by ABAC rules are listed when the request's `context` has
     /// `enable_abac_user_permissions: true`, and are returned without properties.
     ///
-    /// A search for the `__tenant` type returns every tenant synced to the PDP in which the
-    /// subject holds a tenant-level role, whatever the requested action, with the tenant's key as
-    /// `id` and its attributes as `properties` (left out when empty). A tenant where the subject
-    /// is only a member, or holds only a resource-instance role, is not returned. A returned
-    /// tenant need not evaluate to `decision: true` for the action, so a caller must not gate an
-    /// action on these results.
+    /// A search for the `__tenant` type returns every tenant synced to the PDP that OPA's
+    /// `user_permissions` lists for the subject, whether the subject holds a tenant-level role
+    /// there or is only a member, whatever the requested action, with the tenant's key as `id`
+    /// and its attributes as `properties` (left out when empty). A tenant where the subject holds
+    /// only a resource-instance role is not returned. A returned tenant need not evaluate to
+    /// `decision: true` for the action, so a caller must not gate an action on these results.
     pub results: Vec<AuthZenResource>,
     /// Pagination information
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,8 +143,8 @@ pub async fn search_resource_handler(
             }
         }
         if searching_tenants {
-            // A `__tenant` search lists the tenants in which the subject holds a tenant-level
-            // role, whatever the action, so a caller must not gate an action on it. Only
+            // A `__tenant` search lists the subject's tenants, a tenant-level role or not,
+            // whatever the action, so a caller must not gate an action on it. Only
             // `__tenant:<key>` entries describe tenants, and the result is the entry's `tenant`.
             if tenant_key_of(&opa_key).is_none() {
                 continue;
@@ -153,11 +153,6 @@ pub async fn search_resource_handler(
                 unparsable_entries += 1;
                 continue;
             };
-            // A tenant where the subject holds no role is not listed.
-            let holds_a_role = perm.roles.is_some_and(|roles| !roles.is_empty());
-            if !holds_a_role {
-                continue;
-            }
             unique_resources
                 .entry((TENANT_TYPE.to_string(), tenant_details.key.clone()))
                 .or_insert_with(|| AuthZenResource {
@@ -1166,8 +1161,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resource_search_for_tenants_does_not_list_a_tenant_where_the_subject_holds_no_role(
-    ) {
+    async fn test_resource_search_for_tenants_lists_a_tenant_where_the_subject_is_only_a_member() {
+        // t1: a tenant-level role. t2 and t3: no role, with `roles` empty or left out.
         let fixture = TestFixture::new().await;
         let permissions = json!({
             "result": {
@@ -1189,7 +1184,11 @@ mod tests {
 
         assert_eq!(
             search_tenants(&fixture, "read", None).await,
-            vec![tenant_result("t1", None)]
+            vec![
+                tenant_result("t1", None),
+                tenant_result("t2", None),
+                tenant_result("t3", None)
+            ]
         );
     }
 
