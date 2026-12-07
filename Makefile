@@ -59,4 +59,4 @@ run-on-background: run-prepare ## Like run, but detached in the background (need
 	@docker run -it --rm -d -p 7766:7000 --env PDP_API_KEY --env PDP_DEBUG=true permitio/pdp-v2:$(VERSION)
 
 cargo-run: ## Run the Rust server alone on port 7766, without the image
-	cargo run --bin pdp-server --package pdp-server -- --port 7766 --bin pdp-server --package pdp-server
+	PDP_PORT=7766 cargo run --bin pdp-server --package pdp-server

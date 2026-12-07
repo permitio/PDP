@@ -77,3 +77,10 @@ def test_run_targets_do_not_print_the_api_key(target: str) -> None:
     assert result.returncode == 0, result.stderr
     assert "docker run" in result.stdout
     assert API_KEY not in result.stdout
+
+
+def test_cargo_run_sets_the_port_through_the_environment(tmp_path: Path) -> None:
+    """pdp-server reads PDP_PORT and takes no command-line arguments, so no --port flag."""
+    argv, env = _make(tmp_path, "cargo-run", tool="cargo")
+    assert "--port" not in argv
+    assert env["PDP_PORT"] == "7766"
