@@ -262,6 +262,7 @@ def test_ci_needs_every_gate_in_tests_yml() -> None:
     jobs = _jobs("tests.yml")
     assert jobs["CI"]["name"] == "CI"
     assert jobs["CI"]["if"] == "always()"
+    assert sorted(set(NOT_GATES) - set(jobs)) == [], "NOT_GATES names jobs that no longer exist"
     assert _needs(jobs["CI"]) == set(jobs) - set(NOT_GATES)
 
 
@@ -281,6 +282,33 @@ def test_a_timed_out_gate_alerts_as_well_as_a_failed_one(job_id: str) -> None:
     Pushes to main are never cancelled by concurrency, so a cancelled gate there is a timeout.
     """
     assert "'cancelled'" in str(_jobs("tests.yml")[job_id]["if"])
+
+
+def test_helm_test_installs_the_pr_image_with_the_api_key_on_stdin() -> None:
+    """On a pull request that changes the chart, helm_test installs it with the PR's image.
+
+    The API key reaches helm on stdin from the step's env, never on a command line. --dry-run and
+    --debug both make helm print the rendered manifest, whose Secret holds the key in base64 that
+    the log masking does not catch. This repository's logs are public, so no step uses either.
+    """
+    job = _jobs("tests.yml")["helm_test"]
+    assert _needs(job) == {"changes", "build-pdp-image"}
+    assert job["if"] == (
+        "github.event_name == 'pull_request' && needs.changes.outputs.charts == 'true'"
+    )
+    [deploy] = [step for step in _steps(job) if "helm install" in str(step.get("run", ""))]
+    assert deploy["env"] == {"PDP_API_KEY": "${{ secrets.PDP_API_KEY }}"}
+    run = deploy["run"]
+    assert "${{" not in run
+    assert '"$PDP_API_KEY" | helm install pdp . -f -' in run
+    assert "--set pdp.image.tag=next" in run
+    assert "--set pdp.image.pullPolicy=Never" in run
+    verbose = [
+        step.get("name")
+        for step in _steps(job)
+        if re.search(r"--debug|--dry-run", str(step.get("run", "")))
+    ]
+    assert verbose == []
 
 
 @pytest.mark.parametrize("check", REQUIRED_CHECKS)
