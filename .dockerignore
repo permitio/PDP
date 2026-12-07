@@ -50,9 +50,16 @@ temp/
 .tmp/
 
 # Local development
-.env
-.env.local
 *.local
 
 # CI checks permit-opa out only to build custom/custom_opa.tar.gz; no stage reads it.
 permit-opa/
+
+# Secrets and keys, at any depth (.dockerignore patterns are anchored at the context root)
+**/.env*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/credentials*
+**/*.tfstate*

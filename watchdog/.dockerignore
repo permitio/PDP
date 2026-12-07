@@ -26,3 +26,12 @@ Dockerfile
 # Documentation
 *.md
 !README.md
+
+# Secrets and keys, at any depth (.dockerignore patterns are anchored at the context root)
+**/.env*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/credentials*
+**/*.tfstate*

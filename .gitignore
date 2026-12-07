@@ -102,7 +102,6 @@ celerybeat.pid
 *.sage.py
 
 # Environments
-.env
 .venv
 env/
 venv/
@@ -164,3 +163,14 @@ target/
 # Trivy reports written by the scan steps in tests.yml, release.yml and scheduled-security-scan.yml
 trivy-*.json
 trivy-*.sarif
+
+# Credentials: never commit
+.env*
+!.env.example
+*.pem
+!horizon/tests/emudhra_compromised_cas.pem
+*.key
+*.p12
+*.pfx
+*.tfstate*
+credentials*
