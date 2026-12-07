@@ -12,11 +12,11 @@ on:
       # so the reusable call never reads it.
       PDP_API_KEY:
         required: false
-      # The org-owned GitHub App `permitio-pdp-ci` (read-only Contents on permit-opa and
-      # pdp-tester only). Each job below mints its own 1-hour token from these, scoped to
-      # the one repository it clones. Both are secrets - the client id is not sensitive,
-      # but whether the `vars` context reaches Dependabot-triggered runs is undocumented,
-      # and these must work there too.
+      # The org-owned GitHub App `permitio-pdp-ci` (read-only Contents on the OPA build repo
+      # and the end-to-end tester repo only). Each job below mints its own 1-hour token from
+      # these, scoped to the one repository it clones. Both are secrets - the client id is
+      # not sensitive, but whether the `vars` context reaches Dependabot-triggered runs is
+      # undocumented, and these must work there too.
       CLONE_APP_CLIENT_ID:
         required: true
       CLONE_APP_PRIVATE_KEY:
@@ -209,7 +209,7 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       # build-push-action v6+ uploads a build-record artifact (logs, provenance) by
-      # default. This public repo's build compiles the private permit-opa, so keep the
+      # default. This public repo's build compiles a private repo's source, so keep the
       # build record out of the run's downloadable artifacts, as v5 did.
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
       # buildx writes provenance into the build's metadata file too, separately from the
@@ -234,14 +234,14 @@ jobs:
       # reads is decided by the actor that TRIGGERED it, not by who opened the PR, so a
       # condition on the PR author misfires both ways. A Dependabot-triggered run reads only
       # the Dependabot store, every other run the Actions store, and a fork PR neither.
-      - name: Check the permit-opa clone credentials are available
+      - name: Check the OPA build repo clone credentials are available
         env:
           HAS_CLIENT_ID: ${{ secrets.CLONE_APP_CLIENT_ID != '' }}
           HAS_PRIVATE_KEY: ${{ secrets.CLONE_APP_PRIVATE_KEY != '' }}
         run: |
           if [ "$HAS_CLIENT_ID" != "true" ] || [ "$HAS_PRIVATE_KEY" != "true" ]; then
             echo "::error::CLONE_APP_CLIENT_ID and CLONE_APP_PRIVATE_KEY must both be set," \
-                 "or this run cannot clone permit-opa. They are missing from the Actions" \
+                 "or this run cannot clone the OPA build repo. They are missing from the Actions" \
                  "secret store, or - on a Dependabot-triggered run - from the Dependabot" \
                  "secret store (Settings > Secrets and variables > Dependabot;" \
                  "PDP_TESTER_API_KEY belongs there too). Fork PRs get neither store."
@@ -252,7 +252,7 @@ jobs:
       # token: it expires in an hour, is revoked when the job ends, belongs to no person,
       # and is narrowed here to READ on the ONE repository this job clones - even though the
       # App itself is installed on two.
-      - name: Mint a read-only token for permitio/permit-opa
+      - name: Mint a read-only token for the OPA build repo
         id: permit-opa-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
@@ -262,17 +262,17 @@ jobs:
           repositories: permit-opa
           permission-contents: read
 
-      # permit-opa is compiled into /app/bin/opa from THIS commit, not from its main:
-      # a permit-opa merge changes the shipped binary only through a PDP PR that moves
-      # this pin, which this job then builds. To bump it: pick a permit-opa commit on
+      # The OPA build repo is compiled into /app/bin/opa from THIS commit, not from its main:
+      # a merge there changes the shipped binary only through a PDP PR that moves
+      # this pin, which this job then builds. To bump it: pick a commit on that repo's
       # main (e.g. `git ls-remote https://github.com/permitio/permit-opa refs/heads/main`),
       # put its full SHA here AND in release.yml (the Pre build step below fails if the
-      # two differ), and say in the PR what permit-opa changes it brings in. Check
+      # two differ), and say in the PR what changes it brings in. Check
       # .docker/scout/pdp-v2.vex.json's removal gates when you do.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: permitio/permit-opa
-          ref: 4bc515eb87f154d335f1b4cad8a4532d6c404e1d  # permit-opa main at permitio/permit-opa#73: containerd/containerd/v2 2.2.10 (CVE-2026-95839)
+          ref: 4bc515eb87f154d335f1b4cad8a4532d6c404e1d  # OPA build repo main with containerd/containerd/v2 2.2.10 (CVE-2026-95839)
           path: './permit-opa'
           token: ${{ steps.permit-opa-token.outputs.token }}
           # Nothing after the clone needs the token; don't leave it in .git/config.
@@ -402,9 +402,9 @@ jobs:
       - name: Load Docker image
         run: docker load -i pdp-image.tar
 
-      # Same App as the permit-opa clone in build-pdp-image, narrowed to the one
+      # Same App as the OPA build repo clone in build-pdp-image, narrowed to the one
       # repository this job reads.
-      - name: Mint a read-only token for permitio/pdp-tester
+      - name: Mint a read-only token for the end-to-end tester repo
         id: pdp-tester-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
@@ -414,14 +414,15 @@ jobs:
           repositories: pdp-tester
           permission-contents: read
 
-      # This job holds PDP_TESTER_API_KEY, so it runs a pinned pdp-tester commit, not whatever
-      # main is. To bump it: pick a commit on permitio/pdp-tester main, put its full SHA here,
-      # and read the EXCLUDE_TESTS and MIN_PDP_TESTER_CASES notes below against that commit's cases.
-      - name: Checkout pdp-tester repository
+      # This job holds PDP_TESTER_API_KEY, so it runs a pinned commit of the end-to-end tester,
+      # not whatever main is. To bump it: pick a commit on the tester repo's main, put its full
+      # SHA here, and read the EXCLUDE_TESTS and MIN_PDP_TESTER_CASES notes below against that
+      # commit's cases.
+      - name: Checkout the end-to-end tester repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: "permitio/pdp-tester"
-          ref: 411eb8b21959d92a690d12997b7d412fc16b03de  # pdp-tester main, 2026-12-02 (#188)
+          ref: 411eb8b21959d92a690d12997b7d412fc16b03de  # end-to-end tester main, 2026-12-02
           token: ${{ steps.pdp-tester-token.outputs.token }}
           path: './pdp-tester'
           # Nothing after the clone needs the token; don't leave it in .git/config.
@@ -432,7 +433,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      # pdp-tester has no lockfile, so this resolves its pyproject.toml fresh, as pip did.
+      # The end-to-end tester has no lockfile, so this resolves its pyproject.toml fresh, as
+      # pip did.
       # No uv cache: this workflow also runs on releases.
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
@@ -441,10 +443,10 @@ jobs:
           enable-cache: false
 
       # Docker runtime backend: launch the PDP as a local container via aiodocker
-      # (no k3d/Helm/kubectl). This is the runtime the pdp-tester maintainers
+      # (no k3d/Helm/kubectl). This is the runtime the tester's maintainers
       # recommend for CI and sidesteps the AbsaOSS/k3d-action download breakage
       # (its default k3d v5.4.6 has no checksums.txt, so install.sh now 404s).
-      - name: Install pdp-tester (docker extra)
+      - name: Install the end-to-end tester (docker extra)
         working-directory: ./pdp-tester
         run: uv pip install --system --editable ".[docker]"
 
@@ -461,11 +463,11 @@ jobs:
           # around so the post-mortem step below can read their logs.
           START_TIMEOUT: "180"
           AUTO_REMOVE: "false"
-          # pdp-tester's policy.* cases write policy SCHEMA -- roles, resource
+          # The tester's policy.* cases write policy SCHEMA -- roles, resource
           # types and relations on the stock File/Folder types -- into the shared
           # staging environment on every run, rather than only facts. This job
-          # runs every case that the pinned pdp-tester commit discovers, so without
-          # this a bump would opt into that churn silently. See permitio/pdp-tester#152.
+          # runs every case that the pinned tester commit discovers, so without
+          # this a bump would opt into that churn silently.
           EXCLUDE_TESTS: '["policy.*"]'
           # The fewest cases a run may execute, from the tester's own summary line. A green run of
           # the pinned commit with the EXCLUDE_TESTS above executes 28 of its 34 cases. A bump or
@@ -1121,7 +1123,7 @@ jobs:
   # vulnerable crate fails the job, which also blocks a release (release.yml needs this
   # whole workflow); unmaintained and yanked crates are warnings and do not. On a PR the
   # result is kept in one sticky comment, marker `<!-- pdp-cargo-audit -->`, the way
-  # permitio/agent-security reports its audits.
+  # Permit's other security reports present their audits.
   cargo-audit:
     name: cargo audit
     runs-on: ubuntu-24.04

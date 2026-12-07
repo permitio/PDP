@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render `cargo audit --json` as the sticky PR comment, in permitio/agent-security's layout.
+"""Render `cargo audit --json` as the sticky PR comment, in the layout of Permit's security reports.
 
 The body ALWAYS starts with ``MARKER`` so the workflow can find and rewrite its own comment
 instead of adding one per push. A report that cannot be read renders a loud "could not be

@@ -84,9 +84,9 @@ For AMD64 architecture:
 VERSION=<TAG> make build-amd64
 ```
 
-### Building without access to permit-opa
+### Building without access to the OPA build repository
 `PDP_VANILLA=true` builds the image with upstream OPA instead (`OPA_BUILD=vanilla`), for
-development without access to `permitio/permit-opa`. It works with every build target:
+development without access to that repository. It works with every build target:
 ```
 PDP_VANILLA=true VERSION=<TAG> make build
 ```

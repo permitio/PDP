@@ -4,7 +4,7 @@
 .DEFAULT_GOAL := help
 
 VERSION ?= next
-# build_opal_bundle.sh skips the permit-opa tarball when PDP_VANILLA=true, so the image
+# build_opal_bundle.sh skips the OPA build repo tarball when PDP_VANILLA=true, so the image
 # must then build with OPA_BUILD=vanilla (the Dockerfile's default, permit, needs it).
 OPA_BUILD ?= $(if $(filter true,$(PDP_VANILLA)),vanilla,permit)
 

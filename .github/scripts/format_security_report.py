@@ -8,7 +8,7 @@ audit over Cargo.lock, which reports every RustSec advisory. The same advisory s
 several sources or tags is ONE line, naming every source that saw it, so agreeing
 scanners never read as several problems.
 
-The layout follows permitio/agent-security's report: a headline count, one line per
+The layout follows Permit's other security reports: a headline count, one line per
 source, then the high/critical findings with package, advisory link and remediation, and
 an "Unscored" list for advisories with no CVSS v3 score.
 
@@ -50,7 +50,7 @@ _MARKDOWN_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _ACTION_HINT = {
     "rebuild": "a release rebuild picks it up",
     "permit-opa": (
-        "bump it in permit-opa's go.mod, then move the permit-opa pin in tests.yml and "
+        "bump it in the OPA build repo's go.mod, then move its pin in tests.yml and "
         "release.yml, unless main's pin already has the fix"
     ),
     "base-digest": "needs the golang base-image digest bump",
@@ -444,11 +444,12 @@ def _work_rank(finding: Finding) -> tuple[int, int]:
     other 'pinned' or 'lock' one: a release certainly cannot clear it, while the others may
     already be fixed in main's lock. The classifier's verdict headline lists them in that order
     too. A 'permit-opa' finding comes right after that one, not ahead of 'base-digest': main's
-    permit-opa pin may already carry its fix, and its hint says so, so it must not speak for a
-    package a release certainly leaves in place, such as the Go stdlib under a CVE Trivy also
-    reports on golang.org/x/net. A finding no classifier owns - a Dependabot alert, a cargo
-    audit advisory, a Scout finding outside an Alpine package - comes right before 'rebuild':
-    nothing says a release clears it, so a rebuild hint must not speak for its package.
+    pin for the OPA build repo may already carry its fix, and its hint says so, so it must not
+    speak for a package a release certainly leaves in place, such as the Go stdlib under a
+    CVE Trivy also reports on golang.org/x/net. A finding no classifier owns - a Dependabot
+    alert, a cargo audit advisory, a Scout finding outside an Alpine package - comes right
+    before 'rebuild': nothing says a release clears it, so a rebuild hint must not speak
+    for its package.
     """
     if finding.lock_still_flagged:
         return classifier.ACTION_ORDER["pinned"], 0

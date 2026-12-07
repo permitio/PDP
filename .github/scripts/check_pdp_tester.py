@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Decide the pdp-tester step from the tester's exit status and its log.
 
-pdp-tester ends a run with its own count of the cases it executed: `All N tests passed!` when
-every case passed, `Summary: P/N tests passed, F failed` otherwise. Which cases run is decided
-by the pinned tester commit and EXCLUDE_TESTS, so a bump or a wider exclusion can shrink the run
-without failing it. This fails the step when the tester exited non-zero, when its log says cases
-failed or did not run, when the summary line is missing, or when it executed fewer cases than
-`--min-cases`, the floor the workflow keeps.
+The end-to-end tester ends a run with its own count of the cases it executed: `All N tests
+passed!` when every case passed, `Summary: P/N tests passed, F failed` otherwise. Which
+cases run is decided by the pinned tester commit and EXCLUDE_TESTS, so a bump or a wider
+exclusion can shrink the run without failing it. This fails the step when the tester exited
+non-zero, when its log says cases failed or did not run, when the summary line is missing,
+or when it executed fewer cases than `--min-cases`, the floor the workflow keeps.
 
 Exit codes: 0 when the run passes, 1 when it does not, 2 when there is no log to read.
 """
@@ -81,7 +81,7 @@ def problems(run: Run, exit_status: int, min_cases: int) -> list[str]:
     if run.cases_not_run:
         found.append("Some test cases did not run; the tester was stopped. See its log above.")
     if exit_status != 0:
-        found.append(f"pdp-tester exited with status {exit_status}.")
+        found.append(f"The end-to-end tester exited with status {exit_status}.")
     if run.executed is None:
         found.append(
             "The tester's log has no summary line ('All N tests passed!' or 'Summary: P/N tests "
@@ -89,9 +89,10 @@ def problems(run: Run, exit_status: int, min_cases: int) -> list[str]:
         )
     elif run.executed < min_cases:
         found.append(
-            f"pdp-tester executed {run.executed} case(s), below the floor of {min_cases}. If a "
-            f"bump or EXCLUDE_TESTS removed cases on purpose, lower MIN_PDP_TESTER_CASES in the "
-            f"same change; otherwise find out why they no longer run."
+            f"The end-to-end tester executed {run.executed} case(s), below the floor of "
+            f"{min_cases}. If a bump or EXCLUDE_TESTS removed cases on purpose, lower "
+            f"MIN_PDP_TESTER_CASES in the same change; otherwise find out why they no "
+            f"longer run."
         )
     return found
 

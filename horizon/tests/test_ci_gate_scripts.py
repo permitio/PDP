@@ -17,7 +17,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
 ZERO_SHA = "0" * 40
-PERMIT_OPA_SHA = "1234567890abcdef1234567890abcdef12345678"
+OPA_BUILD_SHA = "1234567890abcdef1234567890abcdef12345678"
 
 
 def _tool(name: str) -> str:
@@ -207,7 +207,7 @@ def test_scan_fails_when_gitleaks_errors_without_findings(
 
 
 def _workflow_with_opa_pin(sha: str) -> str:
-    """Return a workflow fragment with one permit-opa checkout pinned to sha."""
+    """Return a workflow fragment with one OPA build repo checkout pinned to sha."""
     return (
         "jobs:\n"
         "  build:\n"
@@ -221,14 +221,14 @@ def _workflow_with_opa_pin(sha: str) -> str:
 
 @pytest.fixture
 def build_repo(tmp_path: Path) -> Path:
-    """Repository with both workflows pinning permit-opa and a small permit-opa checkout."""
+    """Repository with both workflows pinning the OPA build repo and a small checkout of it."""
     repo = tmp_path / "repo"
     (repo / ".github" / "workflows").mkdir(parents=True)
     (repo / ".github" / "workflows" / "tests.yml").write_text(
-        _workflow_with_opa_pin(PERMIT_OPA_SHA), encoding="utf-8"
+        _workflow_with_opa_pin(OPA_BUILD_SHA), encoding="utf-8"
     )
     (repo / ".github" / "workflows" / "release.yml").write_text(
-        _workflow_with_opa_pin(PERMIT_OPA_SHA), encoding="utf-8"
+        _workflow_with_opa_pin(OPA_BUILD_SHA), encoding="utf-8"
     )
     opa = repo / "permit-opa"
     opa.mkdir()
@@ -268,7 +268,7 @@ def test_prepare_build_fails_when_the_two_workflows_pin_different_shas(
     )
     result = _run("prepare_pdp_build.sh", build_repo, _env(tmp_path))
     assert result.returncode == 1
-    assert "permit-opa must be pinned to the same full SHA" in result.stdout
+    assert "The OPA build repo must be pinned to the same full SHA" in result.stdout
 
 
 def test_prepare_build_fails_on_a_pin_that_is_not_a_full_sha(
@@ -281,7 +281,7 @@ def test_prepare_build_fails_on_a_pin_that_is_not_a_full_sha(
         )
     result = _run("prepare_pdp_build.sh", build_repo, _env(tmp_path))
     assert result.returncode == 1
-    assert "permit-opa must be pinned" in result.stdout
+    assert "The OPA build repo must be pinned" in result.stdout
 
 
 # ------------------------------ capture_pdp_containers.sh

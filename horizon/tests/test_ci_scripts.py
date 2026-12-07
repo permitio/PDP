@@ -708,7 +708,7 @@ def test_os_package_with_a_fix_is_rebuildable(tmp_path):
     assert [f["action"] for f in findings] == ["rebuild"]
 
 
-def test_permit_opa_go_module_forces_source(tmp_path):
+def test_opa_build_go_module_forces_source(tmp_path):
     report = _write(
         tmp_path / "t.json",
         _trivy(
@@ -734,9 +734,9 @@ def test_permit_opa_go_module_forces_source(tmp_path):
         ),
     ],
 )
-def test_a_go_module_in_the_opa_binary_says_to_move_the_permit_opa_pin(tmp_path, pkg, shown):
-    # The image compiles permit-opa at the SHA tests.yml and release.yml pin: permitio/permit-opa#73
-    # fixed CVE-2026-95839 there, but the image kept it until a PR here moved both pins (PER-19768).
+def test_a_go_module_in_the_opa_binary_says_to_move_the_opa_build_pin(tmp_path, pkg, shown):
+    # The image compiles the OPA build repo at the SHA tests.yml and release.yml pin. That repo
+    # fixed CVE-2026-95839, but the image kept it until a PR here moved both pins (PER-19768).
     # The scan reads published tags, which can predate main's pin, so a release alone may clear it.
     vuln = _vuln("CVE-2026-9", pkg=pkg, fixed="2.2.10", installed="2.2.9")
     report = _write(tmp_path / "t.json", _trivy(vuln, target_type="gobinary"))
@@ -746,23 +746,23 @@ def test_a_go_module_in_the_opa_binary_says_to_move_the_permit_opa_pin(tmp_path,
         MIGHT_NOT
         + (
             "1 finding(s) are in Go modules linked into `/app/bin/opa`, which is built "
-            "from the **permit-opa** commit this repo's workflows pin - unless main's pin "
+            "from the **OPA build repo** commit this repo's workflows pin - unless main's pin "
             "already carries the fix, it takes a `go.mod` bump in that repo, then a PR "
             "here moving the pin."
         )
     )
     assert (
-        "- Need a permit-opa `go.mod` bump and a pin move here, unless main's pin "
+        "- Need an OPA build repo `go.mod` bump and a pin move here, unless main's pin "
         "already has the fix: **1**"
     ) in lines
     assert (
-        f"- For {shown}: a release clears each finding whose fix permit-opa's `go.mod` "
-        "already carries at the commit `.github/workflows/tests.yml` pins, since the "
-        "published image was built from an older pin. For the rest, bump the module in "
-        "permit-opa's `go.mod` and merge that there, unless permit-opa main already "
-        "has the bump. Then move the permit-opa `ref:` pin in "
-        "`.github/workflows/tests.yml` and `.github/workflows/release.yml` to a "
-        "permit-opa main commit that has the bump (the comment above that checkout in "
+        f"- For {shown}: a release clears each finding whose fix the OPA build repo's "
+        "`go.mod` already carries at the commit `.github/workflows/tests.yml` pins, since "
+        "the published image was built from an older pin. For the rest, bump the module in "
+        "the OPA build repo's `go.mod` and merge that there, unless its main already has "
+        "the bump. Then move the OPA build repo `ref:` pin in "
+        "`.github/workflows/tests.yml` and `.github/workflows/release.yml` to a main "
+        "commit of that repo that has the bump (the comment above that checkout in "
         "`tests.yml` says how), and cut a release once that PR merges. Without the pin "
         "move, a rebuild compiles the old `go.mod`."
     ) in lines
@@ -1401,7 +1401,8 @@ def test_a_pinned_report_names_mains_pinned_version(tmp_path):
             "1 finding(s) are in the Go stdlib",
             id="base-digest",
         ),
-        # main's permit-opa pin may already carry the fix, which the classifier cannot see.
+        # main's pin for the OPA build repo may already carry the fix, which the classifier
+        # cannot see.
         pytest.param(
             "gobinary",
             _vuln("CVE-2026-8", pkg="golang.org/x/net", fixed="0.41.0"),

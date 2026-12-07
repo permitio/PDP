@@ -95,7 +95,8 @@ jobs:
     needs: [check-release, pdp-tests]
     # A release builds only after the gate and the tests both SUCCEEDED; a cancelled, timed-out
     # or skipped gate never lets it through. A PR that touches this workflow or the Dockerfile
-    # builds alone. Fork PRs are skipped: they hold no secrets to mint the permit-opa token with.
+    # builds alone. Fork PRs are skipped: they hold no secrets to mint the OPA build repo token
+    # with.
     if: >-
       ${{ !cancelled()
           && (github.event_name == 'release'
@@ -111,7 +112,7 @@ jobs:
       contents: read
     env:
       # build-push-action v6+ uploads a build-record artifact (logs, provenance) by
-      # default. This public repo's build compiles the private permit-opa, so keep the
+      # default. This public repo's build compiles a private repo's source, so keep the
       # build record out of the run's downloadable artifacts, as v5 did.
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
       # Keeps provenance out of the build's metadata file, which the action prints in the
@@ -145,9 +146,9 @@ jobs:
       with:
         cache-binary: false
 
-    # A 1-hour, read-only token on permit-opa alone, minted from the org-owned GitHub App
-    # `permitio-pdp-ci` - see the matching step in tests.yml's build-pdp-image.
-    - name: Mint a read-only token for permitio/permit-opa
+    # A 1-hour, read-only token on the OPA build repo alone, minted from the org-owned GitHub
+    # App `permitio-pdp-ci` - see the matching step in tests.yml's build-pdp-image.
+    - name: Mint a read-only token for the OPA build repo
       id: permit-opa-token
       uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
       with:
@@ -161,7 +162,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         repository: permitio/permit-opa
-        ref: 4bc515eb87f154d335f1b4cad8a4532d6c404e1d  # permit-opa main at permitio/permit-opa#73: containerd/containerd/v2 2.2.10 (CVE-2026-95839)
+        ref: 4bc515eb87f154d335f1b4cad8a4532d6c404e1d  # OPA build repo main with containerd/containerd/v2 2.2.10 (CVE-2026-95839)
         path: './permit-opa'
         token: ${{ steps.permit-opa-token.outputs.token }}
         # Nothing after the clone needs the token; don't leave it in .git/config.

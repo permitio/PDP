@@ -94,7 +94,7 @@ USES_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>[^\s#]+)\s*(?:#\s*(?P<comm
 PINNED_ACTION = re.compile(r"[\w.-]+/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40}")
 VERSION_COMMENT = re.compile(r"v\d+\.\d+\.\d+")
 
-PERMIT_OPA_PIN_WORKFLOWS = ("tests.yml", "release.yml")
+OPA_BUILD_PIN_WORKFLOWS = ("tests.yml", "release.yml")
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -316,8 +316,8 @@ def test_actions_are_pinned_to_a_full_sha_with_a_version_comment(name: str) -> N
     assert unpinned == []
 
 
-def _permit_opa_refs(name: str) -> list[object]:
-    """The `ref:` of every permitio/permit-opa checkout in one workflow, None where it has none."""
+def _opa_build_refs(name: str) -> list[object]:
+    """The `ref:` of every OPA build repo checkout in one workflow, None where it has none."""
     return [
         (step.get("with") or {}).get("ref")
         for job in _jobs(name).values()
@@ -326,23 +326,23 @@ def _permit_opa_refs(name: str) -> list[object]:
     ]
 
 
-def test_both_workflows_pin_permit_opa_to_one_full_sha() -> None:
-    """The image tested on a PR and the image released compile the same permit-opa commit.
+def test_both_workflows_pin_the_opa_build_repo_to_one_full_sha() -> None:
+    """The image tested on a PR and the image released compile the same OPA build repo commit.
 
     classify_image_cves.py sends a human to these two pins for a Go-module finding. The
     pre-build step in tests.yml checks them too, but in build-pdp-image, which is not a required
     check: when it fails, the required pdp-tester is skipped, and a skipped required check does
     not block a merge. This does.
     """
-    refs = {name: _permit_opa_refs(name) for name in PERMIT_OPA_PIN_WORKFLOWS}
+    refs = {name: _opa_build_refs(name) for name in OPA_BUILD_PIN_WORKFLOWS}
     assert all(len(found) == 1 for found in refs.values()), (
-        f"one permit-opa checkout per workflow: {refs}"
+        f"one OPA build repo checkout per workflow: {refs}"
     )
     pins = {str(ref) for found in refs.values() for ref in found}
     assert len(pins) == 1, (
-        f"tests.yml and release.yml must pin permit-opa to the same commit: {refs}"
+        f"tests.yml and release.yml must pin the OPA build repo to the same commit: {refs}"
     )
     [pin] = pins
     assert re.fullmatch(r"[0-9a-f]{40}", pin), (
-        f"permit-opa must be pinned to a full commit SHA, not {pin!r}"
+        f"the OPA build repo must be pinned to a full commit SHA, not {pin!r}"
     )
