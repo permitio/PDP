@@ -85,3 +85,11 @@ repos:
         additional_dependencies: ["uv==0.12.19"]
         pass_filenames: false
         files: (\.pyi?|^pyproject\.toml|^uv\.lock)$
+
+  # Scans the staged changes for secrets with .gitleaks.toml, which adds a Permit API key rule
+  # to the defaults. It reads only what is staged, so `prek run --all-files` in CI finds nothing
+  # to scan; the gitleaks job in tests.yml scans each pull request's commits instead.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
+    hooks:
+      - id: gitleaks

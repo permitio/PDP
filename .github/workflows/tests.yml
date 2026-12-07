@@ -80,6 +80,113 @@ jobs:
           enable-cache: false
       - name: Run prek
         run: uvx --from prek==0.5.4 prek run --show-diff-on-failure --color=always --all-files
+
+  # Scans the commits this run adds for secrets, with .gitleaks.toml: gitleaks' default rules
+  # plus a Permit API key rule, which GitHub's push protection does not have. Only the new
+  # commits are read, so history already on main never blocks an unrelated pull request.
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: tests-gitleaks-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history, so the base commit of the range is present.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The release binary, checked against the sha256 GitHub records for the asset, rather than
+      # gitleaks-action, which needs a paid license on an organization's repositories.
+      - name: Install gitleaks
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          releases=https://github.com/gitleaks/gitleaks/releases/download
+          curl -fsSL -o gitleaks.tgz "${releases}/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "${SHA256}  gitleaks.tgz" | sha256sum -c -
+          tar -xzf gitleaks.tgz gitleaks
+          ./gitleaks version
+
+      # A pull request scans base..head. A push scans before..sha; a push that creates the branch,
+      # and the workflow_call run release.yml makes, have no earlier commit, so they scan the head
+      # commit alone. A range end missing from the checkout fails the job: gitleaks would read
+      # nothing there and report no leaks. Findings print with the secret redacted.
+      - name: Scan the new commits for secrets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = pull_request ]; then
+            BASE=$PR_BASE
+            HEAD=$PR_HEAD
+          else
+            BASE=${PUSH_BEFORE:-}
+            HEAD=$SHA
+          fi
+          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
+            BASE=
+          fi
+          for commit in "$HEAD" ${BASE:+"$BASE"}; do
+            if ! git cat-file -e "${commit}^{commit}" 2>/dev/null; then
+              echo "::error title=Secret scan did not run::Commit ${commit} is not in the" \
+                   "checkout, so there is no range to scan."
+              exit 2
+            fi
+          done
+          if [ -n "$BASE" ]; then
+            LOG_OPTS="${BASE}..${HEAD}"
+            echo "Scanning $(git rev-list --count "$LOG_OPTS") commit(s): ${LOG_OPTS}"
+          else
+            LOG_OPTS="-1 ${HEAD}"
+            echo "No earlier commit to compare with; scanning ${HEAD} alone."
+          fi
+          # The rules come from the base commit, so a pull request cannot add an allowlist entry
+          # for its own secret. A run with no base, or a base that predates the file, reads the
+          # checked-out copy.
+          CONFIG=.gitleaks.toml
+          if [ -n "$BASE" ] && git cat-file -e "${BASE}:.gitleaks.toml" 2>/dev/null; then
+            CONFIG="${RUNNER_TEMP}/gitleaks.toml"
+            git show "${BASE}:.gitleaks.toml" > "$CONFIG"
+          fi
+          rm -f gitleaks-report.json
+          status=0
+          ./gitleaks git --redact --no-banner --log-opts="${LOG_OPTS}" --exit-code 1 \
+            --config "$CONFIG" --report-format json --report-path gitleaks-report.json . || status=$?
+          if ! findings=$(jq -e 'arrays | length' gitleaks-report.json 2>/dev/null); then
+            echo "::error title=Secret scan did not complete::gitleaks exited ${status} without" \
+                 "a readable report. See the log above."
+            exit 2
+          fi
+          if [ "$findings" -gt 0 ]; then
+            # File names come from the pull request, so workflow commands are off while they print.
+            STOP_TOKEN="gitleaks-${GITHUB_RUN_ID}-${RANDOM}"
+            echo "::stop-commands::${STOP_TOKEN}"
+            jq -r '.[] | "\(.RuleID)\t\(.File):\(.StartLine)"' gitleaks-report.json
+            echo "::${STOP_TOKEN}::"
+            echo "::error title=Secret in a new commit::gitleaks found ${findings} secret(s)," \
+                 "listed above with the value redacted. A pushed secret is public: revoke it" \
+                 "first, then remove it from every commit in the range (the scan reads each" \
+                 "commit, not the final diff). A false positive gets a narrow allowlist entry" \
+                 "in .gitleaks.toml, with a comment saying why."
+            exit 1
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=Secret scan did not complete::gitleaks exited ${status} but" \
+                 "reported no findings."
+            exit 2
+          fi
+          echo "gitleaks: no secrets in the new commits."
+
   pytests:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -931,6 +1038,101 @@ jobs:
           # carries the result there.
           comment-summary-in-pr: ${{ (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') && 'on-failure' || 'never' }}
 
+  # Audits every package uv.lock pins, the dev group included, and the Python requirements files,
+  # on every run. dependency-review sees only what a pull request changes, and the image gates
+  # only what the image installs. Cargo.lock is left to cargo audit and cargo deny, whose waivers
+  # live in deny.toml. Waivers here are .trivyignore.yaml's, as for the image.
+  python-audit:
+    name: python audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: tests-python-audit-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # exit-code '0': the fail step below decides, from the rendered report, as in docker-scout.
+      # No cache: this workflow also runs on releases, where a restored cache is not worth the
+      # poisoning surface; the binary and database download in seconds.
+      - name: Trivy filesystem scan (JSON report)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Trivy leaves out the packages uv.lock marks as dev dependencies unless told otherwise.
+          TRIVY_INCLUDE_DEV_DEPS: 'true'
+        with:
+          version: v0.76.2
+          cache: 'false'
+          scan-type: fs
+          scan-ref: .
+          skip-files: Cargo.lock
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          trivyignores: .trivyignore.yaml
+          ignore-unfixed: false
+          # Every package goes into the report, so the fail step can check the dev group is there.
+          list-all-pkgs: 'true'
+          format: json
+          output: trivy-fs.json
+          exit-code: '0'
+
+      # The image-scan formatter: it reads a filesystem report the same way, and sets parse_ok=false
+      # for a missing, empty or malformed one. Always exits 0; the fail step decides.
+      - name: Render the audit report
+        id: report
+        if: ${{ !cancelled() }}
+        run: |
+          python3 .github/scripts/format_scan_report.py \
+            --trivy trivy-fs.json \
+            --image "uv.lock and requirements files (Trivy fs, dev dependencies included)" \
+            --out python-audit.md \
+            --github-output "$GITHUB_OUTPUT" > /dev/null
+
+      # Exit 2 when the scan did not complete, 1 on an unwaived HIGH or CRITICAL advisory.
+      - name: Fail on a HIGH or CRITICAL advisory or an incomplete scan
+        if: ${{ !cancelled() }}
+        env:
+          CRITICAL: ${{ steps.report.outputs.critical }}
+          HIGH: ${{ steps.report.outputs.high }}
+          PARSE_OK: ${{ steps.report.outputs.parse_ok }}
+          REPORT_OUTCOME: ${{ steps.report.outcome }}
+        run: |
+          if [ "${REPORT_OUTCOME}" != success ] || [ "${PARSE_OK:-}" != true ]; then
+            echo "::error title=python audit did not complete::The Trivy report could not be" \
+                 "produced or parsed (outcome=${REPORT_OUTCOME}, parse_ok=${PARSE_OK:-unset})." \
+                 "A scan that did not run is not a clean scan."
+            exit 2
+          fi
+          if ! jq -e 'any(.Results[]? | select(.Type == "uv") | .Packages[]?; .Dev == true)' \
+            trivy-fs.json > /dev/null; then
+            echo "::error title=python audit did not complete::The report has no uv.lock dev" \
+                 "dependencies, so Trivy did not read the whole lockfile."
+            exit 2
+          fi
+          cat python-audit.md >> "$GITHUB_STEP_SUMMARY"
+          # Advisory text is third-party, so workflow commands are off while the report prints.
+          STOP_TOKEN="python-audit-${GITHUB_RUN_ID}-${RANDOM}"
+          echo "::group::python audit report"
+          echo "::stop-commands::${STOP_TOKEN}"
+          cat python-audit.md
+          echo "::${STOP_TOKEN}::"
+          echo "::endgroup::"
+          if [ "${CRITICAL:-0}" -eq 0 ] && [ "${HIGH:-0}" -eq 0 ]; then
+            echo "python audit: no unwaived HIGH or CRITICAL advisories."
+            exit 0
+          fi
+          echo "::error title=python audit::${CRITICAL} CRITICAL and ${HIGH} HIGH unwaived" \
+               "advisories in the Python dependencies; the table is in the job summary." \
+               "Upgrade the package (for uv.lock: uv lock --upgrade-package NAME), or, only" \
+               "with a written reachability argument, waive the CVE in both .trivyignore.yaml" \
+               "and .docker/scout/pdp-v2.vex.json, which the waiver-parity hook keeps in step."
+          exit 1
+
   rust-ci:
     name: Rust CI
     runs-on: ubuntu-24.04
@@ -1075,6 +1277,7 @@ jobs:
               });
             }
 
+      # Exit 2 when the audit did not complete, 1 on a vulnerable crate.
       - name: Fail on a vulnerable crate or an unreadable report
         if: ${{ !cancelled() }}
         env:
@@ -1084,13 +1287,46 @@ jobs:
           set -euo pipefail
           if [ "${PARSE_OK:-}" != "true" ]; then
             echo "::error::cargo audit produced no readable report, so Cargo.lock is UNVERIFIED. See the audit step's log."
-            exit 1
+            exit 2
           fi
           if [ "${VULNERABLE:-0}" -gt 0 ]; then
             echo "::error::cargo audit found ${VULNERABLE} vulnerable crate(s) in Cargo.lock. See the job summary. Upgrade the crate (cargo update -p NAME), or - only with a written reachability argument - ignore the advisory in .cargo/audit.toml."
             exit 1
           fi
           echo "cargo audit: no vulnerable crates in Cargo.lock."
+
+  # Checks Cargo.lock against deny.toml: RustSec advisories (unsound and yanked crates and
+  # unmaintained direct dependencies fail here, where cargo audit only warns), a license
+  # allow-list, bans, and crates.io as the only source.
+  cargo-deny:
+    name: cargo deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: tests-cargo-deny-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Built from crates.io with --locked, as cargo-audit is, and cached per version.
+      - name: Cache cargo-deny
+        id: cargo-deny-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-0.22.2-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-deny
+        if: steps.cargo-deny-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-deny@0.22.2
+
+      - name: Check advisories, licenses, bans and sources
+        run: cargo deny --locked check
 
   # Decides whether this pull request changes the chart. helm_test runs only when it does, so
   # the chart gate costs nothing on PRs that leave charts/pdp alone. A failed fetch or diff
@@ -1198,13 +1434,16 @@ jobs:
     needs:
       - changes
       - pre-commit
+      - gitleaks
       - pytests
       - build-pdp-image
       - pdp-tester
       - docker-scout
       - dependency-review
+      - python-audit
       - rust-ci
       - cargo-audit
+      - cargo-deny
       - helm_test
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -1216,8 +1455,8 @@ jobs:
           CHARTS_CHANGED: ${{ needs.changes.outputs.charts }}
         run: |
           set -euo pipefail
-          gates=(changes pre-commit pytests build-pdp-image pdp-tester docker-scout
-            dependency-review rust-ci cargo-audit helm_test)
+          gates=(changes pre-commit gitleaks pytests build-pdp-image pdp-tester docker-scout
+            dependency-review python-audit rust-ci cargo-audit cargo-deny helm_test)
           unchecked=$(jq -r 'keys - $ARGS.positional | join(" ")' --args "${gates[@]}" <<<"$NEEDS")
           if [ -n "$unchecked" ]; then
             echo "::error::CI needs '$unchecked' but does not check it. Add it to gates."
