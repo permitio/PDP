@@ -22,6 +22,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     cargo install --locked cargo-zigbuild@0.24.1 cargo-chef@0.1.78
 RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+# `COPY . .` below brings in rust-toolchain.toml, whose rustfmt and clippy (for CI) this
+# minimal-profile image lacks, so rustup would download them on the first cargo call. With
+# auto-install off it builds with the installed Rust, and fails with "toolchain ... is not
+# installed" when the file names a Rust version this image does not ship.
+ENV RUSTUP_AUTO_INSTALL=0
 
 # (2) nothing changed
 FROM rust_chef AS rust_planner
