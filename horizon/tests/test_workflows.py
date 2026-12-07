@@ -229,6 +229,21 @@ def test_every_qemu_setup_pins_its_binfmt_image_by_digest() -> None:
     assert pinned, "no setup-qemu-action step found"
 
 
+def test_the_redis_test_server_comes_from_an_image_pinned_by_digest() -> None:
+    """The Redis tests spawn `redis-server` from PATH; an apt install floats with the archive."""
+    steps = _steps(_jobs("tests.yml")["rust-ci"])
+    image = [str((step.get("env") or {}).get("REDIS_IMAGE", "")) for step in steps]
+    assert [ref for ref in image if re.search(r"@sha256:[0-9a-f]{64}$", ref)], image
+    apt = [
+        f"{name}: {job_id}"
+        for name, document in DOCS.items()
+        for job_id, job in document["jobs"].items()
+        for step in _steps(job)
+        if "apt-get install" in str(step.get("run", ""))
+    ]
+    assert apt == []
+
+
 def test_a_failed_workflow_hardening_on_main_alerts_slack() -> None:
     """The lint check's name is required, so only its alert job is added, and only on a push."""
     jobs = _jobs("workflow-hardening.yml")

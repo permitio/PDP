@@ -1100,13 +1100,20 @@ jobs:
         run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
       # The two Redis tests in pdp-server (pdp-server/src/cache/redis.rs) are #[ignore]d and
-      # start redis-server from PATH on a free port; --include-ignored below runs them.
+      # start redis-server from PATH on a free port; --include-ignored below runs them. The binary
+      # is copied out of the official image, pinned by digest; `docker create` runs nothing. Keep
+      # a -bookworm tag: its glibc is older than the runner's, so the binary loads. Nothing bumps
+      # this pin automatically.
       - name: Install redis-server for the ignored Redis tests
+        env:
+          REDIS_IMAGE: redis:7.2.17-bookworm@sha256:8ee762cfc4d740ebe5f1371b108487a129cf5fd68b40156d183fc17f0ae512dc
         run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends redis-server
-          redis-server --version
+          container="$(docker create "$REDIS_IMAGE")"
+          trap 'docker rm "$container" > /dev/null' EXIT
+          mkdir -p "$RUNNER_TEMP/redis-bin"
+          docker cp -L "$container:/usr/local/bin/redis-server" "$RUNNER_TEMP/redis-bin/redis-server"
+          echo "$RUNNER_TEMP/redis-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/redis-bin/redis-server" --version
 
       # check_cargo_test.py fails the step when the `test result:` lines sum to fewer passed tests
       # than MIN_RUST_TESTS: tests that stop being built or run leave the run without failing it.
