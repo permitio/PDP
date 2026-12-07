@@ -652,13 +652,20 @@ jobs:
         with:
           role-to-assume: ${{ secrets.PDP_CICD_AWS_ROLE }}
           aws-region: ${{ env.AWS_REGION }}
+          # Off by default. The ARNs the ECS call prints carry the account ID, and masking the
+          # role secret alone does not hide it there.
+          mask-aws-account-id: true
 
       - name: Redeploy ECS service - pdp-general-redoc-service
         run: |
+          # Prints the rollout state only. Without the query the CLI prints the whole service,
+          # whose ARNs carry the AWS account ID, into this public repository's log.
           aws ecs update-service \
             --cluster "$ECS_CLUSTER" \
             --service "$ECS_SERVICE" \
-            --force-new-deployment
+            --force-new-deployment \
+            --query 'service.deployments[0].rolloutState' \
+            --output text
 
   # A published release posts one line, so a release is seen the day it ships. A stable release
   # also carries the reminder to bump the chart's appVersion (charts/pdp) in a PR.

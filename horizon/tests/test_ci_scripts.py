@@ -2716,3 +2716,21 @@ def test_release_yml_jobs_that_run_on_a_pull_request_have_explicit_conditions() 
     failure_needs = jobs["notify-release-failure"]["needs"]
     assert "check-release" in failure_needs
     assert "needs.check-release.result == 'failure'" in jobs["notify-release-failure"]["if"]
+
+
+def test_release_yml_keeps_the_account_id_and_the_service_description_out_of_the_log() -> None:
+    """The public release log shows neither the AWS account ID nor the whole ECS service object."""
+    jobs = _workflow_jobs("release.yml")
+    [configure] = [
+        step
+        for step in jobs["update-pdp-api-ecs-service"]["steps"]
+        if str(step.get("uses", "")).startswith("aws-actions/configure-aws-credentials@")
+    ]
+    assert configure["with"]["mask-aws-account-id"] is True
+    [redeploy] = [
+        step
+        for step in jobs["update-pdp-api-ecs-service"]["steps"]
+        if "update-service" in step.get("run", "")
+    ]
+    assert "--output text" in redeploy["run"]
+    assert "--query" in redeploy["run"]
