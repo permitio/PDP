@@ -176,7 +176,7 @@ def _release_repo(tmp_path: Path) -> tuple[Path, str, str, dict[str, str]]:
 def test_release_tag_on_main_is_accepted(tmp_path: Path) -> None:
     """A semver tag on a commit that origin/main contains passes the gate."""
     repo, on_main, _, _ = _release_repo(tmp_path)
-    env = _env(tmp_path, RELEASE_TAG="1.2.3", GITHUB_SHA=on_main)
+    env = _env(tmp_path, RELEASE_TAG="1.2.3", PRERELEASE="false", GITHUB_SHA=on_main)
     result = _run("check_release_tag.sh", repo, env)
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -184,10 +184,37 @@ def test_release_tag_on_main_is_accepted(tmp_path: Path) -> None:
 def test_release_tag_off_main_is_refused(tmp_path: Path) -> None:
     """A semver tag on a commit that is not on main is refused."""
     repo, _, off_main, _ = _release_repo(tmp_path)
-    env = _env(tmp_path, RELEASE_TAG="1.2.3-rc.1", GITHUB_SHA=off_main)
+    env = _env(tmp_path, RELEASE_TAG="1.2.3-rc.1", PRERELEASE="true", GITHUB_SHA=off_main)
     result = _run("check_release_tag.sh", repo, env)
     assert result.returncode == 1
     assert "which is not on main; nothing was built or published" in result.stdout
+
+
+@pytest.mark.parametrize("tag", ["1.2.3-rc.1", "1.2.3-beta2"])
+def test_prerelease_tag_on_a_stable_release_is_refused(tmp_path: Path, tag: str) -> None:
+    """An -rc or -beta tag without the prerelease flag would move `latest` and redeploy ECS."""
+    repo, on_main, _, _ = _release_repo(tmp_path)
+    env = _env(tmp_path, RELEASE_TAG=tag, PRERELEASE="false", GITHUB_SHA=on_main)
+    result = _run("check_release_tag.sh", repo, env)
+    assert result.returncode == 1
+    assert f"Release tag '{tag}' is a prerelease tag" in result.stdout
+
+
+def test_stable_tag_marked_as_prerelease_is_refused(tmp_path: Path) -> None:
+    """A stable tag on a GitHub prerelease is refused: the flag and the tag suffix must agree."""
+    repo, on_main, _, _ = _release_repo(tmp_path)
+    env = _env(tmp_path, RELEASE_TAG="1.2.3", PRERELEASE="true", GITHUB_SHA=on_main)
+    result = _run("check_release_tag.sh", repo, env)
+    assert result.returncode == 1
+    assert "Release tag '1.2.3' is not a prerelease tag" in result.stdout
+
+
+def test_prerelease_tag_with_the_prerelease_flag_is_accepted(tmp_path: Path) -> None:
+    """An -rc tag on a prerelease, on main, passes the gate."""
+    repo, on_main, _, _ = _release_repo(tmp_path)
+    env = _env(tmp_path, RELEASE_TAG="1.2.3-rc.1", PRERELEASE="true", GITHUB_SHA=on_main)
+    result = _run("check_release_tag.sh", repo, env)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 # ------------------------------ extract_release_image.sh
