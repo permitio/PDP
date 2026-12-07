@@ -69,7 +69,10 @@ jobs:
       # prek runs the same .pre-commit-config.yaml as pre-commit, faster. The job keeps the
       # name `pre-commit` because that is the required status check on main. prek is a dev
       # dependency in uv.lock, so its version comes from the lock, not from this file.
+      # Not on a release: release.yml runs this file, and a cache another ref wrote must not
+      # decide a release gate. The same guard sits on every cache below.
       - name: Cache prek hook environments
+        if: github.event_name != 'release'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/prek
@@ -330,11 +333,16 @@ jobs:
           # Nothing after the clone needs the token; don't leave it in .git/config.
           persist-credentials: false
 
+      # Both cache by default (the binfmt image, which runs privileged, and the buildx binary).
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          cache-image: ${{ github.event_name != 'release' }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: ${{ github.event_name != 'release' }}
 
       - name: Pre build PDP tests
         run: |
@@ -356,12 +364,14 @@ jobs:
       # context (base image, `apk add`, `cargo install`, `rustup`), so it is safe to
       # export whole, and it is worth it: a cold rust_chef costs about 4 minutes. It
       # has its own scope because the gha backend keeps one index per scope. The image
-      # builds below and in release.yml read this scope and export nothing: every layer
+      # build below reads this scope and exports nothing: every layer
       # of the final image comes from `main`, which `no-cache-filters: main` never
       # serves from cache, and the other stages see build inputs that must not be
       # cached for every ref to restore (opa_build's `COPY custom* /custom`, and the
       # Rust stages' `COPY . .`). Keep rust_chef free of COPY/ADD (see the Dockerfile).
+      # Skipped on a release, which builds rust_chef cold, as release.yml does.
       - name: Cache the rust_chef stage
+        if: github.event_name != 'release'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           outputs: type=cacheonly
@@ -395,8 +405,9 @@ jobs:
           platforms: linux/amd64
           tags: ${{ env.IMAGE }}:next
           provenance: false
-          # rust_chef only, from the step above; no cache-to (that step says why).
-          cache-from: type=gha,scope=rust-chef
+          # rust_chef only, from the step above; no cache-to (that step says why). None on a
+          # release.
+          cache-from: ${{ github.event_name != 'release' && 'type=gha,scope=rust-chef' || '' }}
           # Must match release.yml. Without it the image that pdp-tester exercises and
           # that docker-scout/Trivy gate is built from a possibly-stale cached `main`
           # stage, while the released image re-runs `apk upgrade` against the live Alpine
@@ -408,7 +419,7 @@ jobs:
           # Plural input on purpose - `no-cache-filter` is the buildx CLI flag, the action
           # input is `no-cache-filters`, and an undeclared input is dropped (with an
           # `Unexpected input(s)` warning annotation, which is easy to miss in a green run).
-          # See PER-15358 and the long note in release.yml.
+          # See PER-15358 and the note on the `apk upgrade` layer in the Dockerfile.
           no-cache-filters: main
 
       - name: Save Docker image as artifact
@@ -587,6 +598,8 @@ jobs:
       high: ${{ steps.report.outputs.high }}
       total: ${{ steps.report.outputs.total }}
       parse_ok: ${{ steps.report.outputs.parse_ok }}
+      # So the alert can tell a file the image must not ship from a CVE finding.
+      image_contents: ${{ steps.image-contents.outcome }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -761,6 +774,9 @@ jobs:
           # CVE is the case that needs a human decision (bump, drop, or waive with a
           # documented reachability argument), so it must not be silently dropped.
           ignore-unfixed: false
+          # The action caches the Trivy binary and DB by default. Off on a release, where a
+          # restored copy would decide the gate.
+          cache: ${{ github.event_name != 'release' }}
 
       # ONE comment per PR, covering BOTH scanners, keyed by the `<!-- pdp-image-scan -->`
       # marker the formatter emits as the body's first line.
@@ -946,6 +962,20 @@ jobs:
         with:
           sarif_file: scout-results.sarif
 
+      # The final stage copies named paths, and .dockerignore keeps tests, fixtures, keys and
+      # env files out of the build context. This checks what the image holds under /app and
+      # /config against an allowlist, so an edit to either fails here instead of shipping;
+      # release.yml checks each platform it publishes the same way. Last, and under
+      # `!cancelled()`, so a failure here never skips a scanner above, and a failed scanner
+      # never skips this. `docker create` only creates the container: nothing in it runs.
+      - name: Check the image contents
+        id: image-contents
+        if: ${{ !cancelled() }}
+        run: |
+          container="$(docker create --platform linux/amd64 "${IMAGE}:next")"
+          trap 'docker rm "$container" > /dev/null' EXIT
+          docker export "$container" | tar -t | python3 .github/scripts/check_image_contents.py
+
   # Immediate Slack alert when the image gate itself goes red - the PR comment and the
   # weekly digest are not enough on their own.
   #
@@ -1002,7 +1032,7 @@ jobs:
       # "0 CRITICAL / 0 HIGH" for either of those is the one message that would talk
       # someone out of opening the run.
       summary: |-
-        ${{ needs.docker-scout.outputs.parse_ok == 'true' && format('{0} CRITICAL / {1} HIGH unwaived finding(s) in permitio/pdp-v2:next ({2} reported in total).', needs.docker-scout.outputs.critical, needs.docker-scout.outputs.high, needs.docker-scout.outputs.total) || 'The image scan did not complete - the report could not be produced or parsed. Failing closed: this is NOT a clean image.' }}
+        ${{ needs.docker-scout.outputs.parse_ok == 'true' && format('{0} CRITICAL / {1} HIGH unwaived finding(s) in permitio/pdp-v2:next ({2} reported in total).', needs.docker-scout.outputs.critical, needs.docker-scout.outputs.high, needs.docker-scout.outputs.total) || 'The image scan did not complete - the report could not be produced or parsed. Failing closed: this is NOT a clean image.' }}${{ needs.docker-scout.outputs.image_contents == 'failure' && ' The image contents check failed: the image ships a path outside its allowlist under /app or /config, or lacks one it needs (step "Check the image contents").' || '' }}
         Commit `${{ github.sha }}` on `${{ github.ref_name }}` (event: ${{ github.event_name }}).
         Fix by upgrading the package, or - only with a written reachability argument - waive the CVE in BOTH `.trivyignore.yaml` and `.docker/scout/pdp-v2.vex.json`. See docs/image-vulnerability-management.md.
     secrets:
@@ -1183,7 +1213,10 @@ jobs:
           }
           rustup show
 
+      # Not on a release: release.yml runs this file, and its build must not start from a
+      # target directory another ref wrote.
       - name: Rust cache
+        if: github.event_name != 'release'
         uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: "rust-cache"
@@ -1244,9 +1277,11 @@ jobs:
           persist-credentials: false
 
       # Built from crates.io with --locked rather than fetched by a third-party installer
-      # action; the binary is cached per version, so only a version bump compiles it.
+      # action; the binary is cached per version, so only a version bump compiles it. A
+      # release installs it fresh: a restored binary must not decide the release gate.
       - name: Cache cargo-audit
         id: cargo-audit-cache
+        if: github.event_name != 'release'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-audit
@@ -1354,9 +1389,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # Built from crates.io with --locked, as cargo-audit is, and cached per version.
+      # Built from crates.io with --locked, as cargo-audit is, and cached per version, except on
+      # a release.
       - name: Cache cargo-deny
         id: cargo-deny-cache
+        if: github.event_name != 'release'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-deny

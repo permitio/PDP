@@ -6,13 +6,16 @@ The scripts are standalone CLI tools rather than a package, so they are loaded b
 """
 
 import importlib.util
+import io
 import json
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 from datetime import date, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Any
 
 import pytest
 import yaml
@@ -37,6 +40,7 @@ parity = _load("check_waiver_parity")
 junit = _load("check_junit")
 cargo_test = _load("check_cargo_test")
 tester = _load("check_pdp_tester")
+contents = _load("check_image_contents")
 
 
 def _vuln(
@@ -2340,12 +2344,251 @@ def test_tester_cli(tmp_path):
     assert result.returncode == tester.EXIT_UNREADABLE
 
 
+# --------------------------------------------------------------------------- check_image_contents
+
+# The PDP image as the Dockerfile builds it: its own paths under /app and /config (a trailing `/`
+# marks an empty directory), beside a sample of what the base image and the Python packages put
+# elsewhere, which the check leaves alone, third-party tests included.
+IMAGE_PATHS = (
+    ".dockerenv",
+    "etc/hostname",
+    "home/permit/",
+    "usr/local/bin/python3",
+    "usr/local/lib/python3.13/site-packages/aiohttp/__init__.py",
+    "usr/local/lib/python3.13/site-packages/yarl/tests/test_url.py",
+    "app/backup/",
+    "app/bin/opa",
+    "app/horizon/__init__.py",
+    "app/horizon/enforcer/api.py",
+    "app/horizon/static/templates/authz.rego.template",
+    "app/pdp",
+    "app/permit_pdp_version",
+    "config/kong_routes.json",
+)
+# What the check sees of IMAGE_PATHS: everything under app/ and config/, directories included.
+IMAGE_SHIPPED = {
+    "app",
+    "app/backup",
+    "app/bin",
+    "app/bin/opa",
+    "app/horizon",
+    "app/horizon/__init__.py",
+    "app/horizon/enforcer",
+    "app/horizon/enforcer/api.py",
+    "app/horizon/static",
+    "app/horizon/static/templates",
+    "app/horizon/static/templates/authz.rego.template",
+    "app/pdp",
+    "app/permit_pdp_version",
+    "config",
+    "config/kong_routes.json",
+}
+
+
+def _image_listing(tmp_path: Path, paths: tuple[str, ...]) -> str:
+    """What `docker export <container> | tar -t` prints for an image holding `paths`.
+
+    The archive has docker export's layout, each directory an entry of its own ahead of what it
+    holds, and the system's tar lists it from stdin, as the workflows do.
+    """
+    tar = shutil.which("tar")
+    assert tar is not None, "tar is not on PATH"
+    files = [path for path in paths if not path.endswith("/")]
+    directories = {path.rstrip("/") for path in paths if path.endswith("/")}
+    directories |= {str(parent) for path in paths for parent in PurePosixPath(path).parents}
+    archive = tmp_path / "rootfs.tar"
+    with tarfile.open(archive, "w") as image:
+        for name in sorted(directories - {"."}):
+            entry = tarfile.TarInfo(name)
+            entry.type = tarfile.DIRTYPE
+            entry.mode = 0o755
+            image.addfile(entry)
+        for name in files:
+            entry = tarfile.TarInfo(name)
+            entry.size = 1
+            image.addfile(entry, io.BytesIO(b"x"))
+    with archive.open("rb") as stream:
+        listed = subprocess.run([tar, "-t"], stdin=stream, capture_output=True, check=True)
+    return listed.stdout.decode()
+
+
+def _image_entries(*extra: str, without: str = "") -> list[str]:
+    """The listing of IMAGE_PATHS plus `extra`, less `without` and everything in it."""
+    entries = [path.rstrip("/") for path in (*IMAGE_PATHS, *extra)]
+    if without:
+        entries = [path for path in entries if path != without]
+        entries = [path for path in entries if not path.startswith(f"{without}/")]
+    return entries
+
+
+def _contents_cli(listing: str | bytes) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS / "check_image_contents.py")],
+        input=listing.encode() if isinstance(listing, str) else listing,
+        capture_output=True,
+        check=False,
+    )
+
+
+def test_image_contents_pass_the_image_the_dockerfile_builds(tmp_path: Path) -> None:
+    entries = contents.read_listing(_image_listing(tmp_path, IMAGE_PATHS))
+    assert contents.shipped(entries) == IMAGE_SHIPPED
+    assert contents.problems(IMAGE_SHIPPED) == []
+
+
+def test_image_contents_read_every_form_tar_prints_a_path() -> None:
+    listing = "./\n./app/\n/app/pdp\napp/bin/opa\r\n\n//config//./kong_routes.json\n"
+    assert contents.read_listing(listing) == [
+        "app",
+        "app/pdp",
+        "app/bin/opa",
+        "config/kong_routes.json",
+    ]
+
+
+def test_image_contents_see_the_directories_a_listing_leaves_out() -> None:
+    assert contents.shipped(["app/horizon/enforcer/api.py"]) == {
+        "app",
+        "app/horizon",
+        "app/horizon/enforcer",
+        "app/horizon/enforcer/api.py",
+    }
+
+
+def test_image_contents_check_only_app_and_config() -> None:
+    elsewhere = [
+        ".env",
+        "etc/ssl/private/server.key",
+        "application/notes.txt",
+        "configs/server.pem",
+        "usr/local/lib/python3.13/site-packages/yarl/tests/test_url.py",
+    ]
+    assert contents.shipped(elsewhere) == set()
+
+
+def test_image_contents_fail_once_when_dockerignore_lets_the_tests_in(tmp_path: Path) -> None:
+    # What the image gains when .dockerignore loses `**/tests/`: `**/test_*.py` and `**/*.pem`
+    # still keep those out, and the rest of horizon/tests ships.
+    leaked = (
+        "app/horizon/tests/conftest.py",
+        "app/horizon/tests/fixtures/persistent_state_pydantic1.json",
+        "app/horizon/tests/fixtures/remote_config_backup_pydantic1.json",
+    )
+    entries = contents.read_listing(_image_listing(tmp_path, (*IMAGE_PATHS, *leaked)))
+    [problem] = contents.problems(contents.shipped(entries))
+    assert problem.startswith("app/horizon/tests is in the image, and `tests` matches")
+
+
+@pytest.mark.parametrize(
+    ("extra", "subject", "needle"),
+    [
+        pytest.param(
+            ("app/horizon/enforcer/test_api.py",),
+            "app/horizon/enforcer/test_api.py",
+            "`test_*.py`",
+            id="test-module",
+        ),
+        pytest.param(
+            ("app/horizon/fixtures/policy.json",),
+            "app/horizon/fixtures",
+            "`fixtures`",
+            id="fixtures",
+        ),
+        pytest.param(
+            ("app/horizon/certs/ca.pem",), "app/horizon/certs/ca.pem", "`*.pem`", id="pem"
+        ),
+        pytest.param(("config/tls.key",), "config/tls.key", "`*.key`", id="key"),
+        pytest.param(("app/.env",), "app/.env", "`.env*`", id="env"),
+        pytest.param(
+            ("app/horizon/.env.local",), "app/horizon/.env.local", "`.env*`", id="env-local"
+        ),
+        pytest.param(("app/.git/", "app/.git/config"), "app/.git", "`.git`", id="git"),
+        pytest.param(
+            ("app/notes.txt",), "app/notes.txt", "not on its allowlist", id="unknown-file"
+        ),
+        pytest.param(
+            ("app/backup/pdp_cloud_config_backup.json",),
+            "app/backup/pdp_cloud_config_backup.json",
+            "not on its allowlist",
+            id="backup-ships-empty",
+        ),
+        pytest.param(
+            ("app/node_modules/left-pad/index.js", "app/node_modules/left-pad/package.json"),
+            "app/node_modules",
+            "not on its allowlist",
+            id="unknown-directory-once",
+        ),
+        pytest.param(
+            ("app/horizonx/main.py",), "app/horizonx", "not on its allowlist", id="tree-prefix"
+        ),
+        pytest.param(("app/bin/sh",), "app/bin/sh", "not on its allowlist", id="bin"),
+        pytest.param(
+            ("config/kong_routes.json.bak",),
+            "config/kong_routes.json.bak",
+            "not on its allowlist",
+            id="config",
+        ),
+    ],
+)
+def test_image_contents_problems(extra: tuple[str, ...], subject: str, needle: str) -> None:
+    [problem] = contents.problems(contents.shipped(_image_entries(*extra)))
+    assert problem.startswith(f"{subject} is in the image")
+    assert needle in problem
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["app/pdp", "app/bin/opa", "app/horizon", "app/permit_pdp_version", "config/kong_routes.json"],
+)
+def test_image_contents_need_every_path_the_dockerfile_copies(missing: str) -> None:
+    [problem] = contents.problems(contents.shipped(_image_entries(without=missing)))
+    assert problem.startswith(f"{missing} is not in the image.")
+
+
+def test_image_contents_cli(tmp_path: Path) -> None:
+    listing = _image_listing(tmp_path, IMAGE_PATHS)
+    result = _contents_cli(listing)
+    assert result.returncode == 0, result.stdout
+    assert result.stdout == b"image contents: 15 path(s) under /app and /config, 0 problem(s).\n"
+
+    result = _contents_cli(listing + "app/horizon/tests/conftest.py\napp/.env\n")
+    assert result.returncode == contents.EXIT_PROBLEMS
+    *errors, summary = result.stdout.decode().splitlines()
+    assert [error.split(" is in the image")[0] for error in errors] == [
+        "::error title=image contents::app/.env",
+        "::error title=image contents::app/horizon/tests",
+    ]
+    assert summary == "image contents: 18 path(s) under /app and /config, 2 problem(s)."
+
+
+def test_image_contents_cli_fails_on_a_list_without_the_image_files() -> None:
+    result = _contents_cli("etc/hostname\nusr/local/bin/python3\n")
+    assert result.returncode == contents.EXIT_PROBLEMS
+    assert result.stdout.decode().count("is not in the image.") == 5
+
+
+def test_image_contents_cli_escapes_what_the_image_controls(tmp_path: Path) -> None:
+    listing = _image_listing(tmp_path, IMAGE_PATHS).encode() + b"app/50%0A::x\napp/caf\xe9\n"
+    result = _contents_cli(listing)
+    assert result.returncode == contents.EXIT_PROBLEMS
+    out = result.stdout.decode()
+    assert "::error title=image contents::app/50%250A::x is in the image" in out
+    assert "::error title=image contents::app/caf\\xe9 is in the image" in out
+
+
+@pytest.mark.parametrize("listing", ["", "\n\n", "./\n"], ids=["empty", "blank", "root-only"])
+def test_image_contents_cli_reports_an_empty_list_as_unreadable(listing: str) -> None:
+    result = _contents_cli(listing)
+    assert result.returncode == contents.EXIT_UNREADABLE
+    assert result.stdout.startswith(b"::error title=image contents unreadable::")
+
+
 # --------------------------------------------------------------------------- workflow wiring
 
 
-def _job_steps(job):
-    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "tests.yml").read_text())
-    return workflow["jobs"][job]["steps"]
+def _job_steps(job: str, workflow: str = "tests.yml") -> list[dict[str, Any]]:
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / workflow).read_text())["jobs"]
+    return jobs[job]["steps"]
 
 
 def test_pytests_job_checks_the_report_it_writes():
@@ -2368,3 +2611,121 @@ def test_test_jobs_hold_their_run_to_a_floor(job, script, floor):
     [step] = [step for step in _job_steps(job) if script in step.get("run", "")]
     assert int(step["env"][floor]) > 0
     assert f'"${floor}"' in step["run"]
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job", "load", "image"),
+    [
+        pytest.param(
+            "tests.yml", "docker-scout", "Load Docker image", '"${IMAGE}:next"', id="pr-image"
+        ),
+        pytest.param(
+            "release.yml",
+            "scan-pdp-release",
+            "Load the image for Docker Scout",
+            '"${IMAGE}:release-scan"',
+            id="release-image",
+        ),
+    ],
+)
+def test_scan_jobs_check_the_contents_of_the_image_they_scan(
+    workflow: str, job: str, load: str, image: str
+) -> None:
+    steps = _job_steps(job, workflow)
+    [check] = [
+        i for i, step in enumerate(steps) if "check_image_contents.py" in step.get("run", "")
+    ]
+    assert [step.get("name") for step in steps].index(load) < check
+    run = steps[check]["run"]
+    assert re.search(rf'container="\$\(docker create --platform \S+ {re.escape(image)}\)"', run)
+    assert (
+        'docker export "$container" | tar -t | python3 .github/scripts/check_image_contents.py'
+        in run
+    )
+
+
+def test_docker_scout_checks_the_image_contents_whatever_the_scanners_say() -> None:
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "tests.yml").read_text())["jobs"]
+    scout = jobs["docker-scout"]
+    [step] = [step for step in scout["steps"] if "check_image_contents.py" in step.get("run", "")]
+    assert step["if"] == "${{ !cancelled() }}"
+    assert scout["outputs"]["image_contents"] == f"${{{{ steps.{step['id']}.outcome }}}}"
+    summary = jobs["notify-gate-failure"]["with"]["summary"]
+    assert "needs.docker-scout.outputs.image_contents == 'failure'" in summary
+
+
+def _workflow_jobs(workflow: str) -> dict[str, Any]:
+    return yaml.safe_load((REPO_ROOT / ".github" / "workflows" / workflow).read_text())["jobs"]
+
+
+def _every_step(workflow: str) -> list[tuple[str, dict[str, Any]]]:
+    return [
+        (f"{workflow} {job} / {step.get('name', step.get('uses'))}", step)
+        for job, spec in _workflow_jobs(workflow).items()
+        for step in spec.get("steps", [])
+    ]
+
+
+OFF_ON_RELEASE = "${{ github.event_name != 'release' }}"
+
+
+def test_release_yml_restores_and_saves_no_cache() -> None:
+    for where, step in _every_step("release.yml"):
+        uses = step.get("uses", "")
+        inputs = step.get("with") or {}
+        assert "cache-from" not in inputs, where
+        assert "cache-to" not in inputs, where
+        if "trivy-action" in uses:
+            assert inputs.get("cache") is False, where
+        if "setup-qemu-action" in uses:
+            assert inputs.get("cache-image") is False, where
+        if "setup-buildx-action" in uses:
+            assert inputs.get("cache-binary") is False, where
+        assert not uses.startswith(("actions/cache@", "swatinem/rust-cache@")), where
+
+
+def test_tests_yml_caches_are_off_when_release_yml_runs_it() -> None:
+    for where, step in _every_step("tests.yml"):
+        uses = step.get("uses", "")
+        inputs = step.get("with") or {}
+        guarded = "github.event_name != 'release'" in str(step.get("if", ""))
+        if uses.startswith(("actions/cache@", "swatinem/rust-cache@")) or "cache-to" in inputs:
+            assert guarded, where
+        if "cache-from" in inputs and not guarded:
+            assert "github.event_name != 'release' &&" in inputs["cache-from"], where
+        if "trivy-action" in uses:
+            assert inputs.get("cache") in {"false", OFF_ON_RELEASE}, where
+        if "setup-qemu-action" in uses:
+            assert inputs.get("cache-image") == OFF_ON_RELEASE, where
+        if "setup-buildx-action" in uses:
+            assert inputs.get("cache-binary") == OFF_ON_RELEASE, where
+        if "setup-uv" in uses:
+            assert inputs.get("enable-cache") is False, where
+        if "setup-python" in uses:
+            assert "cache" not in inputs, where
+
+
+def test_release_yml_builds_only_after_the_gate_and_publishes_only_on_a_release() -> None:
+    jobs = _workflow_jobs("release.yml")
+    [gate] = [
+        step for step in jobs["check-release"]["steps"] if "merge-base" in step.get("run", "")
+    ]
+    assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in gate["run"]
+    assert "${{" not in gate["run"]
+    assert jobs["check-release"]["steps"][0]["with"]["fetch-depth"] == 0
+    assert jobs["pdp-tests"]["needs"] == "check-release"
+    build = jobs["build-pdp-release"]
+    assert set(build["needs"]) == {"check-release", "pdp-tests"}
+    assert "needs.check-release.result == 'success'" in build["if"]
+    assert "needs.pdp-tests.result == 'success'" in build["if"]
+    assert "!= 'failure'" not in build["if"]
+    for job in (
+        "pdp-tests",
+        "publish-pdp-release",
+        "verify-pdp-release",
+        "notify-release-failure",
+        "update-pdp-api-ecs-service",
+    ):
+        assert "github.event_name == 'release'" in jobs[job]["if"], job
+    assert "verify-pdp-release" in jobs["update-pdp-api-ecs-service"]["needs"]
+    assert jobs["update-pdp-api-ecs-service"]["environment"] == "production"

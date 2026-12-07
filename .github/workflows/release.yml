@@ -3,12 +3,25 @@ name: Build and Push PDP Docker Image
 on:
   release:
     types: [published]
+  # A PR that changes the release path runs the build and the scan, which never push. Every
+  # job that publishes, verifies, deploys or notifies is gated to `release` events.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - Dockerfile
 
-# Read-only by default. `id-token: write` is granted only to the three jobs that exchange
-# a GitHub ID token - pdp-tests (Scout's Docker Hub pull login), publish-pdp-release (the
-# push login) and update-pdp-api-ecs-service (the AWS role) - rather than to every job.
+# Read-only by default. `id-token: write` is granted only to the jobs that exchange a GitHub
+# ID token - pdp-tests (Scout's Docker Hub pull login), scan-pdp-release (the same pull login),
+# publish-pdp-release (the push login and the attestations) and update-pdp-api-ecs-service (the
+# AWS role) - rather than to every job.
 permissions:
   contents: read
+
+# A push to a PR cancels that PR's older build of the release path. Release runs are never
+# cancelled: a publish or a deploy must not stop half done.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   IMAGE: permitio/pdp-v2
@@ -22,7 +35,51 @@ defaults:
     shell: bash --noprofile --norc -euo pipefail {0}
 
 jobs:
+  # FIRST GATE. A release must be a semver tag whose commit is an ancestor of main; nothing
+  # else builds, tests, scans, publishes or deploys. Pre-releases are held to the same rule.
+  check-release:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # Full history and every branch, so origin/main exists for the ancestry check.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the tag is semver and its commit is on main
+        env:
+          # Through env, not `${{ }}` in the script: the tag is text whoever cuts the release
+          # chose, and interpolating it into a shell body is a template-injection sink.
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-(rc|beta)\.?[0-9]+)?$ ]]; then
+            echo "::error::Release tag '${RELEASE_TAG}' is not semver (X.Y.Z, optionally -rcN or -betaN); nothing was built or published."
+            exit 1
+          fi
+          # Docker's own tag grammar. The tag becomes part of a registry reference, so fail
+          # here, with a reason, rather than in skopeo with an opaque one.
+          if ! [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::Release tag '${RELEASE_TAG}' is not a valid Docker tag; nothing was built or published."
+            exit 1
+          fi
+          # The environment's tag policy narrows which tags can publish, but it is a glob that
+          # matches any string of digits and dots. Only this check keeps the commit on main.
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Release tag '${RELEASE_TAG}' points at ${GITHUB_SHA}, which is not on main; nothing was built or published."
+            exit 1
+          fi
+
   pdp-tests:
+    needs: check-release
+    # Releases only. A PR that touches this workflow runs build and scan without the tests,
+    # which the PR's own tests.yml run already covers.
+    if: github.event_name == 'release'
     # Call the reusable tests workflow.
     # `./`, not the `$/` zizmor's self-repository audit suggests: actionlint 1.7.12 rejects
     # `$/` in a job-level `uses:`, and only with `./` does it check `secrets:` against the
@@ -51,7 +108,17 @@ jobs:
   # 36 minutes of third-party build code here never run anywhere near a push credential,
   # and an image with unwaived CRITICAL/HIGH findings never reaches Docker Hub at all.
   build-pdp-release:
-    needs: pdp-tests
+    needs: [check-release, pdp-tests]
+    # A release builds only after the gate and the tests both SUCCEEDED; a cancelled, timed-out
+    # or skipped gate never lets it through. A PR that touches this workflow or the Dockerfile
+    # builds alone. Fork PRs are skipped: they hold no secrets to mint the permit-opa token with.
+    if: >-
+      ${{ !cancelled()
+          && (github.event_name == 'release'
+                && needs.check-release.result == 'success'
+                && needs.pdp-tests.result == 'success'
+              || github.event_name == 'pull_request'
+                && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
     # The 0.9.16 build-and-push took 36 minutes (arm64 under QEMU). Bounded so a hang
     # fails the release instead of holding a runner for GitHub's 360-minute default.
@@ -63,19 +130,36 @@ jobs:
       # default. This public repo's build compiles the private permit-opa, so keep the
       # build record out of the run's downloadable artifacts, as v5 did.
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
+      # Keeps provenance out of the build's metadata file, which the action prints in the
+      # step log. Its invocation environment holds the whole event payload: on the PR path,
+      # the PR title and description, which a later edit could not take back out of these
+      # public logs. Same setting as tests.yml's build-pdp-image.
+      BUILDX_METADATA_PROVENANCE: disabled
     steps:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         persist-credentials: false
 
+    # Buildx reads SOURCE_DATE_EPOCH from its environment and passes it to the build, and the
+    # OCI export below rewrites layer timestamps to it. The commit time is the same on every
+    # rebuild of that commit.
+    - name: Pin the image timestamps to the commit time
+      run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+    # Both actions cache by default (the binfmt image, which runs privileged, and the buildx
+    # binary). Nothing on the release path restores a cache another ref could have written.
     - name: Set up QEMU
       uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      with:
+        cache-image: false
 
     # The docker-container driver this sets up is what makes a multi-platform OCI export
     # possible; the default docker driver cannot export more than one platform.
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        cache-binary: false
 
     # A 1-hour, read-only token on permit-opa alone, minted from the org-owned GitHub App
     # `permitio-pdp-ci` - see the matching step in tests.yml's build-pdp-image.
@@ -116,6 +200,8 @@ jobs:
 
     # Built ONCE, for both the pre-release and the official path: the tags are applied at
     # publish time, so there is no second build that could resolve a different package set.
+    # No cache is read or written on this path (CI-10): a release image must not be built
+    # from layers another ref wrote.
     - name: Build PDP image (multi-platform OCI archive, not pushed)
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
@@ -124,64 +210,16 @@ jobs:
         platforms: linux/amd64,linux/arm64
         # One archive holding the multi-platform index, both platform images and buildx's
         # per-platform attestation manifests - the exact bytes publish-pdp-release pushes.
-        outputs: type=oci,dest=${{ runner.temp }}/pdp-image.oci.tar
-        # rust_chef only, from tests.yml's "Cache the rust_chef stage" step (it runs in
-        # pdp-tests above, and on every push to main). Never add a cache-to here: the
-        # other stages see build inputs that must not sit in a cache every ref can
-        # restore (opa_build's `COPY custom* /custom`, and the Rust stages' `COPY . .`,
-        # which includes custom/), and the final image's layers all come from `main`,
-        # which the filter below never serves from cache, so exporting them only fills
-        # the cache. The final image takes only compiled binaries (/opa and /app/pdp)
-        # from the other stages.
-        cache-from: type=gha,scope=rust-chef
-        # Never serve the `main` stage from the GHA cache. Its cache key is the instruction
-        # text plus the parent layer, so when the base image digest has NOT moved but
-        # Alpine's package index has, a release cut later replays the old
-        # `apk update && apk upgrade` results and re-ships packages
-        # upstream has since patched - e.g. libcrypto3 frozen at whatever was current
-        # when the layer was first cached, after Alpine has shipped the fix.
+        # rewrite-timestamp pins the layer timestamps to SOURCE_DATE_EPOCH (set above).
+        outputs: type=oci,dest=${{ runner.temp }}/pdp-image.oci.tar,rewrite-timestamp=true
+        # Never serve the `main` stage from a cache. Its cache key is the instruction text plus
+        # the parent layer, so when the base image digest has NOT moved but Alpine's package
+        # index has, a later build would replay old `apk update && apk upgrade` results and
+        # re-ship packages upstream has since patched.
         #
         # NOTE the input is PLURAL. `no-cache-filter` (singular) is the buildx CLI flag;
         # the action input is `no-cache-filters`, and an undeclared input is warned about
         # and dropped - i.e. the singular spelling makes this silently inert.
-        #
-        # `opa_build` is deliberately NOT listed: `COPY custom* /custom` pulls in
-        # custom_opa.tar.gz, which the Pre-build step regenerates every run, so that stage
-        # re-executes from that COPY on, every run. The two layers before it
-        # (`ENV GOTOOLCHAIN=local` and the toolchain floor check) re-run too, since no
-        # build exports opa_build to the cache; together they take about 2 seconds.
-        # Listing the stage would imply this filter controls the OPA binary's Go
-        # dependency versions, and it does not - those come from permit-opa's go.sum (see
-        # permitio/permit-opa#49).
-        #
-        # The Rust stages are untouched by this filter. `rust_planner` and `rust_builder`
-        # are never cached (no build exports them), and would barely cache anyway:
-        # `rust_planner`'s `COPY . .` sees the regenerated tarball, so it and the final
-        # `cargo zigbuild` re-run every build. `cargo chef cook` re-runs too despite being
-        # keyed on recipe.json - 404.6s on tests.yml run 34858998837, measured while no
-        # Cargo.lock was tracked, so the lock embedded in recipe.json drifted every build.
-        # Cargo.lock is now committed and the build is `--locked`; whether that lets the
-        # cook step hit a cache has not been measured, so do not budget this filter against
-        # a cached dependency compile.
-        #
-        # READ THAT MEASUREMENT NARROWLY: it comes from a `pull_request` run of tests.yml
-        # built `--platform linux/amd64`. The rust stages are `--platform=$BUILDPLATFORM` and
-        # do not depend on the target, so they build once and their cost carries over.
-        # opa_build is `--platform=$BUILDPLATFORM` too but compiles once per target arch (two
-        # cross-compiles on the amd64 host, no QEMU), and main is built twice with the arm64
-        # leg under QEMU - and a tag ref restores
-        # different GHA caches than a PR ref. Do not read that run's cache profile, or any
-        # "longest step" ranking from it, as this step's.
-        #
-        # `rust_chef` is the one stage that IS cached, on purpose, in its own `rust-chef`
-        # scope (a cold one costs about 4 minutes). Its
-        # `apk add musl-dev openssl-dev zig pkgconf perl make`
-        # is a package-resolving layer of exactly the class this filter exists to de-stale,
-        # sitting outside the filter. Impact is limited because pdp-server vendors OpenSSL
-        # (pdp-server/Cargo.toml) rather than linking that cached openssl-dev, so the
-        # staleness stays in the build toolchain and never reaches the shipped image. That
-        # also makes `openssl-dev` and `ENV OPENSSL_DIR=/usr` dead config; removing them is
-        # out of scope here and tracked separately under PER-15358.
         no-cache-filters: main
 
     - name: Hand the archive to the scan and publish jobs
@@ -303,6 +341,8 @@ jobs:
           # Report findings that have no fix yet rather than hiding them - an unfixable
           # CVE in an image about to ship is precisely the one a human must see.
           ignore-unfixed: false
+          # No cache on the release path: a restored Trivy binary or DB could decide the gate.
+          cache: false
 
       - name: Trivy scan the release image (SARIF for code scanning)
         if: ${{ !cancelled() }}
@@ -322,6 +362,7 @@ jobs:
           # Skips re-installing the Trivy binary; the DB is reused because the steps
           # share the same cache dir on disk.
           skip-setup-trivy: true
+          cache: false
 
       # Uploaded BEFORE the fail step on purpose, so code scanning gets the findings from
       # exactly the run that blocked the release. The category keeps its earlier name so
@@ -333,6 +374,27 @@ jobs:
           sarif_file: trivy-release-${{ matrix.arch }}.sarif
           category: published-release-${{ matrix.arch }}
 
+      # The SBOM of this platform's image. publish-pdp-release attests it against the platform
+      # digest, so consumers can verify what is inside each image they pull.
+      - name: Generate the SBOM for the release image
+        if: ${{ !cancelled() }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          input: ${{ steps.extract.outputs.input }}
+          version: v0.76.2
+          format: cyclonedx
+          output: pdp-sbom-${{ matrix.arch }}.cdx.json
+          cache: false
+
+      - name: Upload the SBOM
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pdp-sbom-${{ matrix.arch }}
+          path: pdp-sbom-${{ matrix.arch }}.cdx.json
+          if-no-files-found: error
+          retention-days: 1
+
       # The extract step already wrote a docker-archive named `permitio/pdp-v2:release-scan`;
       # loading it lets Scout read it as `local://`, the same way the PR gate reads `:next`.
       # That name is what the OpenVEX doc's `@release-scan` product matches, so the
@@ -342,6 +404,19 @@ jobs:
         env:
           INPUT: ${{ steps.extract.outputs.input }}
         run: docker load --input "$INPUT"
+
+      # The image's /app and /config must hold only the allow-listed runtime files, so a
+      # test, fixture, key or env file that .dockerignore misses fails here, before publish.
+      # Same guard as the load step, so a failed scanner step never skips this check.
+      - name: Check the image contents against the allow-list
+        if: ${{ !cancelled() && steps.extract.outputs.input != '' }}
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          container="$(docker create --platform "linux/${ARCH}" "${IMAGE}:release-scan")"
+          trap 'docker rm "$container" > /dev/null' EXIT
+          docker export "$container" | tar -t | python3 .github/scripts/check_image_contents.py
 
       # OIDC, pull-only, same connection and rule as the Scout logins in tests.yml.
       - name: Login to Docker Hub (OIDC)
@@ -463,13 +538,21 @@ jobs:
   #      stored Docker credential anywhere in this repository.
   publish-pdp-release:
     needs: [build-pdp-release, scan-pdp-release]
+    if: github.event_name == 'release'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: dockerhub-release
     permissions:
-      # Mints the GitHub ID token Docker exchanges for the push token. Nothing else: the
-      # job reads no repository content, and same-run artifact downloads need no scope.
+      # Mints the GitHub ID token Docker exchanges for the push token, and the one the
+      # attestations are signed with.
       id-token: write
+      # Writes the attestations to GitHub and to the registry.
+      attestations: write
+      artifact-metadata: write
+    outputs:
+      index_digest: ${{ steps.publish.outputs.index_digest }}
+      amd64_digest: ${{ steps.publish.outputs.amd64_digest }}
+      arm64_digest: ${{ steps.publish.outputs.arm64_digest }}
     steps:
       - name: Download the scanned release archive
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -481,23 +564,34 @@ jobs:
           name: pdp-image-oci
           path: ${{ runner.temp }}
 
-      - name: Check the tag and tooling
+      - name: Download the SBOMs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          NODE_OPTIONS: --disable-warning=DEP0005
+        with:
+          pattern: pdp-sbom-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/sbom
+
+      - name: Check the tooling and the SBOMs
         run: |
           set -euo pipefail
-          # Docker's own tag grammar. The environment's tag policy already narrows this,
-          # but the tag is about to become part of a registry reference - fail here, with
-          # a reason, rather than in skopeo with an opaque one.
-          if ! [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
-            echo "::error::Release tag '${RELEASE_TAG}' is not a valid Docker tag; nothing was published."
-            exit 1
-          fi
           # skopeo ships on ubuntu-24.04 runner images. If an image update drops it, say so.
           skopeo --version || {
             echo "::error::skopeo is not available on this runner, so the release cannot be published. It is preinstalled on GitHub's ubuntu-24.04 image - check runs-on."
             exit 1
           }
+          # The SBOM attest steps run after the push. Check here what they would refuse (a
+          # missing file, more than 16 MiB, not CycloneDX), so that fails with nothing published.
+          for arch in amd64 arm64; do
+            sbom="${RUNNER_TEMP}/sbom/pdp-sbom-${arch}.cdx.json"
+            if ! [ -s "$sbom" ] || [ "$(stat -c %s "$sbom")" -gt 16777216 ] \
+              || ! jq -e '.bomFormat == "CycloneDX" and (.serialNumber | type == "string")
+                          and (.specVersion | type == "string")' "$sbom" > /dev/null; then
+              echo "::error::The linux/${arch} SBOM is missing, larger than 16 MiB or not a CycloneDX document; nothing was published."
+              exit 1
+            fi
+          done
 
       # OIDC: the subject here is `repo:permitio/PDP:environment:dockerhub-release`, which
       # the connection's push ruleset matches. If the exchange fails, Docker Home -> the
@@ -506,12 +600,14 @@ jobs:
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         env:
           DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
-          # Ten minutes: two copies of an already-built archive, so this is ample.
+          # Ten minutes: two copies of an already-built archive, then the attestations, which
+          # the attest steps below push with this same login.
           DOCKERHUB_OIDC_EXPIREIN: '600'
         with:
           username: ${{ vars.DOCKERHUB_ORGANIZATION }}
 
       - name: Publish to Docker Hub
+        id: publish
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           PRERELEASE: ${{ github.event.release.prerelease }}
@@ -525,6 +621,24 @@ jobs:
             echo "::error::The Docker Hub login produced no credentials skopeo can read; nothing was published."
             exit 1
           }
+          # The per-platform digests the SBOM attestations and the verify job name, read before
+          # any push so a malformed archive stops here with nothing published.
+          platform_digest() {
+            skopeo inspect --raw "oci-archive:${archive}" | jq -r --arg arch "$1" '
+              [ .manifests[]?
+                | select(.platform.os == "linux" and .platform.architecture == $arch)
+                | select((.annotations["vnd.docker.reference.type"] // "") != "attestation-manifest")
+                | .digest ]
+              | unique | .[]'
+          }
+          amd64_digest="$(platform_digest amd64)"
+          arm64_digest="$(platform_digest arm64)"
+          for digest in "$amd64_digest" "$arm64_digest"; do
+            if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Expected one sha256 digest per platform in the archive, got '${digest}'; nothing was published."
+              exit 1
+            fi
+          done
           # --all: the whole multi-platform index, both platforms and their attestations.
           # --preserve-digests: refuse rather than let any manifest be rewritten in transit,
           # so the digests the scan job reported are the digests customers pull.
@@ -545,20 +659,89 @@ jobs:
             exit 1
           fi
           {
+            echo "index_digest=sha256:${want}"
+            echo "amd64_digest=${amd64_digest}"
+            echo "arm64_digest=${arm64_digest}"
+          } >> "$GITHUB_OUTPUT"
+          {
             echo "### Published \`${repo}:${RELEASE_TAG}\`"
             echo
             echo "Index digest \`sha256:${want}\` - identical to the archive scan-pdp-release scanned."
             if [ "$PRERELEASE" != "true" ]; then echo; echo "\`latest\` moved to the same index."; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Any genuine failure on the release path - build, scan, or push. `skipped` and
-  # `cancelled` are not failures and must not say so.
+      # Build provenance for the index digest. With no predicate or SBOM input, actions/attest
+      # writes a SLSA build provenance attestation. push-to-registry also stores it on Docker Hub.
+      - name: Attest build provenance for the published index
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: index.docker.io/${{ env.IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.index_digest }}
+          push-to-registry: true
+
+      # One SBOM attestation per platform digest, since an SBOM describes one image.
+      - name: Attest the SBOM for linux/amd64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: index.docker.io/${{ env.IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.amd64_digest }}
+          sbom-path: ${{ runner.temp }}/sbom/pdp-sbom-amd64.cdx.json
+          push-to-registry: true
+
+      - name: Attest the SBOM for linux/arm64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: index.docker.io/${{ env.IMAGE }}
+          subject-digest: ${{ steps.publish.outputs.arm64_digest }}
+          sbom-path: ${{ runner.temp }}/sbom/pdp-sbom-arm64.cdx.json
+          push-to-registry: true
+
+  # Consumes the published release as a user would, from Docker Hub. A miss fails the release
+  # before ECS is redeployed; the image is already public at that point, so the failure is
+  # reported as published-but-unverified.
+  verify-pdp-release:
+    needs: publish-pdp-release
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read  # gh attestation verify reads this repository's attestations
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      AMD64_DIGEST: ${{ needs.publish-pdp-release.outputs.amd64_digest }}
+      ARM64_DIGEST: ${{ needs.publish-pdp-release.outputs.arm64_digest }}
+    # `--repo` alone accepts an attestation from any workflow in this repository. The gate also
+    # requires it to come from this workflow, at this release's commit, on a GitHub-hosted runner.
+    steps:
+      - name: Verify the build provenance of the published index
+        run: |
+          set -euo pipefail
+          gh attestation verify "oci://index.docker.io/${IMAGE}:${RELEASE_TAG}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+            --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+
+      - name: Verify the SBOM attestation of each platform
+        run: |
+          set -euo pipefail
+          for digest in "$AMD64_DIGEST" "$ARM64_DIGEST"; do
+            gh attestation verify "oci://index.docker.io/${IMAGE}@${digest}" \
+              --repo "$GITHUB_REPOSITORY" --predicate-type https://cyclonedx.org/bom \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+              --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done
+
+  # Any genuine failure on the release path - build, scan, push or attestation verify.
+  # `skipped` and `cancelled` are not failures and must not say so.
   notify-release-failure:
-    needs: [build-pdp-release, scan-pdp-release, publish-pdp-release]
+    needs: [build-pdp-release, scan-pdp-release, publish-pdp-release, verify-pdp-release]
     if: >-
-      ${{ !cancelled() && (needs.build-pdp-release.result == 'failure'
+      ${{ github.event_name == 'release' && !cancelled() && (needs.build-pdp-release.result == 'failure'
           || needs.scan-pdp-release.result == 'failure'
-          || needs.publish-pdp-release.result == 'failure') }}
+          || needs.publish-pdp-release.result == 'failure'
+          || needs.verify-pdp-release.result == 'failure') }}
     # `./`, not `$/`: see the note on pdp-tests above.
     uses: ./.github/workflows/notify-slack.yml  # zizmor: ignore[self-repository]
     secrets:
@@ -578,15 +761,20 @@ jobs:
             && format('*permitio/pdp-v2:{0}* was NOT published - its pre-publish scan did not pass. Nothing reached Docker Hub and ECS was not touched. Open the run to see which platform failed and why.', github.event.release.tag_name)
             || needs.publish-pdp-release.result == 'failure'
             && format('*permitio/pdp-v2:{0}* passed its scan but the Docker Hub push FAILED. Check the OIDC exchange under Docker Home - OIDC connections - Failures. ECS was not touched.', github.event.release.tag_name)
+            || needs.verify-pdp-release.result == 'failure'
+            && format('*permitio/pdp-v2:{0}* was pushed, but its attestations did NOT verify against Docker Hub. ECS was not touched. Open the run to see which check failed.', github.event.release.tag_name)
             || format('*permitio/pdp-v2:{0}* failed to BUILD. Nothing was scanned or published, and ECS was not touched.', github.event.release.tag_name) }}
 
   update-pdp-api-ecs-service:
     # Needs the publish, which needs the scan - so a release whose image has unwaived
-    # CRITICAL/HIGH findings is neither published nor rolled out to the public PDP fleet.
-    needs: publish-pdp-release
+    # CRITICAL/HIGH findings is neither published nor rolled out to the public PDP fleet. It
+    # also needs the verify, so a release whose attestations do not check is not rolled out.
+    needs: [publish-pdp-release, verify-pdp-release]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    if: "!github.event.release.prerelease"
+    # A deploy environment has a tag policy and no reviewers (repo standard section 4).
+    environment: production
+    if: ${{ github.event_name == 'release' && !github.event.release.prerelease }}
     permissions:
       # AWS OIDC role assumption, below. Granted here rather than workflow-wide.
       id-token: write
