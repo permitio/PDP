@@ -274,7 +274,7 @@ ignore = [
     "ANN001", "ANN201", "ANN202", "D101", "D102", "D103",
 ]
 "horizon/tests/test_cargo_audit_comment.py" = [  # PER-20489
-    "ANN001", "ANN002", "ANN201", "ANN202", "D103",
+    "ANN001", "ANN201", "ANN202", "D103",
 ]
 "horizon/tests/test_check_trust_store.py" = [  # PER-20489
     "ANN001", "ANN201", "ANN202", "D103", "D205", "SLF001",

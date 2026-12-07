@@ -15,10 +15,16 @@ import sys
 import tarfile
 from datetime import date, timedelta
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 import yaml
+
+if TYPE_CHECKING:
+    # The script types, imported by name for ty; the tests load the scripts by path.
+    from check_junit import Tally
+    from check_pdp_tester import Run
+    from check_waiver_parity import Waiver
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
@@ -252,9 +258,12 @@ def test_clean_report_says_clean():
     assert ":white_check_mark:" in body
 
 
-def test_results_null_is_a_parse_failure():
-    # Trivy exits 0 with `Results: null` when it read no OS packages: nothing was
-    # scanned, so nothing is clean.
+def test_results_null_is_a_parse_failure() -> None:
+    """A report with `Results: null` is unavailable, never clean.
+
+    Trivy exits 0 with `Results: null` when it read no OS packages: nothing was scanned, so
+    nothing is clean.
+    """
     body, counts = fmt.format_report(
         {"SchemaVersion": 2, "Results": None}, None, "permitio/pdp-v2:next"
     )
@@ -263,7 +272,8 @@ def test_results_null_is_a_parse_failure():
     assert ":white_check_mark:" not in body
 
 
-def test_os_pkgs_result_without_vulnerabilities_is_clean():
+def test_os_pkgs_result_without_vulnerabilities_is_clean() -> None:
+    """An os-pkgs result without `Vulnerabilities` is a clean scan."""
     body, counts = fmt.format_report(
         {"SchemaVersion": 2, "Results": [OS_RESULT]}, None, "permitio/pdp-v2:next"
     )
@@ -282,14 +292,18 @@ def test_os_pkgs_result_without_vulnerabilities_is_clean():
         pytest.param([{"Target": "img", "Type": "alpine"}], id="result-without-a-class"),
     ],
 )
-def test_os_pkgs_missing_is_a_parse_failure_whatever_else_the_report_holds(results):
+def test_os_pkgs_missing_is_a_parse_failure_whatever_else_the_report_holds(
+    results: list[dict[str, str]],
+) -> None:
+    """A report without an os-pkgs result is a parse failure, whatever else it holds."""
     _, counts = fmt.format_report(
         {"SchemaVersion": 2, "Results": results}, None, "permitio/pdp-v2:next"
     )
     assert counts["parse_ok"] is False
 
 
-def test_a_filesystem_scan_needs_a_lockfile_result_not_an_os_one():
+def test_a_filesystem_scan_needs_a_lockfile_result_not_an_os_one() -> None:
+    """A lang-pkgs scan needs a language-package result; an OS result does not count."""
     lockfile = {"SchemaVersion": 2, "Results": [{"Target": "uv.lock", "Class": "lang-pkgs"}]}
     _, counts = fmt.format_report(lockfile, None, "uv.lock", scan_class="lang-pkgs")
     assert counts["parse_ok"] is True
@@ -624,7 +638,10 @@ def test_gate_reads_a_real_trivy_report_layout(tmp_path, payload, outputs, headl
     assert "Trivy report unavailable" not in body
 
 
-def test_gate_fails_closed_on_a_real_report_that_scanned_no_os_packages(tmp_path):
+def test_gate_fails_closed_on_a_real_report_that_scanned_no_os_packages(
+    tmp_path: Path,
+) -> None:
+    """The gate reports a real report with no `Results` as unavailable, never clean."""
     # What Trivy writes when it found no target to read: no `Results` at all, and exit code 0.
     outputs, body = _format_cli(_write(tmp_path / "trivy.json", _realistic_trivy(results=False)))
     assert outputs["parse_ok"] == "false"
@@ -639,7 +656,10 @@ def test_gate_fails_closed_on_a_real_report_that_scanned_no_os_packages(tmp_path
         pytest.param((), "false", id="os-pkgs-by-default"),
     ],
 )
-def test_gate_cli_requires_the_class_it_is_given(tmp_path, extra, parse_ok):
+def test_gate_cli_requires_the_class_it_is_given(
+    tmp_path: Path, extra: tuple[str, ...], parse_ok: str
+) -> None:
+    """The gate requires an os-pkgs result unless `--require-class` names another class."""
     lockfile = {
         "SchemaVersion": 2,
         "Results": [{"Target": "uv.lock", "Class": "lang-pkgs", "Type": "uv"}],
@@ -708,7 +728,8 @@ def test_os_package_with_a_fix_is_rebuildable(tmp_path):
     assert [f["action"] for f in findings] == ["rebuild"]
 
 
-def test_opa_build_go_module_forces_source(tmp_path):
+def test_opa_build_go_module_forces_source(tmp_path: Path) -> None:
+    """A fixable Go module in the OPA binary takes an OPA build fix, not a rebuild."""
     report = _write(
         tmp_path / "t.json",
         _trivy(
@@ -734,7 +755,10 @@ def test_opa_build_go_module_forces_source(tmp_path):
         ),
     ],
 )
-def test_a_go_module_in_the_opa_binary_says_to_move_the_opa_build_pin(tmp_path, pkg, shown):
+def test_a_go_module_in_the_opa_binary_says_to_move_the_opa_build_pin(
+    tmp_path: Path, pkg: str, shown: str
+) -> None:
+    """A Go module in the OPA binary is fixed in the OPA build repo, then by a pin move."""
     # The image compiles the OPA build repo at the SHA tests.yml and release.yml pin. That repo
     # fixed CVE-2026-95839, but the image kept it until a PR here moved both pins (PER-19768).
     # The scan reads published tags, which can predate main's pin, so a release alone may clear it.
@@ -1194,14 +1218,18 @@ def test_a_report_with_nothing_to_list_is_clean(tmp_path, payload):
         ),
     ],
 )
-def test_classifier_refuses_a_report_that_scanned_no_os_packages(tmp_path, payload):
+def test_classifier_refuses_a_report_that_scanned_no_os_packages(
+    tmp_path: Path, payload: dict[str, object]
+) -> None:
+    """The classifier refuses a report without an os-pkgs result instead of finding none."""
     # Trivy leaves out `Results`, and exits 0, when it read nothing in the image.
     report = _write(tmp_path / "trivy.json", payload)
     with pytest.raises(classifier.ReportUnreadableError, match="Trivy scanned no OS packages"):
         classifier.collect(report, pins=set(), locked={})
 
 
-def test_classifier_cli_reports_a_scan_of_no_os_packages_as_failed(tmp_path):
+def test_classifier_cli_reports_a_scan_of_no_os_packages_as_failed(tmp_path: Path) -> None:
+    """The classifier CLI reports a scan of no OS packages as failed, never clean."""
     report = _write(tmp_path / "trivy.json", {"SchemaVersion": 2, "Results": None})
     summary = tmp_path / "summary.md"
     result = _classify_cli(report, summary)
@@ -1549,20 +1577,30 @@ GHSA_1 = "GHSA-aaaa-bbbb-cccc"
 GHSA_2 = "GHSA-dddd-eeee-ffff"
 
 
-def _review_workflow(allow_ghsas=None, *, steps=1, extra=None):
+def _review_workflow(
+    allow_ghsas: str | None = None, *, steps: int = 1, extra: dict[str, str] | None = None
+) -> str:
     """A workflow with `steps` dependency-review steps, each allowing `allow_ghsas`."""
     inputs = {"fail-on-severity": "high"} | (extra or {})
     if allow_ghsas is not None:
         inputs["allow-ghsas"] = allow_ghsas
     step = {"name": "Review dependency changes", "uses": DEPENDENCY_REVIEW_STEP, "with": inputs}
-    return yaml.safe_dump(
-        {"jobs": {"dependency-review": {"steps": [{"run": "true"}] + [step] * steps}}}
+    return cast(
+        "str",
+        yaml.safe_dump(
+            {"jobs": {"dependency-review": {"steps": [{"run": "true"}] + [step] * steps}}}
+        ),
     )
 
 
 def _waiver_tree(
-    tmp_path, expires="2030-01-01", *, statement="not reachable", ghsa=None, allow_ghsas=None
-):
+    tmp_path: Path,
+    expires: str = "2030-01-01",
+    *,
+    statement: str | None = "not reachable",
+    ghsa: str | None = None,
+    allow_ghsas: str | None = None,
+) -> Path:
     """A minimal repo tree with one waiver in both image files and the workflow beside them.
 
     The real waiver files are checked by the pre-commit hook. The unit tests use their
@@ -1581,7 +1619,7 @@ def _waiver_tree(
     return tmp_path
 
 
-def _cargo_audit(tmp_path, ignore_lines):
+def _cargo_audit(tmp_path: Path, ignore_lines: list[str]) -> Path:
     """Write a `.cargo/audit.toml` whose `ignore` list holds `ignore_lines` verbatim."""
     (tmp_path / parity.CARGO_AUDIT).parent.mkdir(parents=True, exist_ok=True)
     body = "".join(f"    {line}\n" for line in ignore_lines)
@@ -1597,8 +1635,13 @@ def _run_parity(*args):
     )
 
 
-def _waiver(waived_id, expires, reason="not reachable", where=parity.TRIVYIGNORE):
-    return parity.Waiver(id=waived_id, where=where, reason=reason, expires=expires)
+def _waiver(
+    waived_id: str,
+    expires: date | None,
+    reason: str = "not reachable",
+    where: Path = parity.TRIVYIGNORE,
+) -> "Waiver":
+    return cast("Waiver", parity.Waiver(id=waived_id, where=where, reason=reason, expires=expires))
 
 
 def test_parity_cli_passes_on_matching_files(tmp_path):
@@ -1641,7 +1684,10 @@ def test_parity_cli_fails_once_a_waiver_has_expired(tmp_path):
         ),
     ],
 )
-def test_parity_cli_fails_when_the_surfaces_disagree(tmp_path, tree, needle):
+def test_parity_cli_fails_when_the_surfaces_disagree(
+    tmp_path: Path, tree: dict[str, Any], needle: str
+) -> None:
+    """The parity CLI fails on each way the Trivy waivers and allowed GHSAs disagree."""
     root = _waiver_tree(tmp_path, **tree)
     result = _run_parity("--root", str(root), "--today", "2026-10-01")
     assert result.returncode == 1
@@ -1649,7 +1695,10 @@ def test_parity_cli_fails_when_the_surfaces_disagree(tmp_path, tree, needle):
     assert needle in result.stdout
 
 
-def test_parity_cli_fails_on_a_cargo_ignore_without_a_reason_and_an_expiry(tmp_path):
+def test_parity_cli_fails_on_a_cargo_ignore_without_a_reason_and_an_expiry(
+    tmp_path: Path,
+) -> None:
+    """A cargo audit ignore without a reason and an expiry fails the parity CLI."""
     root = _waiver_tree(tmp_path)
     _cargo_audit(root, ['"RUSTSEC-2026-0001",'])
     result = _run_parity("--root", str(root), "--today", "2026-10-01")
@@ -1671,7 +1720,8 @@ def test_warn_days_prints_one_line_and_still_exits_zero(tmp_path):
     assert len(result.stdout.strip().splitlines()) == 1
 
 
-def test_warn_days_counts_cargo_ignores_too(tmp_path):
+def test_warn_days_counts_cargo_ignores_too(tmp_path: Path) -> None:
+    """`--warn-days` also lists the cargo audit ignores that expire inside the window."""
     root = _waiver_tree(tmp_path, expires="2030-01-01")
     _cargo_audit(root, ['"RUSTSEC-2026-0001",  # needs feature x; expires 2026-10-20'])
     result = _run_parity("--root", str(root), "--today", "2026-10-01", "--warn-days", "30")
@@ -1693,7 +1743,8 @@ def test_parity_break_names_the_cve_and_the_file_to_fix():
     assert "pdp-v2.vex.json" in errors[0]
 
 
-def test_expired_undated_and_unexplained_waivers_are_errors():
+def test_expired_undated_and_unexplained_waivers_are_errors() -> None:
+    """A waiver that has expired, or has no expiry date or no reason, is an error."""
     today = date(2026, 9, 16)
     waivers = [
         _waiver("CVE-A", date(2026, 9, 15)),
@@ -1757,7 +1808,8 @@ def test_loaders_reject_malformed_waiver_files(tmp_path):
         parity.load_vex(bad_vex)
 
 
-def test_a_trivy_entry_names_its_ghsa_by_key_or_by_id(tmp_path):
+def test_a_trivy_entry_names_its_ghsa_by_key_or_by_id(tmp_path: Path) -> None:
+    """A Trivy waiver names its GHSA in a `ghsa` key, or is a GHSA id itself."""
     path = _write(
         tmp_path / "t.yaml",
         yaml.safe_dump(
@@ -1778,7 +1830,8 @@ def test_a_trivy_entry_names_its_ghsa_by_key_or_by_id(tmp_path):
     assert parity.ghsa_errors(waivers, [GHSA_1, GHSA_2]) == []
 
 
-def test_one_ghsa_on_two_trivy_entries_is_an_error():
+def test_one_ghsa_on_two_trivy_entries_is_an_error() -> None:
+    """Two Trivy waivers that name the same GHSA are an error."""
     waivers = {
         "CVE-A": parity.Waiver("CVE-A", parity.TRIVYIGNORE, "x", None, frozenset({GHSA_1})),
         "CVE-B": parity.Waiver("CVE-B", parity.TRIVYIGNORE, "y", None, frozenset({GHSA_1})),
@@ -1797,7 +1850,10 @@ def test_one_ghsa_on_two_trivy_entries_is_an_error():
         pytest.param(f"{GHSA_1},\n{GHSA_2},\n", [GHSA_1, GHSA_2], id="block-with-newlines"),
     ],
 )
-def test_allow_ghsas_are_read_as_the_action_splits_them(tmp_path, allow_ghsas, expected):
+def test_allow_ghsas_are_read_as_the_action_splits_them(
+    tmp_path: Path, allow_ghsas: str | None, expected: list[str]
+) -> None:
+    """`allow-ghsas` is split into GHSA ids the way dependency-review-action splits it."""
     workflow = _write(tmp_path / "tests.yml", _review_workflow(allow_ghsas))
     assert parity.load_allow_ghsas(workflow) == expected
 
@@ -1819,7 +1875,10 @@ def test_allow_ghsas_are_read_as_the_action_splits_them(tmp_path, allow_ghsas, e
         ),
     ],
 )
-def test_allow_ghsas_loader_refuses_what_it_cannot_read(tmp_path, workflow, needle):
+def test_allow_ghsas_loader_refuses_what_it_cannot_read(
+    tmp_path: Path, workflow: str | None, needle: str
+) -> None:
+    """The `allow-ghsas` loader stops with a message on a workflow it cannot read."""
     path = tmp_path / "tests.yml"
     if workflow is not None:
         _write(path, workflow)
@@ -1873,15 +1932,17 @@ def test_allow_ghsas_loader_refuses_what_it_cannot_read(tmp_path, workflow, need
     ],
 )
 def test_cargo_ignores_take_their_reason_and_expiry_from_their_own_line(
-    tmp_path, lines, reason, expires
-):
+    tmp_path: Path, lines: list[str], reason: str, expires: date | None
+) -> None:
+    """Each cargo audit ignore takes its reason and expiry from the comment on its line."""
     waivers = parity.load_cargo_ignores(_cargo_audit(tmp_path, lines))
     waiver = waivers["RUSTSEC-2026-0001"]
     assert waiver.where == parity.CARGO_AUDIT
     assert (waiver.reason, waiver.expires) == (reason, expires)
 
 
-def test_cargo_loader_refuses_what_it_cannot_read(tmp_path):
+def test_cargo_loader_refuses_what_it_cannot_read(tmp_path: Path) -> None:
+    """A missing audit.toml waives nothing; one the loader cannot read stops it."""
     assert parity.load_cargo_ignores(tmp_path / "missing.toml") == {}
 
     not_toml = _write(tmp_path / "a.toml", "[advisories\n")
@@ -1947,7 +2008,7 @@ def test_xfails():
 
 
 @pytest.fixture(scope="module")
-def sample_report(tmp_path_factory):
+def sample_report(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A JUnit report written by a real pytest run: one pass, one fail, one skip, one xfail."""
     root = tmp_path_factory.mktemp("junit")
     _write(root / "test_sample.py", SAMPLE_TESTS)
@@ -1974,7 +2035,7 @@ def sample_report(tmp_path_factory):
     return report
 
 
-def _junit_cli(report):
+def _junit_cli(report: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(SCRIPTS / "check_junit.py"), "--report", str(report)],
         capture_output=True,
@@ -1983,14 +2044,17 @@ def _junit_cli(report):
     )
 
 
-def _junit_xml(*cases):
+def _junit_xml(*cases: str) -> str:
     return f'<?xml version="1.0"?><testsuites><testsuite>{"".join(cases)}</testsuite></testsuites>'
 
 
 PASSED_CASE = '<testcase classname="horizon.tests.test_a" name="test_ok" time="0.1"/>'
 
 
-def test_junit_reads_ran_and_skipped_tests_from_a_real_pytest_report(sample_report):
+def test_junit_reads_ran_and_skipped_tests_from_a_real_pytest_report(
+    sample_report: Path,
+) -> None:
+    """A real report counts passes and failures as run, and skips and xfails by reason."""
     tally = junit.read_report(sample_report)
     assert tally.ran == 2
     assert tally.skipped == {
@@ -1999,7 +2063,8 @@ def test_junit_reads_ran_and_skipped_tests_from_a_real_pytest_report(sample_repo
     }
 
 
-def test_junit_names_each_skip_not_in_the_allowlist(sample_report):
+def test_junit_names_each_skip_not_in_the_allowlist(sample_report: Path) -> None:
+    """Each skip the allowlist does not name is its own problem, with the fix."""
     found = junit.problems(junit.read_report(sample_report), {})
     skips = [
         ("test_sample::test_skips", "skipped: redis-server is not on PATH"),
@@ -2012,7 +2077,8 @@ def test_junit_names_each_skip_not_in_the_allowlist(sample_report):
     ]
 
 
-def test_junit_accepts_allowlisted_skips_with_a_ticket(sample_report):
+def test_junit_accepts_allowlisted_skips_with_a_ticket(sample_report: Path) -> None:
+    """Skips the allowlist names with a ticket are no problem."""
     allowed = {
         "test_sample::test_skips": "TICKET-1: no redis on the runner",
         "test_sample::test_xfails": "TICKET-2: fixed upstream next release",
@@ -2044,19 +2110,24 @@ def test_junit_accepts_allowlisted_skips_with_a_ticket(sample_report):
         ),
     ],
 )
-def test_junit_problems(tally, allowed, needle):
+def test_junit_problems(tally: "Tally", allowed: dict[str, str], needle: str) -> None:
+    """No test run, an allowlist entry without a ticket and a stale entry are problems."""
     found = junit.problems(tally, allowed)
     assert len(found) == 1
     assert needle in found[0]
 
 
-def test_junit_cli_passes_a_report_where_everything_ran(tmp_path):
+def test_junit_cli_passes_a_report_where_everything_ran(tmp_path: Path) -> None:
+    """The CLI passes a report in which every test ran, and prints the count."""
     result = _junit_cli(_write(tmp_path / "r.xml", _junit_xml(PASSED_CASE, PASSED_CASE)))
     assert result.returncode == 0, result.stdout
     assert result.stdout == "pytest: 2 test(s) ran, 0 skipped (0 allowed).\n"
 
 
-def test_junit_cli_fails_on_a_skip_with_one_annotation_per_problem(sample_report):
+def test_junit_cli_fails_on_a_skip_with_one_annotation_per_problem(
+    sample_report: Path,
+) -> None:
+    """The CLI fails on skips the allowlist does not name, with one annotation each."""
     result = _junit_cli(sample_report)
     assert result.returncode == junit.EXIT_PROBLEMS
     errors = [line for line in result.stdout.splitlines() if line.startswith("::error ")]
@@ -2064,13 +2135,15 @@ def test_junit_cli_fails_on_a_skip_with_one_annotation_per_problem(sample_report
     assert errors[0].startswith("::error title=pytest did not test everything::test_sample::")
 
 
-def test_junit_cli_fails_when_no_test_ran(tmp_path):
+def test_junit_cli_fails_when_no_test_ran(tmp_path: Path) -> None:
+    """The CLI fails on a report in which no test ran."""
     result = _junit_cli(_write(tmp_path / "r.xml", _junit_xml()))
     assert result.returncode == junit.EXIT_PROBLEMS
     assert "No test ran" in result.stdout
 
 
-def test_junit_cli_escapes_what_the_tests_control(tmp_path):
+def test_junit_cli_escapes_what_the_tests_control(tmp_path: Path) -> None:
+    """Test ids and skip messages are escaped in the workflow annotation."""
     case = (
         '<testcase classname="m" name="t[a%b]"><skipped type="pytest.skip" '
         'message="line1&#10;line2"/></testcase>'
@@ -2089,7 +2162,10 @@ def test_junit_cli_escapes_what_the_tests_control(tmp_path):
         pytest.param("<html/>", "its root element is <html>", id="not-junit"),
     ],
 )
-def test_junit_cli_reports_an_unreadable_report_as_unreadable(tmp_path, payload, needle):
+def test_junit_cli_reports_an_unreadable_report_as_unreadable(
+    tmp_path: Path, payload: str | None, needle: str
+) -> None:
+    """A missing, empty, truncated or non-JUnit report exits as unreadable."""
     report = tmp_path / "r.xml"
     if payload is not None:
         _write(report, payload)
@@ -2117,7 +2193,7 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 """
 
 
-def _cargo_cli(log, floor):
+def _cargo_cli(log: Path, floor: int) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable,
@@ -2133,19 +2209,22 @@ def _cargo_cli(log, floor):
     )
 
 
-def test_cargo_test_sums_every_test_result_line():
+def test_cargo_test_sums_every_test_result_line() -> None:
+    """Every `test result:` line in the log adds to the run and passed counts."""
     tally = cargo_test.tally(CARGO_LOG)
     assert (tally.runs, tally.passed, tally.failed) == (3, 5, 0)
     assert cargo_test.problems(tally, 5) == []
 
 
-def test_cargo_test_reads_the_job_log_github_serves():
+def test_cargo_test_reads_the_job_log_github_serves() -> None:
+    """Timestamped lines, as GitHub serves a job log, read like plain ones."""
     stamped = "".join(f"2026-11-27T15:20:14.4579979Z {line}\n" for line in CARGO_LOG.splitlines())
     tally = cargo_test.tally(stamped)
     assert (tally.runs, tally.passed) == (3, 5)
 
 
-def test_cargo_test_ignores_result_lines_a_test_prints():
+def test_cargo_test_ignores_result_lines_a_test_prints() -> None:
+    """A result line a test prints, indented or mid-line, is not counted."""
     tally = cargo_test.tally("  test result: ok. 900 passed; 0 failed;\nsay test result: ok. 9\n")
     assert tally.runs == 0
 
@@ -2168,12 +2247,14 @@ def test_cargo_test_ignores_result_lines_a_test_prints():
         ),
     ],
 )
-def test_cargo_test_problems(log, floor, needle):
+def test_cargo_test_problems(log: str, floor: int, needle: str) -> None:
+    """No result line, a pass count below the floor and a failed test are problems."""
     [problem] = cargo_test.problems(cargo_test.tally(log), floor)
     assert needle in problem
 
 
-def test_cargo_test_cli(tmp_path):
+def test_cargo_test_cli(tmp_path: Path) -> None:
+    """The CLI passes at the floor, fails below it, and reports a missing log as unreadable."""
     log = _write(tmp_path / "cargo-test.log", CARGO_LOG)
     result = _cargo_cli(log, 5)
     assert result.returncode == 0, result.stdout
@@ -2210,7 +2291,7 @@ TESTER_STOPPED = TESTER_LOG_HEAD + (
 )
 
 
-def _tester_cli(log, status, floor):
+def _tester_cli(log: Path, status: int, floor: int) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable,
@@ -2256,7 +2337,8 @@ def _tester_cli(log, status, floor):
         ),
     ],
 )
-def test_tester_log_is_read_from_its_summary(log, run):
+def test_tester_log_is_read_from_its_summary(log: str, run: "Run") -> None:
+    """The case counts and failure flags come from the tester's summary lines."""
     assert tester.read_log(log) == run
 
 
@@ -2282,18 +2364,21 @@ def test_tester_log_is_read_from_its_summary(log, run):
         ),
     ],
 )
-def test_tester_problems(log, status, needles):
+def test_tester_problems(log: str, status: int, needles: list[str]) -> None:
+    """Failed or unrun cases, a nonzero exit, no summary and too few cases are problems."""
     found = tester.problems(tester.read_log(log), status, 28)
     assert len(found) == len(needles)
     for problem, needle in zip(found, needles, strict=True):
         assert needle in problem
 
 
-def test_tester_passes_a_full_green_run():
+def test_tester_passes_a_full_green_run() -> None:
+    """A run in which every case passed and the tester exited 0 has no problem."""
     assert tester.problems(tester.read_log(TESTER_PASSED), 0, 28) == []
 
 
-def test_tester_cli(tmp_path):
+def test_tester_cli(tmp_path: Path) -> None:
+    """The CLI passes a green run, fails a failed one, and reports a missing log as unreadable."""
     log = _write(tmp_path / "pdp-tester.log", TESTER_PASSED)
     result = _tester_cli(log, 0, 28)
     assert result.returncode == 0, result.stdout
@@ -2394,12 +2479,14 @@ def _contents_cli(listing: str | bytes) -> subprocess.CompletedProcess[bytes]:
 
 
 def test_image_contents_pass_the_image_the_dockerfile_builds(tmp_path: Path) -> None:
+    """The image the Dockerfile builds ships the expected paths and has no problem."""
     entries = contents.read_listing(_image_listing(tmp_path, IMAGE_PATHS))
     assert contents.shipped(entries) == IMAGE_SHIPPED
     assert contents.problems(IMAGE_SHIPPED) == []
 
 
 def test_image_contents_read_every_form_tar_prints_a_path() -> None:
+    """Each form in which tar prints a path reads as one relative path."""
     listing = "./\n./app/\n/app/pdp\napp/bin/opa\r\n\n//config//./kong_routes.json\n"
     assert contents.read_listing(listing) == [
         "app",
@@ -2410,6 +2497,7 @@ def test_image_contents_read_every_form_tar_prints_a_path() -> None:
 
 
 def test_image_contents_see_the_directories_a_listing_leaves_out() -> None:
+    """A file's parent directories count as shipped when the listing leaves them out."""
     assert contents.shipped(["app/horizon/enforcer/api.py"]) == {
         "app",
         "app/horizon",
@@ -2419,6 +2507,7 @@ def test_image_contents_see_the_directories_a_listing_leaves_out() -> None:
 
 
 def test_image_contents_check_only_app_and_config() -> None:
+    """Only /app and /config are checked, not paths that merely start with those names."""
     elsewhere = [
         ".env",
         "etc/ssl/private/server.key",
@@ -2430,6 +2519,7 @@ def test_image_contents_check_only_app_and_config() -> None:
 
 
 def test_image_contents_fail_once_when_dockerignore_lets_the_tests_in(tmp_path: Path) -> None:
+    """horizon/tests in the image is one problem, not one for each file."""
     # What the image gains when .dockerignore loses `**/tests/`: `**/test_*.py` and `**/*.pem`
     # still keep those out, and the rest of horizon/tests ships.
     leaked = (
@@ -2494,6 +2584,7 @@ def test_image_contents_fail_once_when_dockerignore_lets_the_tests_in(tmp_path: 
     ],
 )
 def test_image_contents_problems(extra: tuple[str, ...], subject: str, needle: str) -> None:
+    """Each kind of path the image must not ship is one problem naming its rule."""
     [problem] = contents.problems(contents.shipped(_image_entries(*extra)))
     assert problem.startswith(f"{subject} is in the image")
     assert needle in problem
@@ -2504,11 +2595,13 @@ def test_image_contents_problems(extra: tuple[str, ...], subject: str, needle: s
     ["app/pdp", "app/bin/opa", "app/horizon", "app/permit_pdp_version", "config/kong_routes.json"],
 )
 def test_image_contents_need_every_path_the_dockerfile_copies(missing: str) -> None:
+    """Each path the Dockerfile copies must be in the image."""
     [problem] = contents.problems(contents.shipped(_image_entries(without=missing)))
     assert problem.startswith(f"{missing} is not in the image.")
 
 
 def test_image_contents_cli(tmp_path: Path) -> None:
+    """The CLI passes the expected image and fails another with one annotation a problem."""
     listing = _image_listing(tmp_path, IMAGE_PATHS)
     result = _contents_cli(listing)
     assert result.returncode == 0, result.stdout
@@ -2525,12 +2618,14 @@ def test_image_contents_cli(tmp_path: Path) -> None:
 
 
 def test_image_contents_cli_fails_on_a_list_without_the_image_files() -> None:
+    """A listing without the image's own files reports each of them as missing."""
     result = _contents_cli("etc/hostname\nusr/local/bin/python3\n")
     assert result.returncode == contents.EXIT_PROBLEMS
     assert result.stdout.decode().count("is not in the image.") == 5
 
 
 def test_image_contents_cli_escapes_what_the_image_controls(tmp_path: Path) -> None:
+    """Image paths are escaped in the annotation, including bytes that are not UTF-8."""
     listing = _image_listing(tmp_path, IMAGE_PATHS).encode() + b"app/50%0A::x\napp/caf\xe9\n"
     result = _contents_cli(listing)
     assert result.returncode == contents.EXIT_PROBLEMS
@@ -2541,6 +2636,7 @@ def test_image_contents_cli_escapes_what_the_image_controls(tmp_path: Path) -> N
 
 @pytest.mark.parametrize("listing", ["", "\n\n", "./\n"], ids=["empty", "blank", "root-only"])
 def test_image_contents_cli_reports_an_empty_list_as_unreadable(listing: str) -> None:
+    """An empty listing exits as unreadable, not as a clean image."""
     result = _contents_cli(listing)
     assert result.returncode == contents.EXIT_UNREADABLE
     assert result.stdout.startswith(b"::error title=image contents unreadable::")
@@ -2554,7 +2650,8 @@ def _job_steps(job: str, workflow: str = "tests.yml") -> list[dict[str, Any]]:
     return jobs[job]["steps"]
 
 
-def test_pytests_job_checks_the_report_it_writes():
+def test_pytests_job_checks_the_report_it_writes() -> None:
+    """The pytests job checks the JUnit report at the path its pytest step writes."""
     steps = _job_steps("pytests")
     [run] = [step["run"] for step in steps if "pytest " in step.get("run", "")]
     [check] = [step["run"] for step in steps if "check_junit.py" in step.get("run", "")]
@@ -2570,7 +2667,8 @@ def test_pytests_job_checks_the_report_it_writes():
         pytest.param("pdp-tester", "check_pdp_tester.py", "MIN_PDP_TESTER_CASES", id="pdp-tester"),
     ],
 )
-def test_test_jobs_hold_their_run_to_a_floor(job, script, floor):
+def test_test_jobs_hold_their_run_to_a_floor(job: str, script: str, floor: str) -> None:
+    """The rust-ci and pdp-tester jobs give their check a positive floor."""
     [step] = [step for step in _job_steps(job) if script in step.get("run", "")]
     assert int(step["env"][floor]) > 0
     assert f'"${floor}"' in step["run"]
@@ -2594,6 +2692,7 @@ def test_test_jobs_hold_their_run_to_a_floor(job, script, floor):
 def test_scan_jobs_check_the_contents_of_the_image_they_scan(
     workflow: str, job: str, load: str, image: str
 ) -> None:
+    """Each scan job checks what the image it loaded ships."""
     steps = _job_steps(job, workflow)
     [check] = [
         i for i, step in enumerate(steps) if "check_image_contents.py" in step.get("run", "")
@@ -2608,6 +2707,7 @@ def test_scan_jobs_check_the_contents_of_the_image_they_scan(
 
 
 def test_docker_scout_checks_the_image_contents_whatever_the_scanners_say() -> None:
+    """The contents check runs even when a scanner failed, and its failure is alerted."""
     jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "tests.yml").read_text())["jobs"]
     scout = jobs["docker-scout"]
     [step] = [step for step in scout["steps"] if "check_image_contents.py" in step.get("run", "")]
@@ -2633,6 +2733,7 @@ OFF_ON_RELEASE = "${{ github.event_name != 'release' }}"
 
 
 def test_release_yml_restores_and_saves_no_cache() -> None:
+    """No release.yml step restores or saves a build cache."""
     for where, step in _every_step("release.yml"):
         uses = step.get("uses", "")
         inputs = step.get("with") or {}
@@ -2648,6 +2749,7 @@ def test_release_yml_restores_and_saves_no_cache() -> None:
 
 
 def test_tests_yml_caches_are_off_when_release_yml_runs_it() -> None:
+    """Every cache in tests.yml is off when release.yml runs it."""
     for where, step in _every_step("tests.yml"):
         uses = step.get("uses", "")
         inputs = step.get("with") or {}
@@ -2669,6 +2771,7 @@ def test_tests_yml_caches_are_off_when_release_yml_runs_it() -> None:
 
 
 def test_release_yml_builds_only_after_the_gate_and_publishes_only_on_a_release() -> None:
+    """The build waits for the tag gate and the tests; publishing runs only on a release."""
     jobs = _workflow_jobs("release.yml")
     [gate] = [
         step

@@ -2,7 +2,9 @@
 
 import importlib.util
 import json
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -23,6 +25,10 @@ audit = _load()
 HIGH = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"  # 7.5
 MEDIUM = "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N"  # 4.8
 
+# The `run` fixture: write the report (None writes nothing), run the CLI, return (body,
+# outputs).
+type RunAudit = Callable[[dict[str, Any] | str | None], tuple[str, dict[str, str]]]
+
 
 def _vuln(
     rustsec, cvss=None, *, name="h2", version="0.3.27", title="h2 issue", patched=(">=0.4.16",)
@@ -34,7 +40,11 @@ def _vuln(
     }
 
 
-def _report(*vulns, warnings=None, ignore=()):
+def _report(
+    *vulns: dict[str, Any],
+    warnings: dict[str, Any] | None = None,
+    ignore: tuple[str, ...] = (),
+) -> dict[str, Any]:
     """A report laid out as `cargo audit --json` writes it, for a Cargo.lock of 300 crates."""
     return {
         "lockfile": {"dependency-count": 300},
@@ -156,7 +166,10 @@ def test_only_lower_severity_still_says_so(run):
         ),
     ],
 )
-def test_unreadable_report_renders_the_parse_failure(run, raw, why):
+def test_unreadable_report_renders_the_parse_failure(
+    run: RunAudit, raw: str | None, why: str
+) -> None:
+    """A report the formatter cannot parse renders as a parse failure, never as clean."""
     body, outputs = run(raw)
     assert body.startswith(f"{audit.MARKER}\n## :x: Cargo Security Audit\n")
     assert "**The audit report could not be parsed.**" in body
@@ -174,7 +187,10 @@ def test_unreadable_report_renders_the_parse_failure(run, raw, why):
         pytest.param({"dependency-count": True}, "true", id="count-as-bool"),
     ],
 )
-def test_a_report_that_scanned_no_dependencies_is_a_parse_failure(run, lockfile, shown):
+def test_a_report_that_scanned_no_dependencies_is_a_parse_failure(
+    run: RunAudit, lockfile: dict[str, object] | None, shown: str
+) -> None:
+    """A report without a positive lockfile dependency count is a parse failure."""
     report = _report()
     del report["lockfile"]
     if lockfile is not None:
@@ -188,7 +204,10 @@ def test_a_report_that_scanned_no_dependencies_is_a_parse_failure(run, lockfile,
     assert outputs == {"parse_ok": "false", "vulnerable": "0"}
 
 
-def test_ignored_advisories_are_named_on_a_clean_report_and_with_findings(run):
+def test_ignored_advisories_are_named_on_a_clean_report_and_with_findings(
+    run: RunAudit,
+) -> None:
+    """The advisories audit.toml ignores are named, with findings or without."""
     ignored = ("RUSTSEC-2026-0002", "RUSTSEC-2026-0001")
     line = (
         "_2 advisory(ies) ignored in `.cargo/audit.toml`, so not reported above: "
@@ -203,7 +222,8 @@ def test_ignored_advisories_are_named_on_a_clean_report_and_with_findings(run):
     assert line in body
 
 
-def test_no_ignored_advisories_means_no_line_about_them(run):
+def test_no_ignored_advisories_means_no_line_about_them(run: RunAudit) -> None:
+    """A report that ignores nothing has no line about ignored advisories."""
     body, _ = run(_report())
     assert "ignored in" not in body
 

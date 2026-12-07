@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,10 @@ def _load():
 
 
 report = _load()
+
+# The `run` fixture: write the inputs given by keyword, run the CLI, return (message,
+# headline, outputs).
+type RunReport = Callable[..., tuple[str, str, dict[str, str]]]
 
 
 # The `Results` entry Trivy writes for an image whose OS it detected, findings or not.
@@ -393,7 +398,8 @@ def test_unreadable_cargo_report_is_incomplete(run):
     assert outputs["status"] == "fail"
 
 
-def test_a_cargo_report_that_scanned_no_dependencies_is_incomplete(run):
+def test_a_cargo_report_that_scanned_no_dependencies_is_incomplete(run: RunReport) -> None:
+    """A cargo audit report that scanned no dependencies leaves the scan incomplete."""
     cargo = CLEAN_CARGO | {"lockfile": {"dependency-count": 0}}
     message, _, outputs = run(trivy={"latest": _trivy()}, scout=_sarif(), alerts=[], cargo=cargo)
     assert (
@@ -410,7 +416,10 @@ def test_a_cargo_report_that_scanned_no_dependencies_is_incomplete(run):
         pytest.param([{"Target": "Python", "Class": "lang-pkgs"}], id="language-packages-only"),
     ],
 )
-def test_a_trivy_report_that_scanned_no_os_packages_is_incomplete_never_clean(run, results):
+def test_a_trivy_report_that_scanned_no_os_packages_is_incomplete_never_clean(
+    run: RunReport, results: list[dict[str, str]] | None
+) -> None:
+    """A Trivy report without an os-pkgs result leaves the scan incomplete, never clean."""
     trivy = {"SchemaVersion": 2, "Results": results}
     message, headline, outputs = run(trivy={"latest": trivy}, scout=_sarif(), alerts=[])
     [line] = [line for line in message.splitlines() if line.startswith("• *Trivy*")]
@@ -663,7 +672,10 @@ def test_scout_agreeing_on_an_alpine_package_keeps_the_rebuild_hint(run):
     assert "Trivy latest, Docker Scout latest" in line
 
 
-def test_a_go_cve_in_stdlib_and_an_opa_build_module_keeps_the_digest_remediation(run):
+def test_a_go_cve_in_stdlib_and_an_opa_build_module_keeps_the_digest_remediation(
+    run: RunReport,
+) -> None:
+    """A Go CVE in stdlib and an OPA build module keeps the base-image digest remediation."""
     # Go HTTP/2 CVEs hit net/http and golang.org/x/net alike. main's pin for the OPA build repo
     # may already carry the x/net fix, and that hint says so, but a release never clears the
     # stdlib one.
