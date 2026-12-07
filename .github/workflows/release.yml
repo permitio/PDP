@@ -355,6 +355,8 @@ jobs:
           path: pdp-sbom-${{ matrix.arch }}.cdx.json
           if-no-files-found: error
           retention-days: 1
+          # A re-run of a failed leg uploads the same name again; per run and arch, so overwrite.
+          overwrite: true
 
       # The extract step already wrote a docker-archive named `permitio/pdp-v2:release-scan`;
       # loading it lets Scout read it as `local://`, the same way the PR gate reads `:next`.
@@ -427,6 +429,8 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: trivy-release-${{ github.event.release.tag_name }}-${{ matrix.arch }}
+          # A re-run of a failed leg uploads the same name again; per run and arch, so overwrite.
+          overwrite: true
           path: |
             trivy-release-${{ matrix.arch }}.json
             trivy-release-${{ matrix.arch }}.sarif

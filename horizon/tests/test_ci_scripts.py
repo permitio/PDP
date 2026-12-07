@@ -2734,3 +2734,16 @@ def test_release_yml_keeps_the_account_id_and_the_service_description_out_of_the
     ]
     assert "--output text" in redeploy["run"]
     assert "--query" in redeploy["run"]
+
+
+def test_release_scan_uploads_overwrite_so_a_re_run_leg_can_upload_again() -> None:
+    """A failed scan leg leaves its artifacts behind; a re-run must not fail on the same names."""
+    scan = _workflow_jobs("release.yml")["scan-pdp-release"]
+    uploads = [
+        step
+        for step in scan["steps"]
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    assert len(uploads) == 2
+    for step in uploads:
+        assert step["with"].get("overwrite") is True, step.get("name")
