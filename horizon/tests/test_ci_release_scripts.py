@@ -458,6 +458,10 @@ def test_publish_fails_when_the_registry_serves_a_different_index(tmp_path: Path
     result = _run("publish_to_docker_hub.sh", tmp_path, env)
     assert result.returncode == 1
     assert "resolves to sha256:" in result.stdout
+    # An official release: latest stays where it was rather than moving to an unverified index.
+    copies = _copies(env)
+    assert len(copies) == 1
+    assert copies[0].endswith(":1.2.3")
 
 
 def test_publish_copies_nothing_when_the_archive_lacks_a_digest_for_a_platform(

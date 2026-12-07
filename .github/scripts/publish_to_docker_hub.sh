@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Publish the scanned release index to Docker Hub under the release tag (and `latest` for an
-# official release), then prove the registry serves the same index that was scanned.
+# Publish the scanned release index to Docker Hub under the release tag, prove the registry
+# serves the same index that was scanned, and only then move `latest` for an official release.
 #
 # Inputs (environment): RELEASE_TAG, PRERELEASE, REGISTRY, IMAGE, RUNNER_TEMP, GITHUB_OUTPUT,
 # GITHUB_STEP_SUMMARY.
@@ -40,16 +40,17 @@ publish() {
     "oci-archive:${archive}" "docker://${repo}:$1"
 }
 publish "$RELEASE_TAG"
-# Pre-releases get their own tag only; an official release also moves `latest`.
-if [ "$PRERELEASE" != "true" ]; then
-  publish latest
-fi
-# Prove the registry now serves the index that was scanned.
+# Prove the registry now serves the index that was scanned, before `latest` can move to it.
 want="$(skopeo inspect --raw "oci-archive:${archive}" | sha256sum | cut -d' ' -f1)"
 got="$(skopeo inspect --raw "docker://${repo}:${RELEASE_TAG}" | sha256sum | cut -d' ' -f1)"
 if [ "$want" != "$got" ]; then
-  echo "::error::${repo}:${RELEASE_TAG} resolves to sha256:${got}, not the scanned index sha256:${want}."
+  echo "::error::${repo}:${RELEASE_TAG} resolves to sha256:${got}, not the scanned index" \
+    "sha256:${want}. latest was not moved."
   exit 1
+fi
+# Pre-releases get their own tag only; an official release also moves `latest`.
+if [ "$PRERELEASE" != "true" ]; then
+  publish latest
 fi
 {
   echo "index_digest=sha256:${want}"
