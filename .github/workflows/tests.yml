@@ -8,6 +8,10 @@ on:
     secrets:
       PDP_TESTER_API_KEY:
         required: true
+      # Read only by helm_test, which runs on pull_request. release.yml does not pass it,
+      # so the reusable call never reads it.
+      PDP_API_KEY:
+        required: false
       # The org-owned GitHub App `permitio-pdp-ci` (read-only Contents on permit-opa and
       # pdp-tester only). Each job below mints its own 1-hour token from these, scoped to
       # the one repository it clones. Both are secrets - the client id is not sensitive,
@@ -124,11 +128,11 @@ jobs:
 
       # For horizon/tests/test_helm_chart.py, which renders and lints charts/pdp. Pinned so a
       # Helm release cannot change the result on its own; the tests fail, not skip, when CI is set
-      # and helm is missing.
+      # and helm is missing. Same version as helm_test below.
       - name: Install Helm
         uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
         with:
-          version: v4.3.0
+          version: v4.3.2
 
       - name: Run Pytests
         run: uv run --frozen pytest -s --cache-clear horizon/tests/
@@ -960,8 +964,17 @@ jobs:
       - name: Run clippy
         run: cargo clippy --all --locked -- -D warnings
 
+      # The two Redis tests in pdp-server (pdp-server/src/cache/redis.rs) are #[ignore]d and
+      # start redis-server from PATH on a free port; --include-ignored below runs them.
+      - name: Install redis-server for the ignored Redis tests
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends redis-server
+          redis-server --version
+
       - name: Run tests
-        run: cargo test --all --locked --verbose
+        run: cargo test --all --locked --verbose -- --include-ignored
 
   # The third dependency scanner beside Trivy and Docker Scout (docker-scout above): those
   # read the BUILT image, and neither reliably sees the crates compiled into the Rust
@@ -1078,3 +1091,170 @@ jobs:
             exit 1
           fi
           echo "cargo audit: no vulnerable crates in Cargo.lock."
+
+  # Decides whether this pull request changes the chart. helm_test runs only when it does, so
+  # the chart gate costs nothing on PRs that leave charts/pdp alone. A failed fetch or diff
+  # fails this job, and CI with it, rather than skipping helm_test.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      charts: ${{ steps.paths.outputs.charts }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check whether charts/pdp changed
+        id: paths
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          charts=false
+          if [ "$EVENT_NAME" = pull_request ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            changed=$(git diff --name-only "$BASE_SHA" HEAD -- charts/pdp)
+            if [ -n "$changed" ]; then
+              charts=true
+              printf 'Changed under charts/pdp:\n%s\n' "$changed"
+            fi
+          fi
+          echo "charts=$charts"
+          echo "charts=$charts" >> "$GITHUB_OUTPUT"
+
+  # Installs the chart into a kind cluster with the image this PR built, so the chart is tested
+  # against the code in the PR rather than the published `latest` image.
+  helm_test:
+    name: helm_test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: [changes, build-pdp-image]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.charts == 'true'
+    concurrency:
+      group: tests-helm-test-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download Docker image artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        env:
+          # v8.0.1 bundles an unzip library that still calls the deprecated Buffer() constructor,
+          # so every download warns DEP0005 (actions/download-artifact#484). Drop when fixed.
+          NODE_OPTIONS: --disable-warning=DEP0005
+        with:
+          name: pdp-image
+
+      - name: Install Helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v4.3.2
+
+      - name: Create k8s Kind Cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.33.0
+          cluster_name: chart-testing
+
+      - name: Load the PR image into the cluster
+        run: kind load image-archive pdp-image.tar --name chart-testing
+
+      - name: Deploy Helm Chart in Kind Cluster
+        working-directory: ./charts/pdp
+        # The key goes to helm on stdin (`-f -`), never on its command line, where any user on
+        # the runner could read it from the process list.
+        env:
+          PDP_API_KEY: ${{ secrets.PDP_API_KEY }}
+        run: |
+          set -euo pipefail
+          printf 'pdp:\n  ApiKey: "%s"\n' "$PDP_API_KEY" | helm install pdp . -f - \
+            --set pdp.image.tag=next --set pdp.image.pullPolicy=Never \
+            --create-namespace --namespace pdp --wait
+
+      - name: Show PDP logs in case of failure
+        if: failure()
+        run: kubectl logs svc/permitio-pdp -n pdp
+
+      - name: Show PDP pod status
+        if: ${{ !cancelled() }}
+        run: kubectl get pods -n pdp
+
+  # One check for every PR gate, for branch rules to require in place of the separate ones. It
+  # fails when a gate failed, was cancelled, or was skipped although it should have run.
+  # dependency-review runs on pull requests only, and helm_test only on pull requests that
+  # change charts/pdp, so their skips are expected elsewhere. The only job that runs even when
+  # the run is cancelled: a cancelled run must report CI as failed, never leave it skipped (a
+  # skipped required check passes).
+  CI:
+    name: CI
+    if: always()
+    permissions: {}
+    needs:
+      - changes
+      - pre-commit
+      - pytests
+      - build-pdp-image
+      - pdp-tester
+      - docker-scout
+      - dependency-review
+      - rust-ci
+      - cargo-audit
+      - helm_test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the needed jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT_NAME: ${{ github.event_name }}
+          CHARTS_CHANGED: ${{ needs.changes.outputs.charts }}
+        run: |
+          set -euo pipefail
+          gates=(changes pre-commit pytests build-pdp-image pdp-tester docker-scout
+            dependency-review rust-ci cargo-audit helm_test)
+          unchecked=$(jq -r 'keys - $ARGS.positional | join(" ")' --args "${gates[@]}" <<<"$NEEDS")
+          if [ -n "$unchecked" ]; then
+            echo "::error::CI needs '$unchecked' but does not check it. Add it to gates."
+            exit 1
+          fi
+          changes_result=$(jq -r '.changes.result // "missing"' <<<"$NEEDS")
+          if [ "$changes_result" = success ] && [ "$CHARTS_CHANGED" != true ] &&
+            [ "$CHARTS_CHANGED" != false ]; then
+            echo "::error::changes succeeded with charts='$CHARTS_CHANGED', not true or false."
+            exit 1
+          fi
+          dependency_review_expected=false
+          helm_test_expected=false
+          if [ "$EVENT_NAME" = pull_request ]; then
+            dependency_review_expected=true
+            if [ "$CHARTS_CHANGED" = true ]; then
+              helm_test_expected=true
+            fi
+          fi
+          failed=0
+          for gate in "${gates[@]}"; do
+            result=$(jq -r --arg gate "$gate" '.[$gate].result // "missing"' <<<"$NEEDS")
+            expected=true
+            case "$gate" in
+              dependency-review) expected=$dependency_review_expected ;;
+              helm_test) expected=$helm_test_expected ;;
+            esac
+            if [ "$result" = success ]; then
+              continue
+            fi
+            if [ "$result" = skipped ] && [ "$expected" = false ]; then
+              continue
+            fi
+            echo "::error::$gate finished as '$result'; expected it to run: $expected."
+            failed=1
+          done
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Every PR gate passed."
