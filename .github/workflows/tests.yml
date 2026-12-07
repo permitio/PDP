@@ -851,7 +851,8 @@ jobs:
     # `success()`, which is false exactly when docker-scout failed - so without it this job
     # would be skipped on the one outcome it exists for. `!cancelled()` keeps that outcome
     # and still lets a cancelled run stop.
-    if: ${{ !cancelled() && needs.docker-scout.result == 'failure' && github.event_name != 'pull_request' }}
+    # A timed-out docker-scout job is `cancelled`, not `failure`, so it counts as well.
+    if: ${{ !cancelled() && (needs.docker-scout.result == 'failure' || needs.docker-scout.result == 'cancelled') && github.event_name != 'pull_request' }}
     # `permissions` IS allowed on a `uses:` job even though `env` and `continue-on-error`
     # are not. It matches this file's workflow-level default today, and is spelled out so
     # the notifier's grant does not follow that default if it ever widens.
@@ -902,7 +903,7 @@ jobs:
       - cargo-audit
       - cargo-deny
       - helm_test
-    if: ${{ always() && github.event_name == 'push' && contains(needs.*.result, 'failure') }}
+    if: ${{ always() && github.event_name == 'push' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -915,8 +916,8 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
-          failed=$(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(", ")' <<<"$NEEDS")
-          echo "Failed gates: ${failed}"
+          failed=$(jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key] | join(", ")' <<<"$NEEDS")
+          echo "Failed or cancelled gates: ${failed}"
           echo "failed=${failed}" >> "$GITHUB_OUTPUT"
 
   notify-ci-failure:
@@ -932,7 +933,7 @@ jobs:
     with:
       subject: CI on ${{ github.ref_name }}
       status: fail
-      summary: ${{ needs.failed-gates.outputs.failed }} failed on commit ${{ github.sha }}. Open the run to see the failed job logs.
+      summary: ${{ needs.failed-gates.outputs.failed }} failed or was cancelled (a timed-out job counts as cancelled) on commit ${{ github.sha }}. Open the run to see the job logs.
     secrets:
       # Named rather than `secrets: inherit`, matching the other notifier callers.
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

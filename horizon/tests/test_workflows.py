@@ -274,6 +274,15 @@ def test_the_main_failure_alert_covers_every_gate_but_the_image_scan() -> None:
     assert _needs(jobs["failed-gates"]) == _needs(jobs["CI"]) - {"docker-scout"}
 
 
+@pytest.mark.parametrize("job_id", ["failed-gates", "notify-gate-failure"])
+def test_a_timed_out_gate_alerts_as_well_as_a_failed_one(job_id: str) -> None:
+    """A job that hits timeout-minutes reports `cancelled`, not `failure`, so the alert matches it.
+
+    Pushes to main are never cancelled by concurrency, so a cancelled gate there is a timeout.
+    """
+    assert "'cancelled'" in str(_jobs("tests.yml")[job_id]["if"])
+
+
 @pytest.mark.parametrize("check", REQUIRED_CHECKS)
 def test_each_required_check_reports_from_one_unfiltered_pull_request_job(check: str) -> None:
     """Each required check name belongs to one job, in a workflow no filter keeps from running.
