@@ -20,8 +20,10 @@ if [ "$changes_result" = success ] && [ "$CHARTS_CHANGED" != true ] &&
 fi
 dependency_review_expected=false
 helm_test_expected=false
+pdp_tester_expected=true
 if [ "$EVENT_NAME" = pull_request ]; then
   dependency_review_expected=true
+  pdp_tester_expected=false
   if [ "$CHARTS_CHANGED" = true ]; then
     helm_test_expected=true
   fi
@@ -33,6 +35,7 @@ for gate in "${gates[@]}"; do
   case "$gate" in
   dependency-review) expected=$dependency_review_expected ;;
   helm_test) expected=$helm_test_expected ;;
+  pdp-tester) expected=$pdp_tester_expected ;;
   esac
   if [ "$result" = success ]; then
     continue

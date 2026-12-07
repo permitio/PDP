@@ -85,11 +85,12 @@ PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload --port=7000
   `clippy`; `cargo fmt` has no such flag). Rust is pinned in `rust-toolchain.toml`; the
   `Dockerfile`'s Rust image moves with it.
 - **Pins that are bumped by hand**, each with a comment saying why and what to check: `websockets`
-  (run pdp-tester on the bump), `opal-common` and `opal-client` with `fastapi-websocket-pubsub` and
-  `fastapi-websocket-rpc`, the `aiofiles` override (the image build fails if the OPAL pin changes
-  without re-checking it), the `fastapi` upper bound, the OPA source commit (identical in
-  `tests.yml` and `release.yml`), the commit the `pdp-tester` job checks out, and the tool versions
-  (uv, the prek hooks' frozen SHAs). Read the comment beside a pin before you change it.
+  (pdp-tester checks a bump only on `main`: watch that run after the merge), `opal-common` and
+  `opal-client` with `fastapi-websocket-pubsub` and `fastapi-websocket-rpc`, the `aiofiles`
+  override (the image build fails if the OPAL pin changes without re-checking it), the `fastapi`
+  upper bound, the OPA source commit (identical in `tests.yml` and `release.yml`), the commit the
+  `pdp-tester` job checks out, and the tool versions (uv, the prek hooks' frozen SHAs). Read the
+  comment beside a pin before you change it.
 - **Waiver parity.** `.trivyignore.yaml` and `.docker/scout/pdp-v2.vex.json` waive the same CVEs,
   and the GHSA ids allowed in `tests.yml`'s dependency-review step match them. Every waiver,
   including the Rust ones in `.cargo/audit.toml` and `deny.toml`, carries a reason and an

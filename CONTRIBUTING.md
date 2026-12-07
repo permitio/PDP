@@ -52,8 +52,9 @@ cargo test --all --locked
   path, as `cargo test --all --locked -- --include-ignored`. CI also fails when fewer Rust tests
   pass than `MIN_RUST_TESTS` in `.github/workflows/tests.yml`; a change that removes tests on
   purpose lowers that number.
-- The `pdp-tester` check runs end-to-end cases against the image your pull request builds. It needs
-  repository secrets and runs only in CI.
+- The `pdp-tester` job runs end-to-end cases against the image built on a push to `main` and on a
+  release. It writes to a shared staging environment, so it does not run on pull requests, where
+  its check reports as skipped.
 - Add tests with every change in behavior.
 
 ## Lint and type-check
@@ -124,14 +125,14 @@ OPA source; the [README](README.md#building-a-custom-pdp-docker-image) has the d
   Refer to internal work by its ticket ID.
 - Run `uv run --locked prek run --all-files` and the tests for what you changed before you push.
 - The `CI` check collects every gate: pre-commit, gitleaks, pytests, Rust CI, cargo audit, cargo
-  deny, Python audit, dependency review, the Docker Scout image gate, pdp-tester and, for changes
-  under `charts/pdp`, helm_test. `Workflow Hardening` lints the workflows. All of them must pass
-  before a merge. `.github/CODEOWNERS` names the reviewers.
+  deny, Python audit, dependency review, the Docker Scout image gate, pdp-tester (on `main` only)
+  and, for changes under `charts/pdp`, helm_test. `Workflow Hardening` lints the workflows. All of
+  them must pass before a merge. `.github/CODEOWNERS` names the reviewers.
 - Workflow files are pinned and linted: actions are pinned to full commit SHAs with a version
   comment, and the job names that are required checks must not change.
-- A pull request from a fork has no access to the repository secrets that the image build,
-  pdp-tester and helm_test read, so those jobs cannot pass on it; a maintainer has to run them from
-  a branch in this repository.
+- A pull request from a fork has no access to the repository secrets that the image build and
+  helm_test read, so those jobs cannot pass on it; a maintainer has to run them from a branch in
+  this repository.
 
 ## Releases
 

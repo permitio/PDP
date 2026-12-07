@@ -370,12 +370,17 @@ jobs:
   pdp-tester:
     runs-on: ubuntu-24.04
     needs: build-pdp-image
-    # One run at a time across the repository - PRs, pushes and releases, which reach this
-    # job through release.yml - because every run writes to the same staging environment and
+    # Pushes to main and releases only. Every run writes to the shared staging environment with
+    # the shared tester key, so a pull request's checks stay offline until the tester can create
+    # and tear down a scratch environment per run (PER-20486). On a pull request this check
+    # reports as skipped, and check_needed_jobs.sh expects that there.
+    if: github.event_name != 'pull_request'
+    # One run at a time across the repository - pushes and releases, which reach this job
+    # through release.yml - because every run writes to the same staging environment and
     # overlapping runs failed each other's sync cases (PER-16929). `queue: max` lets up to 100
     # runs wait their turn. The default queue holds one, and a newer run cancels the one already
-    # waiting, which would leave another PR with a cancelled required check. GitHub rejects
-    # `queue: max` together with cancel-in-progress, so a running test always finishes.
+    # waiting, which would leave a cancelled check on main. GitHub rejects `queue: max` together
+    # with cancel-in-progress, so a running test always finishes.
     concurrency:
       group: pdp-tester-staging
       queue: max

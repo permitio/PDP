@@ -299,6 +299,13 @@ def test_always_appears_only_where_a_cancelled_run_must_still_report() -> None:
     assert sorted(found) == sorted(ALWAYS)
 
 
+def test_pdp_tester_runs_on_main_and_releases_but_not_on_pull_requests() -> None:
+    """A pull request must not write to the shared staging environment the tester uses."""
+    job = _jobs("tests.yml")["pdp-tester"]
+    assert job["if"] == "github.event_name != 'pull_request'"
+    assert job["concurrency"]["group"] == "pdp-tester-staging"
+
+
 def test_ci_needs_every_gate_in_tests_yml() -> None:
     """A job CI does not need can fail, or be skipped, without failing CI."""
     jobs = _jobs("tests.yml")

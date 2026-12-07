@@ -721,8 +721,8 @@ def _gate_env(tmp_path: Path, needs: str, event: str, charts: str) -> dict[str, 
 
 
 def test_ci_passes_when_every_needed_job_passed_or_was_expectedly_skipped(tmp_path: Path) -> None:
-    """A skipped helm_test is fine on a pull request that changes no chart."""
-    needs = _needs({"helm_test": "skipped"})
+    """A pull request skips pdp-tester, and helm_test when it changes no chart."""
+    needs = _needs({"helm_test": "skipped", "pdp-tester": "skipped"})
     env = _gate_env(tmp_path, needs, "pull_request", "false")
     result = _run("check_needed_jobs.sh", tmp_path, env)
     assert result.returncode == 0, result.stdout
@@ -744,6 +744,15 @@ def test_ci_allows_a_push_to_skip_dependency_review(tmp_path: Path) -> None:
     env = _gate_env(tmp_path, needs, "push", "false")
     result = _run("check_needed_jobs.sh", tmp_path, env)
     assert result.returncode == 0, result.stdout
+
+
+def test_ci_fails_when_a_push_skips_pdp_tester(tmp_path: Path) -> None:
+    """pdp-tester skips only pull requests; on main a skip means its image build failed."""
+    needs = _needs({"pdp-tester": "skipped"})
+    env = _gate_env(tmp_path, needs, "push", "false")
+    result = _run("check_needed_jobs.sh", tmp_path, env)
+    assert result.returncode == 1
+    assert "pdp-tester finished as 'skipped'" in result.stdout
 
 
 def test_ci_fails_when_a_chart_change_skips_helm_test(tmp_path: Path) -> None:
