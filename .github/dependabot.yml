@@ -37,11 +37,14 @@ updates:
       # A ty release can report new diagnostics, and any diagnostic fails the required
       # `pre-commit` check through the ty-check hook. Its own group keeps that red PR apart
       # from the other bumps; Dependabot puts a dependency in the first group it matches, so
-      # this one has to stay above minor-and-patch.
+      # this one has to stay above the minor and patch group.
       ty:
         patterns: ["ty"]
       minor-and-patch:
         update-types: ["minor", "patch"]
+      security:
+        applies-to: "security-updates"
+        patterns: ["*"]
     ignore:
       # starlette, pydantic and scalar-fastapi used to be listed here: opal-common/opal-client
       # 0.9.6 capped starlette<1 and pydantic<2 (and scalar-fastapi 1.9.0+ needs pydantic 2).
@@ -80,6 +83,9 @@ updates:
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
+      security:
+        applies-to: "security-updates"
+        patterns: ["*"]
     commit-message:
       prefix: "deps"
       prefix-development: "deps-dev"
@@ -98,6 +104,9 @@ updates:
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
+      security:
+        applies-to: "security-updates"
+        patterns: ["*"]
     commit-message:
       prefix: "deps"
       prefix-development: "deps-dev"
@@ -122,6 +131,12 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+      security:
+        applies-to: "security-updates"
+        patterns: ["*"]
     # The image runs 3.13 (requires-python ==3.13.*, and ddtrace 4.16 declares <3.15): a minor or
     # major python bump is a migration, not a dependency update. Without this, the updater offers
     # the highest tag of the same shape (3.15.x-alpine3.23) instead of the next 3.13 patch
@@ -141,11 +156,36 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+      security:
+        applies-to: "security-updates"
+        patterns: ["*"]
     # Follows the main image's 3.13 line so the two move together; without this the updater
     # offers the highest tag of the same shape (another #391). See the "/" docker entry.
     ignore:
       - dependency-name: "python"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    commit-message:
+      prefix: "deps"
+
+  # Compose file for the offline-mode test stack. Its services build locally today, so this
+  # entry proposes nothing until a service names a versioned image; it guards that day.
+  - package-ecosystem: "docker-compose"
+    directory: "/test_offline_mode"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+      security:
+        applies-to: "security-updates"
+        patterns: ["*"]
     commit-message:
       prefix: "deps"
 
@@ -161,5 +201,26 @@ updates:
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
+      security:
+        applies-to: "security-updates"
+        patterns: ["*"]
+    commit-message:
+      prefix: "deps"
+
+  # Helm chart dependencies in charts/pdp (Chart.yaml).
+  - package-ecosystem: "helm"
+    directory: "/charts/pdp"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+      security:
+        applies-to: "security-updates"
+        patterns: ["*"]
     commit-message:
       prefix: "deps"
