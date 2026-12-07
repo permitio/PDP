@@ -1,8 +1,8 @@
 """Render tests for the Helm chart in charts/pdp.
 
-They live here because the required `pytests` job runs exactly
-`pytest -s --cache-clear horizon/tests/`, and that job installs Helm for them. Without Helm on
-PATH they skip locally and fail in CI, so a runner that lost Helm cannot pass them silently.
+They live here because the required `pytests` job runs pytest on all of `horizon/tests/`, and
+that job installs Helm for them. Without Helm on PATH they skip locally and fail in CI, so a
+runner that lost Helm cannot pass them silently.
 """
 
 import os

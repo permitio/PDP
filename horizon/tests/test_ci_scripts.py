@@ -1,7 +1,7 @@
 """Tests for the CI security-scan helper scripts under .github/scripts/.
 
-They live here on purpose: the required `pytests` job runs exactly
-`pytest -s --cache-clear horizon/tests/`, so a test anywhere else would never run in CI.
+They live here on purpose: the required `pytests` job runs pytest on all of `horizon/tests/`,
+so a test anywhere else would never run in CI.
 The scripts are standalone CLI tools rather than a package, so they are loaded by path.
 """
 
