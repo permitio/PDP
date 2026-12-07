@@ -16,10 +16,11 @@
 # digest is the one deliberate heartbeat: it posts even on a clean week, so a scanner
 # that silently stopped running is noticed within a week.
 #
-# What this workflow uniquely carries is the WAIVER-EXPIRY warning below. All the
-# waivers expire 2026-12-31, and nothing else in the repo looks ahead of that date, so if
-# this workflow stops running the PR gate and the release gate both go red one morning
-# with no warning. There are deliberately no tracking issues and no automated PRs from any
+# What this workflow uniquely carries is the WAIVER-EXPIRY warning below. Waivers in
+# .trivyignore.yaml and .cargo/audit.toml carry expiry dates and nothing else in the repo
+# looks ahead of them, so if this workflow stops running, the PR gate and the release gate
+# go red the morning one lapses, with no warning. deny.toml expiries are not in this check:
+# cargo deny fails on the day. There are deliberately no tracking issues and no automated PRs from any
 # scanner; see docs/image-vulnerability-management.md.
 name: Weekly security digest
 
