@@ -145,6 +145,11 @@ jobs:
       group: tests-pytests-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Python setup
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
@@ -155,11 +160,6 @@ jobs:
           # here while the Dockerfile pins it; the minor is what must match. Bump both
           # together. See PER-15358, PER-17853.
           python-version-file: .python-version
-
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
 
       # No uv cache: this workflow also runs on releases, and a restored cache is not worth a
       # cache-poisoning surface there. `uv sync --locked` fails if uv.lock and pyproject.toml
