@@ -1,0 +1,152 @@
+# Releasing the PDP
+
+A release publishes the `permitio/pdp-v2` image to Docker Hub and, for a stable release, redeploys
+the PDP fleet that Permit runs. The Helm chart in `charts/pdp` is released separately, after the
+image, from a version bump in `charts/pdp/Chart.yaml`. Only maintainers cut releases.
+
+This guide matches `.github/workflows/release.yml` and `.github/workflows/helm_release.yml`. When
+either workflow changes, change this guide in the same pull request.
+
+## The release in one picture
+
+Publishing a GitHub release starts the workflow `Build and Push PDP Docker Image`
+(`release.yml`). Each box is one job, and a job starts only when the one before it passed.
+
+```mermaid
+flowchart LR
+  A[GitHub release published] --> B[check-release]
+  B --> C[pdp-tests]
+  C --> D[build-pdp-release]
+  D --> E[scan-pdp-release]
+  E --> F["publish-pdp-release<br/>(approval: dockerhub-release)"]
+  F --> G[verify-pdp-release]
+  G --> H["update-pdp-api-ecs-service<br/>(stable releases only)"]
+```
+
+## Before you release
+
+1. Pick the version. Use `X.Y.Z` for a stable release and `X.Y.Z-rcN` for a release candidate,
+   with no `v` prefix: recent releases have no prefix, and the chart's `appVersion` names the image
+   tag. The workflow also accepts a `v` prefix and `-betaN`, and rejects anything that is not
+   `X.Y.Z` plus an optional `-rcN`, `-rc.N`, `-betaN` or `-beta.N`.
+2. Pick the commit. It must be on `main`: `check-release` fails a tag whose commit is not an
+   ancestor of `main`. The release runs the whole `tests.yml` suite again on that commit, so a
+   commit that is red on `main` cannot be released.
+3. To promote a release candidate, release the stable version from `main`. Promotion builds the
+   image again from that commit and scans it again; it does not re-tag the release candidate.
+
+## Cut the release
+
+1. On the repository's Releases page choose **Draft a new release**. Create the new tag on
+   publish, set the target to `main` (or to the chosen commit on `main`), and generate the notes.
+2. For a release candidate or a beta, tick **Set as a pre-release**. The tag name does not decide
+   this, the checkbox does: a `-rc` tag published without it moves `latest` and redeploys the
+   fleet like a stable release.
+3. Publish. From a terminal, the same is
+   `gh release create <tag> --target main --generate-notes` (add `--prerelease` for a release
+   candidate).
+4. Open the workflow run under Actions. The build job is slow (36 minutes for 0.9.16) because the
+   arm64 image builds under emulation, and it is limited to 90 minutes.
+5. When `publish-pdp-release` waits, open **Review deployments**, select `dockerhub-release` and
+   approve. The approver must be on the R&D team. Whoever cut the release may approve it: the
+   approval comes after the build and the scan, so it is a check on an image that has already
+   passed.
+6. When the run is green, confirm the tag on Docker Hub and the release notice in Slack.
+7. For a stable release, bump the chart (below).
+
+## What each job does
+
+| Job | What it does |
+| --- | --- |
+| `check-release` | Fails unless the tag is semver and its commit is on `main`. Nothing else runs before it. |
+| `pdp-tests` | Runs `tests.yml` on the release commit: pre-commit, gitleaks, pytests, Rust CI, cargo audit and deny, Python audit, the Docker Scout gate, pdp-tester. |
+| `build-pdp-release` | Builds one multi-platform (`linux/amd64`, `linux/arm64`) OCI archive and uploads it as a run artifact. It has no registry credential, reads no build cache and pins layer timestamps to the commit time. The version the PDP reports is the tag up to its first `-` (`0.9.18-rc1` reports `0.9.18`). |
+| `scan-pdp-release` | Scans each platform of that exact archive with Trivy and Docker Scout, uses the waivers in `.trivyignore.yaml` and `.docker/scout/pdp-v2.vex.json`, generates a CycloneDX SBOM per platform and checks the image's files against an allow-list. An unwaived CRITICAL or HIGH finding fails the job and nothing is published. |
+| `publish-pdp-release` | Runs in the `dockerhub-release` environment. Logs in to Docker Hub through OIDC with a 10-minute token, copies the scanned archive byte for byte to `permitio/pdp-v2:<tag>` (and to `latest` for a stable release), checks that the registry serves the index that was scanned, then writes a build provenance attestation for the index and an SBOM attestation for each platform. |
+| `verify-pdp-release` | Runs `gh attestation verify` on what was published: the provenance of the index and the SBOM of each platform, against this workflow file, this commit and a GitHub-hosted runner. |
+| `update-pdp-api-ecs-service` | Stable releases only. Runs in the `production` environment, assumes the AWS role from the `PDP_CICD_AWS_ROLE` secret through OIDC and forces a new deployment of the PDP fleet's ECS service. |
+| `notify-release`, `notify-deploy`, `notify-release-failure` | One Slack line per outcome. The notice for a stable release includes a reminder to bump the chart's `appVersion`. |
+
+A pre-release publishes `permitio/pdp-v2:<tag>` only: it does not move `latest` and does not
+redeploy anything.
+
+A pull request from a branch in this repository that changes `release.yml` or the `Dockerfile`
+runs `build-pdp-release` and `scan-pdp-release` without pushing, so a change to the release path
+is exercised before a release.
+
+## After a stable release: bump the chart
+
+Do the image first, then the chart. `helm_release.yml` refuses to publish a chart whose
+`appVersion` image is not on Docker Hub.
+
+1. Wait for the release run to finish and confirm `permitio/pdp-v2:<tag>` is on Docker Hub.
+2. In a pull request change `charts/pdp/Chart.yaml`: set `appVersion` to the released version
+   (for example `"0.9.18"`) and raise `version`, the chart's own version. A new chart version is
+   what makes a chart release. Nothing else in the chart needs to change: with an empty
+   `pdp.image.tag` the chart deploys `permitio/pdp-v2:<appVersion>`.
+3. Merge it. A push to `main` that changes `charts/pdp/Chart.yaml` starts `Helm Release Workflow`:
+   the `helm-release` job runs in the `helm-release` environment, which needs an approval from the
+   R&D team on `main`. It checks that `permitio/pdp-v2:<appVersion>` exists on Docker Hub, then
+   chart-releaser packages the chart, creates the GitHub release `pdp-<version>` and updates the
+   chart index on `gh-pages`.
+
+A chart-only change, with no new PDP release, takes the same path: raise `version` and leave
+`appVersion` alone. A change to `Chart.yaml` that does not raise `version` releases nothing, because
+chart-releaser skips versions that already exist.
+
+## When a job fails
+
+Nothing reaches Docker Hub before `publish-pdp-release`. Do not reuse a tag after a failed release:
+fix the cause on `main` and cut the next version.
+
+| Failed job | What it means | What to do |
+| --- | --- | --- |
+| `check-release` | The tag is not semver, or its commit is not on `main`. | Cut the release again from `main` with a valid tag. |
+| `pdp-tests` | The release commit fails a CI gate. | Fix it on `main`. |
+| `build-pdp-release` | The image did not build. | Read the build log, fix on `main`. |
+| `scan-pdp-release` | An unwaived CRITICAL or HIGH finding on one platform, or a scanner did not finish. | Download the `trivy-release-<tag>-<arch>` artifact and follow [image-vulnerability-management.md](image-vulnerability-management.md). |
+| `publish-pdp-release` | The push failed, usually the Docker Hub OIDC exchange. | In Docker Home, the OIDC connection's **Failures** list shows the subject it received. Check the tag on Docker Hub, then re-run the failed job. |
+| `verify-pdp-release` | The image is public but its attestations did not verify. The fleet was not redeployed. | Open the run to see which check failed. Re-run the job once the cause is fixed. |
+| `update-pdp-api-ecs-service` | The image is published and verified, but the redeploy failed. | Read the step that failed and re-run the job. |
+
+`publish-pdp-release` reads the scanned image archive and the SBOMs from the run's artifacts, which
+are kept for one day. Within that day, re-running only the failed jobs works; after it, re-run all
+jobs, which builds and scans the image again.
+
+## Verify a published image
+
+Images published by `release.yml` carry a build provenance attestation and one CycloneDX SBOM
+attestation per platform. Images published before the attestation steps were added carry none.
+Verify with the GitHub CLI, signed in to GitHub (`gh auth login`, which the CLI uses to fetch the
+attestations) and to Docker Hub (`docker login`, which it uses to read the image):
+
+```bash
+gh attestation verify oci://index.docker.io/permitio/pdp-v2:<tag> \
+  --repo permitio/PDP \
+  --signer-workflow permitio/PDP/.github/workflows/release.yml
+```
+
+An SBOM is attested against a platform's own digest, which `docker buildx imagetools inspect
+permitio/pdp-v2:<tag>` lists:
+
+```bash
+gh attestation verify oci://index.docker.io/permitio/pdp-v2@sha256:<platform digest> \
+  --repo permitio/PDP \
+  --predicate-type https://cyclonedx.org/bom \
+  --signer-workflow permitio/PDP/.github/workflows/release.yml
+```
+
+## Settings the release relies on
+
+The release expects its environments to be configured as below. They live in the repository
+settings, and the OIDC grants in Docker Hub and AWS, not in the files, so a pull request cannot
+change them and CI does not check them.
+
+| Environment | Used by | Rules |
+| --- | --- | --- |
+| `dockerhub-release` | `publish-pdp-release` | Release tags only, approval by the R&D team, no admin bypass. Docker Hub grants the image push to this environment's OIDC subject and to nothing else. |
+| `production` | `update-pdp-api-ecs-service` | Release tags only, no reviewers. The job reads the `PDP_CICD_AWS_ROLE` secret, and the AWS role trusts this environment's OIDC subject. |
+| `helm-release` | `helm-release` in `helm_release.yml` | `main` only, approval by the R&D team, no admin bypass. |
+
+The names of the other secrets and variables a release reads (the OPA source access, the Docker Hub
+OIDC connection, the Slack webhooks) are in `release.yml` and `tests.yml`.
