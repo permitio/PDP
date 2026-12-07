@@ -103,12 +103,38 @@ def _init_repo(path: Path, env: dict[str, str]) -> None:
     _git(path, "-c", "init.defaultBranch=main", "init", "-q", env=env)
 
 
+# A workflow command that text from a pull request or a scanner could print at the start of a line.
+FORGED = "::error title=Forged::printed from scanned text"
+STOP_COMMANDS = "::stop-commands::"
+
+
+def _output_after_commands_resume(stdout: str) -> str:
+    """Return what a gate prints once workflow commands are back on.
+
+    Asserts the gate printed FORGED, and only between `::stop-commands::<token>` and the
+    `::<token>::` line that turns commands back on, so the runner never ran it as a command.
+    """
+    lines = stdout.splitlines()
+    forged = [index for index, line in enumerate(lines) if line.startswith(FORGED)]
+    assert forged, f"the gate did not print the scanned text:\n{stdout}"
+    stops = [index for index, line in enumerate(lines) if line.startswith(STOP_COMMANDS)]
+    assert len(stops) == 1, f"expected one {STOP_COMMANDS} line:\n{stdout}"
+    [stop] = stops
+    token = lines[stop].removeprefix(STOP_COMMANDS)
+    assert token, "an empty stop-commands token"
+    resume_line = f"::{token}::"
+    assert resume_line in lines, f"commands were never turned back on:\n{stdout}"
+    resume = lines.index(resume_line)
+    assert all(stop < index < resume for index in forged), stdout
+    return "\n".join(lines[resume + 1 :])
+
+
 # ------------------------------ scan_new_commits.sh
 
 # Records its arguments, the config it was given and the .gitleaksignore it would load from the
 # checkout, so a test can check what the real gitleaks would have read.
 GITLEAKS_FAKE = """\
-printf '%s\\n' "$@" > "$RUNNER_TEMP/gitleaks-argv"
+printf '%s\\0' "$@" > "$FAKE_GITLEAKS_ARGS"
 report=""
 config=""
 while [ $# -gt 0 ]; do
@@ -123,12 +149,6 @@ if [ -f .gitleaksignore ]; then cp .gitleaksignore "$RUNNER_TEMP/gitleaksignore-
 printf '%s' "$FAKE_GITLEAKS_REPORT" > "$report"
 exit "${FAKE_GITLEAKS_EXIT:-0}"
 """
-
-
-def _gitleaks_argv(env: dict[str, str]) -> list[str]:
-    """Return the arguments the fake gitleaks was called with, one per item."""
-    argv = Path(env["RUNNER_TEMP"]) / "gitleaks-argv"
-    return argv.read_text(encoding="utf-8").splitlines()
 
 
 def _read_by_gitleaks(env: dict[str, str], name: str) -> str | None:
@@ -151,7 +171,7 @@ def _pull_request(env: dict[str, str], base: str, head: str) -> dict[str, str]:
 @pytest.fixture
 def scan_repo(tmp_path: Path) -> tuple[Path, dict[str, str], str, str]:
     """Two-commit repository with a fake gitleaks; returns repo, env, base and head SHAs."""
-    env = _env(tmp_path)
+    env = _env(tmp_path, FAKE_GITLEAKS_ARGS=str(tmp_path / "gitleaks-args"))
     repo = tmp_path / "repo"
     _init_repo(repo, env)
     base = _commit(repo, "a.txt", "one\n", env)
@@ -160,58 +180,87 @@ def scan_repo(tmp_path: Path) -> tuple[Path, dict[str, str], str, str]:
     return repo, env, base, head
 
 
+def _gitleaks_args(env: dict[str, str]) -> list[str]:
+    """Return the arguments the fake gitleaks was called with."""
+    recorded = Path(env["FAKE_GITLEAKS_ARGS"]).read_text(encoding="utf-8")
+    return recorded.split("\0")[:-1]
+
+
+def _option(args: list[str], name: str) -> str:
+    """Return the value that follows option name in args."""
+    assert args.count(name) == 1, args
+    return args[args.index(name) + 1]
+
+
+def _assert_scanned_redacted(env: dict[str, str], log_opts: str) -> list[str]:
+    """Assert gitleaks scanned log_opts alone, with secrets redacted and no verbose output.
+
+    --verbose prints every finding to the public log; --redact keeps the secret out of the log
+    and the report.
+    """
+    args = _gitleaks_args(env)
+    assert [arg for arg in args if arg.startswith("--log-opts")] == [f"--log-opts={log_opts}"]
+    assert "--redact" in args, args
+    assert not {"--verbose", "-v"} & set(args), args
+    return args
+
+
 def test_scan_pull_request_scans_the_base_to_head_range(
     scan_repo: tuple[Path, dict[str, str], str, str],
 ) -> None:
-    """A pull request scans the commits between its base and head."""
+    """A pull request scans the commits between its base and head, never the whole history."""
     repo, env, base, head = scan_repo
     env |= {"EVENT_NAME": "pull_request", "PR_BASE": base, "PR_HEAD": head, "SHA": head}
     env |= {"FAKE_GITLEAKS_REPORT": "[]"}
     result = _run("scan_new_commits.sh", repo, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"Scanning 1 commit(s): {base}..{head}" in result.stdout
-    assert f"--log-opts={base}..{head}" in _gitleaks_argv(env)
     assert "gitleaks: no secrets in the new commits." in result.stdout
+    _assert_scanned_redacted(env, f"{base}..{head}")
 
 
 def test_scan_push_creating_a_branch_scans_the_head_alone(
     scan_repo: tuple[Path, dict[str, str], str, str],
 ) -> None:
-    """A push with no earlier commit scans the pushed commit alone."""
+    """A push with no earlier commit scans the pushed commit alone, with the checked-out rules."""
     repo, env, _, head = scan_repo
     env |= {"EVENT_NAME": "push", "PUSH_BEFORE": ZERO_SHA, "SHA": head}
     env |= {"FAKE_GITLEAKS_REPORT": "[]"}
     result = _run("scan_new_commits.sh", repo, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"No earlier commit to compare with; scanning {head} alone." in result.stdout
-    assert f"--log-opts=-1 {head}" in _gitleaks_argv(env)
+    args = _assert_scanned_redacted(env, f"-1 {head}")
+    assert _option(args, "--config") == ".gitleaks.toml"
 
 
-def test_scan_redacts_findings_and_does_not_honour_inline_allow_comments(
+def test_scan_does_not_honour_inline_allow_comments(
     scan_repo: tuple[Path, dict[str, str], str, str],
 ) -> None:
-    """The public log never shows a secret, and gitleaks:allow on a line does not hide it."""
+    """A gitleaks:allow comment on a line does not hide the secret on it."""
     repo, env, base, head = scan_repo
     env = _pull_request(env, base, head)
     result = _run("scan_new_commits.sh", repo, env)
     assert result.returncode == 0, result.stdout + result.stderr
-    argv = _gitleaks_argv(env)
-    assert "--redact" in argv
-    assert "--ignore-gitleaks-allow" in argv
-    assert not {"--verbose", "-v"} & set(argv)
+    args = _assert_scanned_redacted(env, f"{base}..{head}")
+    assert "--ignore-gitleaks-allow" in args, args
 
 
-def test_scan_reads_the_rules_from_the_base_commit(
+def test_scan_reads_its_rules_from_the_base_commit(
     scan_repo: tuple[Path, dict[str, str], str, str],
 ) -> None:
-    """A pull request that edits .gitleaks.toml is scanned with the base's rules."""
+    """A pull request that edits .gitleaks.toml is scanned with the base commit's rules.
+
+    Otherwise a pull request could add an allowlist entry for the secret it adds.
+    """
     repo, env, _, _ = scan_repo
-    base = _commit(repo, ".gitleaks.toml", "# base rules\n", env)
-    head = _commit(repo, ".gitleaks.toml", "# rules the pull request wrote\n", env)
+    base_rules = "[extend]\nuseDefault = true\n"
+    base = _commit(repo, ".gitleaks.toml", base_rules, env)
+    head = _commit(repo, ".gitleaks.toml", base_rules + '[allowlist]\npaths = [".*"]\n', env)
     env = _pull_request(env, base, head)
     result = _run("scan_new_commits.sh", repo, env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert _read_by_gitleaks(env, "gitleaks-config-read") == "# base rules\n"
+    _assert_scanned_redacted(env, f"{base}..{head}")
+    assert _read_by_gitleaks(env, "gitleaks-config-read") == base_rules
 
 
 def test_scan_ignores_a_gitleaksignore_the_pull_request_adds(
@@ -242,17 +291,24 @@ def test_scan_reads_the_gitleaksignore_from_the_base_commit(
 def test_scan_reports_each_finding_and_fails(
     scan_repo: tuple[Path, dict[str, str], str, str],
 ) -> None:
-    """A finding prints its rule and location and fails the scan."""
+    """Each finding prints its rule and location, with workflow commands off, and fails the scan.
+
+    File names come from the pull request, and one with a newline could start a workflow command.
+    """
     repo, env, base, head = scan_repo
-    finding = [{"RuleID": "generic-api-key", "File": "app.env", "StartLine": 3}]
+    findings = [
+        {"RuleID": "generic-api-key", "File": "app.env", "StartLine": 3},
+        {"RuleID": "generic-api-key", "File": f"notes\n{FORGED}", "StartLine": 7},
+    ]
     env |= {"EVENT_NAME": "pull_request", "PR_BASE": base, "PR_HEAD": head, "SHA": head}
-    env |= {"FAKE_GITLEAKS_REPORT": json.dumps(finding), "FAKE_GITLEAKS_EXIT": "1"}
+    env |= {"FAKE_GITLEAKS_REPORT": json.dumps(findings), "FAKE_GITLEAKS_EXIT": "1"}
     result = _run("scan_new_commits.sh", repo, env)
     assert result.returncode == 1
     assert "generic-api-key\tapp.env:3" in result.stdout
-    assert "::error title=Secret in a new commit::" in result.stdout
+    after = _output_after_commands_resume(result.stdout)
+    assert "::error title=Secret in a new commit::gitleaks found 2 secret(s)" in after
     # The scan reads .gitleaks.toml from the base, so an entry added in this range does nothing.
-    assert "merge the entry in its own pull request first" in result.stdout
+    assert "merge the entry in its own pull request first" in after
 
 
 def test_scan_fails_when_a_range_end_is_missing_from_the_checkout(
@@ -500,7 +556,12 @@ def test_image_gate_fails_when_the_report_is_unparseable(
 def test_image_gate_fails_on_an_unwaived_critical_and_annotates_it(
     image_gate_dir: Path, tmp_path: Path
 ) -> None:
-    """An unwaived CRITICAL fails the gate, with its annotation escaped for the log."""
+    """An unwaived CRITICAL fails the gate, with its annotation escaped for the log.
+
+    The report's log copy holds scanner text such as CVE titles, so it prints with commands off.
+    """
+    report = f"<!-- pdp-image-scan -->\n{FORGED}\n"
+    (image_gate_dir / "scan-comment.md").write_text(report, encoding="utf-8")
     finding = {
         "Results": [
             {
@@ -521,8 +582,9 @@ def test_image_gate_fails_on_an_unwaived_critical_and_annotates_it(
     env = _image_gate_env(tmp_path, CRITICAL="1", TOTAL="1")
     result = _run("fail_on_image_findings.sh", image_gate_dir, env)
     assert result.returncode == 1
-    assert "::error title=Trivy CRITICAL - pkg%3Ax::CVE-2026-0001 in pkg:x 1.0" in result.stdout
-    assert "1 CRITICAL and 0 HIGH unwaived finding(s)" in result.stdout
+    after = _output_after_commands_resume(result.stdout)
+    assert "::error title=Trivy CRITICAL - pkg%3Ax::CVE-2026-0001 in pkg:x 1.0" in after
+    assert "1 CRITICAL and 0 HIGH unwaived finding(s)" in after
 
 
 # ------------------------------ fail_on_python_audit.sh
@@ -570,11 +632,15 @@ def test_python_audit_fails_closed_when_trivy_skipped_the_dev_dependencies(tmp_p
 
 
 def test_python_audit_fails_on_a_high_advisory(tmp_path: Path) -> None:
-    """A HIGH advisory with no waiver fails the python audit."""
+    """A HIGH advisory with no waiver fails the python audit.
+
+    The report's log copy holds advisory text, so it prints with workflow commands off.
+    """
     work = _python_audit_dir(tmp_path, dev_packages=True)
+    (work / "python-audit.md").write_text(f"| table |\n{FORGED}\n", encoding="utf-8")
     result = _run("fail_on_python_audit.sh", work, _audit_env(tmp_path, HIGH="2"))
     assert result.returncode == 1
-    assert "2 HIGH unwaived" in result.stdout
+    assert "2 HIGH unwaived" in _output_after_commands_resume(result.stdout)
 
 
 # ------------------------------ fail_on_cargo_audit.sh
