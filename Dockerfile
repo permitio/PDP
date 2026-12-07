@@ -20,7 +20,7 @@ RUN apk add --no-cache musl-dev openssl-dev zig pkgconf perl make
 # Cache cargo installations
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    cargo install --locked cargo-zigbuild cargo-chef
+    cargo install --locked cargo-zigbuild@0.24.1 cargo-chef@0.1.78
 RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 
 # (2) nothing changed

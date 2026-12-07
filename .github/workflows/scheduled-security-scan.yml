@@ -158,6 +158,8 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.IMAGE }}:${{ matrix.tag }}
+          # The action's default is Trivy 0.70.0, which predates the 0.74.0 floor for this scan.
+          version: v0.76.2
           scanners: vuln
           severity: CRITICAL,HIGH
           # NOT `pkg-types`. The trivy CLI flag is `--pkg-types`, but the action's input

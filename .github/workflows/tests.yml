@@ -64,22 +64,25 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          # The interpreter the pytests job and the image use.
-          python-version: '3.13'
+          # The interpreter the pytests job and the image use (.python-version).
+          python-version-file: .python-version
       # prek runs the same .pre-commit-config.yaml as pre-commit, faster. The job keeps the
-      # name `pre-commit` because that is the required status check on main.
+      # name `pre-commit` because that is the required status check on main. prek is a dev
+      # dependency in uv.lock, so its version comes from the lock, not from this file.
       - name: Cache prek hook environments
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/prek
-          key: prek-0.5.4|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml') }}
+          key: prek|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml', 'uv.lock') }}
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version: '0.12.19'
           enable-cache: false
+      - name: Install the locked dependencies
+        run: uv sync --locked
       - name: Run prek
-        run: uvx --from prek==0.5.4 prek run --show-diff-on-failure --color=always --all-files
+        run: uv run --locked prek run --show-diff-on-failure --color=always --all-files
 
   # Scans the commits this run adds for secrets, with .gitleaks.toml: gitleaks' default rules
   # plus a Permit API key rule, which GitHub's push protection does not have. Only the new
@@ -203,7 +206,7 @@ jobs:
           # regression that only reproduces there could not fail CI. The patch version floats
           # here while the Dockerfile pins it; the minor is what must match. Bump both
           # together. See PER-15358, PER-17853.
-          python-version: '3.13'
+          python-version-file: .python-version
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -211,7 +214,8 @@ jobs:
           persist-credentials: false
 
       # No uv cache: this workflow also runs on releases, and a restored cache is not worth a
-      # cache-poisoning surface there. `uv sync --frozen` installs exactly uv.lock.
+      # cache-poisoning surface there. `uv sync --locked` fails if uv.lock and pyproject.toml
+      # disagree, and otherwise installs exactly uv.lock.
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
@@ -219,7 +223,7 @@ jobs:
           enable-cache: false
 
       - name: Install the locked dependencies
-        run: uv sync --frozen
+        run: uv sync --locked
 
       # uv ignores dependencies' Requires-Python UPPER bounds when it locks (that is how
       # opal-common 0.9.9, which declares <3.13, got through a uv check once). pip enforces
@@ -242,7 +246,7 @@ jobs:
           version: v4.3.2
 
       - name: Run Pytests
-        run: uv run --frozen pytest -s --cache-clear horizon/tests/
+        run: uv run --locked pytest -s --cache-clear horizon/tests/
 
   build-pdp-image:
     runs-on: ubuntu-24.04
@@ -454,10 +458,14 @@ jobs:
           repositories: pdp-tester
           permission-contents: read
 
+      # This job holds PDP_TESTER_API_KEY, so it runs a pinned pdp-tester commit, not whatever
+      # main is. To bump it: pick a commit on permitio/pdp-tester main, put its full SHA here,
+      # and read the EXCLUDE_TESTS note below against that commit's cases.
       - name: Checkout pdp-tester repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: "permitio/pdp-tester"
+          ref: 411eb8b21959d92a690d12997b7d412fc16b03de  # pdp-tester main, 2026-12-02 (#188)
           token: ${{ steps.pdp-tester-token.outputs.token }}
           path: './pdp-tester'
           # Nothing after the clone needs the token; don't leave it in .git/config.
@@ -500,9 +508,8 @@ jobs:
           # pdp-tester's policy.* cases write policy SCHEMA -- roles, resource
           # types and relations on the stock File/Folder types -- into the shared
           # staging environment on every run, rather than only facts. This job
-          # checks pdp-tester out at main with no pinned ref and otherwise runs
-          # every case it discovers, so without this it would opt into that churn
-          # silently the moment those cases landed. See permitio/pdp-tester#152.
+          # runs every case that the pinned pdp-tester commit discovers, so without
+          # this a bump would opt into that churn silently. See permitio/pdp-tester#152.
           EXCLUDE_TESTS: '["policy.*"]'
         run: |
           set -o pipefail
@@ -712,6 +719,8 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.IMAGE }}:next
+          # The action's default is Trivy 0.70.0, which predates the 0.74.0 floor for this scan.
+          version: v0.76.2
           scanners: vuln
           severity: CRITICAL,HIGH
           # NOT `pkg-types`. The trivy CLI flag is `--pkg-types`, but the action's input
@@ -1146,11 +1155,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
+      # rust-toolchain.toml is the only version source: rustup, which the runner ships with, reads
+      # it, and installs its channel with the rustfmt and clippy components on first use.
+      - name: Select the Rust toolchain from rust-toolchain.toml
+        run: |
+          set -euo pipefail
+          test -f rust-toolchain.toml || {
+            echo "::error::rust-toolchain.toml is missing; refusing to fall back to the runner's stable"
+            exit 1
+          }
+          rustup show
 
       - name: Rust cache
         uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -1164,7 +1178,7 @@ jobs:
         run: cargo check --all --locked --verbose
 
       - name: Run clippy
-        run: cargo clippy --all --locked -- -D warnings
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
       # The two Redis tests in pdp-server (pdp-server/src/cache/redis.rs) are #[ignore]d and
       # start redis-server from PATH on a free port; --include-ignored below runs them.
