@@ -189,6 +189,24 @@ updates:
     commit-message:
       prefix: "deps"
 
+  # Hash-pinned requirements.txt of the offline-mode test image.
+  - package-ecosystem: "pip"
+    directory: "/test_offline_mode"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+      security:
+        applies-to: "security-updates"
+        patterns: ["*"]
+    commit-message:
+      prefix: "deps"
+
   # Hook versions in .pre-commit-config.yaml (run by prek, which reads the same file).
   - package-ecosystem: "pre-commit"
     directory: "/"
