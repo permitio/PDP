@@ -295,9 +295,10 @@ def test_each_required_check_reports_from_one_unfiltered_pull_request_job(check:
 
 @pytest.mark.parametrize("name", list(DOCS))
 def test_steps_that_read_a_repository_file_run_after_the_checkout(name: str) -> None:
-    """A `*-file` input (`python-version-file`, ...) names a file that exists only once checked out.
+    """A `*-file` input and a `.github/scripts` script are repository files: checkout comes first.
 
-    Before the checkout the step fails with "file doesn't exist", which made pytests red.
+    Before the checkout the step fails: pytests went red on a missing .python-version, and CI and
+    the release publish ran scripts no step had checked out.
     """
     early = []
     for job_id, job in _jobs(name).items():
@@ -306,7 +307,8 @@ def test_steps_that_read_a_repository_file_run_after_the_checkout(name: str) -> 
             if str(step.get("uses", "")).startswith("actions/checkout@"):
                 checked_out = True
             reads_file = any(key.endswith("-file") for key in step.get("with") or {})
-            if reads_file and not checked_out:
+            runs_script = ".github/scripts/" in str(step.get("run", ""))
+            if (reads_file or runs_script) and not checked_out:
                 early.append(f"{job_id}: {step.get('name') or step.get('uses')}")
     assert early == []
 
