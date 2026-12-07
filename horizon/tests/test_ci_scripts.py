@@ -1983,6 +1983,17 @@ def test_waiver_loaders_agree_on_the_real_files():
         assert waiver.expires is not None, waiver
 
 
+def test_waiver_parity_hook_runs_on_every_file_the_check_reads():
+    """Editing a file the check reads must run the hook, or a stale waiver passes unseen."""
+    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    hooks = [hook for repo in config["repos"] for hook in repo["hooks"]]
+    (hook,) = [hook for hook in hooks if hook["id"] == "waiver-parity"]
+    files = re.compile(hook["files"])
+    read = (parity.TRIVYIGNORE, parity.VEX, parity.WORKFLOW, parity.CARGO_AUDIT)
+    unmatched = [str(path) for path in read if not files.search(path.as_posix())]
+    assert unmatched == []
+
+
 def _pre_commit_config() -> dict[str, Any]:
     return yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
 

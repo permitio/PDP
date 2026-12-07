@@ -84,7 +84,7 @@ repos:
         language: system
 
       - id: waiver-parity
-        name: Trivy/OpenVEX waiver parity
+        name: Waiver parity
         description: >-
           .trivyignore.yaml and .docker/scout/pdp-v2.vex.json must waive the same CVEs, the
           GHSA ids allowed in tests.yml's dependency review must match .trivyignore.yaml, and
@@ -97,7 +97,7 @@ repos:
         language: python
         additional_dependencies: ["pyyaml==6.0.3"]
         pass_filenames: false
-        files: ^(\.trivyignore\.yaml|\.docker/scout/pdp-v2\.vex\.json)$
+        files: ^(\.trivyignore\.yaml|\.docker/scout/pdp-v2\.vex\.json|\.github/workflows/tests\.yml|\.cargo/audit\.toml)$
 
       - id: uv-lock-check
         name: uv.lock matches pyproject.toml
