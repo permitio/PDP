@@ -30,8 +30,10 @@ on:
       SLACK_WEBHOOK_URL:
         required: false
       # Consumed by the `notify-gate-failure` job, the image-gate alert, which is a
-      # security report and goes to the security channel. Declared for the same reason as
-      # SLACK_WEBHOOK_URL above.
+      # security report and goes to the security channel. It alerts on the release path too,
+      # so release.yml passes it by name, and on the workflow_call path an undeclared secret
+      # arrives only when the caller says `secrets: inherit`. `required: false` for the same
+      # reason as SLACK_WEBHOOK_URL above.
       SECURITY_SLACK_WEBHOOK_URL:
         required: false
       # No Docker Hub secret is declared: the docker-scout job logs in through OIDC, so a
