@@ -1,0 +1,5 @@
+[toolchain]
+# The Rust the image is built with: the Dockerfile's rust:1.98-alpine digest ships 1.98.1.
+# Move both together.
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]

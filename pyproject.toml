@@ -90,16 +90,21 @@ dependencies = [
 # No ruff here: it runs from the ruff-pre-commit rev in .pre-commit-config.yaml
 # (`prek run ruff-check` / `prek run ruff-format`), so the linter version has one source and
 # Dependabot's pre-commit entry bumps it.
+# Every tool is pinned exactly, so the lock cannot move one on its own; bump them deliberately.
 dev = [
-    "pytest",
-    "pytest-asyncio",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.4.0",
     # Provides @pytest.mark.timeout, which --strict-markers below would otherwise reject.
-    "pytest-timeout",
-    "aioresponses",
+    "pytest-timeout==2.4.0",
+    "aioresponses==0.7.9",
     # Imported by .github/scripts/check_waiver_parity.py, which horizon/tests/test_ci_scripts.py
     # loads at collection time, and by horizon/tests/test_helm_chart.py, so a missing PyYAML fails
     # the whole pytests job. A test and CI-tooling dependency only; no runtime code imports it.
-    "PyYAML",
+    # The same version as the `waiver-parity` hook's and the scheduled workflows' pyyaml pin.
+    "PyYAML==6.0.3",
+    # Runs .pre-commit-config.yaml (`uv run --locked prek run`); keep it at that file's
+    # minimum_prek_version or above.
+    "prek==0.5.12",
     # Here, unlike ruff, because it types third-party imports from the project's .venv; the
     # `ty-check` hook runs it with `uv run`. Pinned exactly: every ty release adds checks, so a
     # lock refresh must not turn the required `pre-commit` check red on its own. Dependabot
@@ -113,6 +118,11 @@ dev = [
 # locked dependencies, so there is no build backend and nothing is built.
 package = false
 required-version = ">=0.12.19"
+# A release must be a week old before `uv lock` (by hand or by Dependabot) can pick it. uv.lock
+# records the span, not a date, so --locked does not fail as time passes. An urgent fix newer
+# than that takes a per-package bypass, removed once the release is 7 days old:
+# exclude-newer-package = { "<package>" = "<a timestamp after the fix was uploaded>" }
+exclude-newer = "7 days"
 # opal-client 0.10.0rc2 (like 0.10.0rc1 and 0.9.6) caps aiofiles<1, which admits only 0.8.0 (Nov 2021). Its tempfile shim
 # raises AttributeError on CPython >= 3.12, so OPAL's offline-mode backup_store() silently stops
 # updating the backup. 24.1.0 is the first release tested on 3.13 (23.2.0, the first with the
