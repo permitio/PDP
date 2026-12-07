@@ -178,7 +178,7 @@ def apply_config(overrides_dict: dict[str, Any], config_object: Confi):
                     "keeping its current value:"
                 )
                 continue
-            logger.info(f"Overriden config key: {prefixed_key}")
+            logger.info(f"Overridden config key: {prefixed_key}")
             continue
         logger.warning(f"Ignored non-existing config key: {prefixed_key}")
 
@@ -490,7 +490,7 @@ class PermitPDP:
             level=logging.INFO,
             format=formatter.format,
             colorize=False,  # no colors
-            enqueue=True,  # make sure logging to cloud is done asyncronously and thread-safe
+            enqueue=True,  # make sure logging to cloud is done asynchronously and thread-safe
             catch=True,  # if sink throws exceptions, swallow them as not critical
         )
 

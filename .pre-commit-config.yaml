@@ -17,6 +17,35 @@ repos:
       - id: mixed-line-ending
         args: [--fix=lf]
 
+  - repo: https://github.com/scop/pre-commit-shfmt
+    rev: 479be5958357ba5ab65ce47172117348516860e9  # frozen: v3.14.1-1
+    hooks:
+      - id: shfmt
+        args: ["-i", "2", "-w"]
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: 745eface02aef23e168a8afb6b5737818efbea95  # frozen: v0.11.0.1
+    hooks:
+      - id: shellcheck
+
+  - repo: https://github.com/crate-ci/typos
+    rev: 276087d9a4f06398b3e04825487805e2d7375888  # frozen: v1.52.2
+    hooks:
+      - id: typos
+
+  # actionlint and zizmor also run in the Workflow Hardening job
+  # (.github/workflows/workflow-hardening.yml); keep both at the versions that job uses.
+  - repo: https://github.com/rhysd/actionlint
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca  # frozen: v1.7.12
+    hooks:
+      - id: actionlint
+
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8  # frozen: v1.33.1
+    hooks:
+      - id: zizmor
+        args: [--no-progress, --offline]
+
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: a56c0b927e6465d37cae3e97d35d4d18ab2b96cd  # frozen: v0.16.9
     hooks:
@@ -41,8 +70,8 @@ repos:
     hooks:
       - id: rust-clippy
         name: Rust clippy
-        description: Run cargo clippy on files included in the commit. clippy should be installed before-hand.
-        entry: cargo clippy --all-targets --all-features -- -Dclippy::all
+        description: Lints the whole workspace, tests and every feature included, at zero warnings.
+        entry: cargo clippy --all-targets --all-features --locked -- -D warnings
         pass_filenames: false
         types: [file, rust]
         language: system

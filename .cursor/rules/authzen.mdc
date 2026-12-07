@@ -1654,7 +1654,7 @@ Metadata name:
 search_subject_endpoint
 
 Metadata description:
-URL of the Search Endpooint based on Subject element
+URL of the Search Endpoint based on Subject element
 
 Change Controller:
 OpenID_Foundation_AuthZEN_Working_Group
@@ -1668,7 +1668,7 @@ Metadata name:
 search_resource_endpoint
 
 Metadata description:
-URL of the Search Endpooint based on Resource element
+URL of the Search Endpoint based on Resource element
 
 Change Controller:
 OpenID_Foundation_AuthZEN_Working_Group

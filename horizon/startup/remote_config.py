@@ -32,7 +32,7 @@ class RemoteConfigFetcher:
     loop is starting (no way around that) so the fetcher uses blocking HTTP requests.
     However this happens once when the sidecar loads, so it's a reasonable tradeoff.
 
-    Main configuation items that must be fetched remotely:
+    Main configuration items that must be fetched remotely:
 
     * OPAL client token - the client token is a JWT signed by the OPAL server and
     must have an `permit_client_id` claim.
