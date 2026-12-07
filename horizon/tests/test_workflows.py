@@ -215,6 +215,20 @@ def test_every_notifier_call_lets_it_read_the_repository() -> None:
     assert blocked == []
 
 
+def test_every_qemu_setup_pins_its_binfmt_image_by_digest() -> None:
+    """The action's default image is the floating `latest` tag, and the image runs privileged."""
+    pinned = []
+    for name, document in DOCS.items():
+        for job_id, job in document["jobs"].items():
+            for step in _steps(job):
+                if "setup-qemu-action" not in str(step.get("uses", "")):
+                    continue
+                image = str((step.get("with") or {}).get("image", ""))
+                assert re.search(r"@sha256:[0-9a-f]{64}$", image), f"{name}: {job_id}: {image!r}"
+                pinned.append(f"{name}: {job_id}")
+    assert pinned, "no setup-qemu-action step found"
+
+
 def test_a_failed_workflow_hardening_on_main_alerts_slack() -> None:
     """The lint check's name is required, so only its alert job is added, and only on a push."""
     jobs = _jobs("workflow-hardening.yml")
