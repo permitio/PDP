@@ -599,10 +599,12 @@ jobs:
               --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
           done
 
-  # Any genuine failure on the release path - the release tests, build, scan, push, attestation
-  # verify or production redeploy. `skipped` and `cancelled` are not failures and must not say so.
+  # Any failure on the release path before the redeploy - the tag check, release tests, build,
+  # scan, push or attestation verify. A job that hits its timeout ends `cancelled`, so cancelled
+  # counts too; `!cancelled()` keeps a run that someone cancelled by hand quiet. `skipped` is not
+  # a failure. The production redeploy reports through notify-deploy, so it posts once.
   notify-release-failure:
-    needs: [check-release, pdp-tests, build-pdp-release, scan-pdp-release, publish-pdp-release, verify-pdp-release, update-pdp-api-ecs-service]
+    needs: [check-release, pdp-tests, build-pdp-release, scan-pdp-release, publish-pdp-release, verify-pdp-release]
     if: >-
       ${{ github.event_name == 'release' && !cancelled() && (needs.check-release.result == 'failure'
           || needs.pdp-tests.result == 'failure'
@@ -610,7 +612,7 @@ jobs:
           || needs.scan-pdp-release.result == 'failure'
           || needs.publish-pdp-release.result == 'failure'
           || needs.verify-pdp-release.result == 'failure'
-          || needs.update-pdp-api-ecs-service.result == 'failure') }}
+          || contains(needs.*.result, 'cancelled')) }}
     # `./`, not `$/`: see the note on pdp-tests above.
     uses: ./.github/workflows/notify-slack.yml  # zizmor: ignore[self-repository]
     secrets:
@@ -626,19 +628,17 @@ jobs:
       # No `|` anywhere in this text: the notifier swaps it for U+2502 to keep caller text
       # out of Slack's link syntax. The run link is appended by the notifier itself.
       summary: >-
-        ${{ needs.check-release.result == 'failure'
-            && format('*permitio/pdp-v2:{0}* was rejected before build: the tag is not semver, its prerelease flag does not match its -rc/-beta suffix, or its commit is not on main. Nothing was built, published or deployed.', github.event.release.tag_name)
-            || needs.pdp-tests.result == 'failure'
-            && format('*permitio/pdp-v2:{0}* was NOT built - the release tests failed (job pdp-tests). Nothing was scanned or published, and ECS was not touched.', github.event.release.tag_name)
-            || needs.scan-pdp-release.result == 'failure'
-            && format('*permitio/pdp-v2:{0}* was NOT published - its pre-publish scan did not pass. Nothing reached Docker Hub and ECS was not touched. Open the run to see which platform failed and why.', github.event.release.tag_name)
-            || needs.publish-pdp-release.result == 'failure'
-            && format('*permitio/pdp-v2:{0}* passed its scan but the Docker Hub push FAILED. Check the OIDC exchange under Docker Home - OIDC connections - Failures. ECS was not touched.', github.event.release.tag_name)
-            || needs.verify-pdp-release.result == 'failure'
-            && format('*permitio/pdp-v2:{0}* was pushed, but its attestations did NOT verify against Docker Hub. ECS was not touched. Open the run to see which check failed.', github.event.release.tag_name)
-            || needs.update-pdp-api-ecs-service.result == 'failure'
-            && format('*permitio/pdp-v2:{0}* was published and verified, but the production ECS redeploy FAILED. Open the run to see which step failed.', github.event.release.tag_name)
-            || format('*permitio/pdp-v2:{0}* failed to BUILD. Nothing was scanned or published, and ECS was not touched.', github.event.release.tag_name) }}
+        ${{ contains(fromJSON('["failure","cancelled"]'), needs.check-release.result)
+            && format('*permitio/pdp-v2:{0}* was rejected before build, or its tag check timed out: the tag is not semver, its prerelease flag does not match its -rc/-beta suffix, or its commit is not on main. Nothing was built, published or deployed.', github.event.release.tag_name)
+            || contains(fromJSON('["failure","cancelled"]'), needs.pdp-tests.result)
+            && format('*permitio/pdp-v2:{0}* was NOT built - the release tests failed or timed out (job pdp-tests). Nothing was scanned or published, and ECS was not touched.', github.event.release.tag_name)
+            || contains(fromJSON('["failure","cancelled"]'), needs.scan-pdp-release.result)
+            && format('*permitio/pdp-v2:{0}* was NOT published - its pre-publish scan did not pass or timed out. Nothing reached Docker Hub and ECS was not touched. Open the run to see which platform failed and why.', github.event.release.tag_name)
+            || contains(fromJSON('["failure","cancelled"]'), needs.publish-pdp-release.result)
+            && format('*permitio/pdp-v2:{0}* passed its scan but the Docker Hub push FAILED or timed out. Check the OIDC exchange under Docker Home - OIDC connections - Failures. ECS was not touched.', github.event.release.tag_name)
+            || contains(fromJSON('["failure","cancelled"]'), needs.verify-pdp-release.result)
+            && format('*permitio/pdp-v2:{0}* was pushed, but its attestations did NOT verify against Docker Hub, or the check timed out. ECS was not touched. Open the run to see which check failed.', github.event.release.tag_name)
+            || format('*permitio/pdp-v2:{0}* failed or timed out in its BUILD. Nothing was scanned or published, and ECS was not touched.', github.event.release.tag_name) }}
 
   update-pdp-api-ecs-service:
     # Needs the publish, which needs the scan - so a release whose image has unwaived
@@ -713,10 +713,11 @@ jobs:
       status: ${{ needs.update-pdp-api-ecs-service.result == 'success' && 'ok' || 'fail' }}
       summary: production ECS redeploy of permitio/pdp-v2:${{ github.event.release.tag_name }}
       message: >-
-        ${{ format('permitio/PDP deploy: {0}. {1}',
+        ${{ format('permitio/PDP deploy: {0} (permitio/pdp-v2:{1}). {2}',
             needs.update-pdp-api-ecs-service.result == 'success' && 'success'
-              || needs.update-pdp-api-ecs-service.result == 'cancelled' && 'cancelled'
+              || needs.update-pdp-api-ecs-service.result == 'cancelled' && 'cancelled or timed out'
               || 'failure',
+            github.event.release.tag_name,
             format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id)) }}
     secrets:
       # Named rather than `secrets: inherit`, matching the other release notices.

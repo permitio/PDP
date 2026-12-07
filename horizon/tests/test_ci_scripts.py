@@ -2844,6 +2844,17 @@ def test_release_yml_jobs_that_run_on_a_pull_request_have_explicit_conditions() 
     assert "needs.check-release.result == 'failure'" in jobs["notify-release-failure"]["if"]
 
 
+def test_a_release_job_that_times_out_alerts_once() -> None:
+    """A timed-out job ends `cancelled`; the redeploy reports only through notify-deploy."""
+    jobs = _workflow_jobs("release.yml")
+    failure = jobs["notify-release-failure"]
+    assert "contains(needs.*.result, 'cancelled')" in failure["if"]
+    assert "!cancelled()" in failure["if"]
+    assert "update-pdp-api-ecs-service" not in failure["needs"]
+    assert "update-pdp-api-ecs-service" not in failure["with"]["summary"]
+    assert "github.event.release.tag_name" in jobs["notify-deploy"]["with"]["message"]
+
+
 def test_release_yml_keeps_the_account_id_and_the_service_description_out_of_the_log() -> None:
     """The public release log shows neither the AWS account ID nor the whole ECS service object."""
     jobs = _workflow_jobs("release.yml")
