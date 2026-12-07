@@ -438,7 +438,7 @@ jobs:
             exit 1
           fi
           if [ "$PARSE_OK" != "true" ]; then
-            echo "::error::linux/${ARCH}: the Trivy or Docker Scout report for ${DIGEST} is missing or could not be parsed. Treating an unreadable report as clean is how a zero-byte file ships a vulnerable image; see the job summary."
+            echo "::error::linux/${ARCH}: the Trivy or Docker Scout report for ${DIGEST} is missing, could not be parsed, or shows Trivy read no OS packages. Treating such a report as clean is how a zero-byte file ships a vulnerable image; see the job summary."
             exit 1
           fi
           if [ "${CRITICAL:-0}" -ne 0 ] || [ "${HIGH:-0}" -ne 0 ]; then

@@ -4,7 +4,13 @@
 The body ALWAYS starts with ``MARKER`` so the workflow can find and rewrite its own comment
 instead of adding one per push. A report that cannot be read renders a loud "could not be
 parsed" comment and sets ``parse_ok=false``; the workflow's fail step blocks on that, so an
-unreadable report never passes as clean. This script itself exits 0 whenever it wrote a body.
+unreadable report never passes as clean. A report that scanned no dependencies -
+``lockfile.dependency-count`` missing or 0, as an empty or unread Cargo.lock gives - is
+unreadable in that sense too. This script itself exits 0 whenever it wrote a body.
+
+Advisories ignored in ``.cargo/audit.toml`` never reach the report's vulnerability list, so the
+comment names them from the report's ``settings.ignore``; check_waiver_parity.py holds each to a
+reason and an expiry.
 
 cargo audit gives an advisory's CVSS vector, not a severity, and many RustSec advisories
 carry no vector at all. The severity is computed from a CVSS v3.x vector; anything else is
@@ -40,11 +46,15 @@ _PR_CHANGED = {"N": 0.85, "L": 0.68, "H": 0.5}
 _UI = {"N": 0.85, "R": 0.62}
 _CIA = {"H": 0.56, "L": 0.22, "N": 0.0}
 
-PARSE_FAILURE = (
-    f"{MARKER}\n## :x: {TITLE}\n\n**The audit report could not be parsed.** `cargo audit --json` "
-    "produced no usable report - the audit step likely failed before it could write one. Check the "
-    "job log and re-run. This check fails until it reads a report."
-)
+CARGO_AUDIT_CONFIG = ".cargo/audit.toml"
+
+
+def parse_failure(reason: str) -> str:
+    """The comment body for a report that cannot be trusted, saying why."""
+    return (
+        f"{MARKER}\n## :x: {TITLE}\n\n**The audit report could not be parsed.** {reason} Check "
+        "the audit step's log and re-run. This check fails until it reads a report."
+    )
 
 
 def _roundup(value: float) -> float:
@@ -99,19 +109,61 @@ def advisory_url(advisory: dict[str, Any]) -> str:
     return url if url.startswith("https://") and not re.search(r"[\s()<>\[\]]", url) else ""
 
 
-def load_report(path: Path) -> dict[str, Any] | None:
-    """The parsed report; None when missing, empty, not JSON or without a vulnerability list."""
+def report_problem(data: object) -> str:
+    """Why a parsed `cargo audit --json` report cannot be trusted; empty when it can.
+
+    format_security_report.py applies the same rules to the scheduled scan's report.
+
+    Args:
+        data: The parsed JSON.
+
+    Returns:
+        ``""`` for a report with a vulnerability list that scanned at least one dependency,
+        else the reason, as a sentence.
+    """
+    if not isinstance(data, dict):
+        return f"The report is a JSON {type(data).__name__}, not an object."
+    vulnerabilities = data.get("vulnerabilities")
+    if not isinstance(vulnerabilities, dict) or not isinstance(vulnerabilities.get("list"), list):
+        return "The report has no vulnerability list."
+    lockfile = data.get("lockfile")
+    count = lockfile.get("dependency-count") if isinstance(lockfile, dict) else None
+    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        return (
+            f"cargo audit scanned no dependencies: the report's lockfile.dependency-count is "
+            f"{'missing' if count is None else json.dumps(count)}, so it did not read Cargo.lock."
+        )
+    return ""
+
+
+def read_report(path: Path) -> tuple[dict[str, Any] | None, str]:
+    """Load a `cargo audit --json` report, saying why it is unusable instead of guessing.
+
+    Args:
+        path: The report path.
+
+    Returns:
+        ``(data, "")`` for a usable report, else ``(None, reason)``.
+    """
     if not path.is_file():
-        return None
+        return None, f"`{path}` does not exist: the audit step wrote no report."
     try:
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(data, dict) or not isinstance(
-        (data.get("vulnerabilities") or {}).get("list"), list
-    ):
-        return None
-    return data
+    except json.JSONDecodeError as exc:
+        return None, f"`{path}` is not valid JSON ({exc})."
+    problem = report_problem(data)
+    if problem:
+        return None, problem
+    return data, ""
+
+
+def ignored_advisories(data: dict[str, Any]) -> list[str]:
+    """The advisory ids the report says .cargo/audit.toml ignores (`settings.ignore`)."""
+    settings = data.get("settings")
+    ignored = settings.get("ignore") if isinstance(settings, dict) else None
+    if not isinstance(ignored, list):
+        return []
+    return sorted(str(advisory) for advisory in ignored)
 
 
 def _cell(text: object) -> str:
@@ -181,10 +233,25 @@ def _warnings(data: dict[str, Any]) -> list[str]:
     return ["", "<details>", summary, "", *items, "", "</details>"]
 
 
-def render(data: dict[str, Any] | None) -> str:
-    """The full comment body for a parsed report, or the parse-failure body for None."""
+def _ignored(data: dict[str, Any]) -> list[str]:
+    """A line naming the advisories .cargo/audit.toml ignores, which the audit leaves out."""
+    ignored = ignored_advisories(data)
+    if not ignored:
+        return []
+    names = ", ".join(f"`{_cell(advisory)}`" for advisory in ignored)
+    return [
+        "",
+        (
+            f"_{len(ignored)} advisory(ies) ignored in `{CARGO_AUDIT_CONFIG}`, so not reported "
+            f"above: {names}. Each carries a reason and an expiry there._"
+        ),
+    ]
+
+
+def render(data: dict[str, Any] | None, reason: str = "") -> str:
+    """The full comment body for a usable report, or the parse-failure body, with `reason`."""
     if data is None:
-        return PARSE_FAILURE
+        return parse_failure(reason)
     rows = _rows(data)
     if not rows:
         clean = [
@@ -193,7 +260,7 @@ def render(data: dict[str, Any] | None) -> str:
             "",
             "No vulnerable crates in `Cargo.lock`.",
         ]
-        return "\n".join([*clean, *_warnings(data)])
+        return "\n".join([*clean, *_ignored(data), *_warnings(data)])
     counts = {
         severity: sum(1 for r in rows if r["severity"] == severity) for severity in SEVERITY_ORDER
     }
@@ -210,7 +277,8 @@ def render(data: dict[str, Any] | None) -> str:
         (
             f"**{len(rows)} vulnerable crate(s) in `Cargo.lock`.** Any vulnerable crate fails this "
             "check and blocks a release. Upgrade it (`cargo update -p NAME`), or - only with a "
-            "written reachability argument - ignore the advisory in `.cargo/audit.toml`."
+            "written reachability argument - ignore the advisory in `.cargo/audit.toml`, on its "
+            "own line ending in `# <reason>; expires YYYY-MM-DD`."
         ),
         "",
     ]
@@ -225,7 +293,7 @@ def render(data: dict[str, Any] | None) -> str:
             "",
             "</details>",
         ]
-    return "\n".join([*body, *_warnings(data)])
+    return "\n".join([*body, *_ignored(data), *_warnings(data)])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -242,8 +310,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, required=True, help="Write the comment body here.")
     ap.add_argument("--github-output", type=Path, help="Append parse_ok and vulnerable here.")
     args = ap.parse_args(argv)
-    data = load_report(args.report)
-    body = render(data)
+    data, reason = read_report(args.report)
+    body = render(data, reason)
     args.out.write_text(body + "\n", encoding="utf-8")
     if args.github_output:
         vulnerable = len(_rows(data)) if data is not None else 0

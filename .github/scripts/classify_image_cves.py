@@ -62,7 +62,8 @@ truncated file, or at JSON not laid out as a Trivy report - no `"SchemaVersion":
 Trivy's JSON format always writes, as with `{}` or a SARIF file - means the scan step failed,
 and the only safe answer is a loud one: the script prints a workflow error annotation, writes
 SCAN FAILED to the job summary and exits non-zero. Reading a zero-byte file as `{}` once
-turned a broken scan into a green CLEAN run.
+turned a broken scan into a green CLEAN run. So is a report that shows Trivy never read the
+image's OS packages - no `Results` entry with `Class` os-pkgs - which Trivy exits 0 on too.
 """
 
 from __future__ import annotations
@@ -86,6 +87,11 @@ EXIT_UNREADABLE_REPORT = 2
 # The `SchemaVersion` Trivy's JSON format writes (`report.SchemaVersion` in Trivy's pkg/report),
 # and the only layout this script reads.
 TRIVY_SCHEMA_VERSION = 2
+
+# The `Class` of a `Results` entry, by what Trivy read to write it, and what to call it.
+OS_PACKAGES = "os-pkgs"
+LANGUAGE_PACKAGES = "lang-pkgs"
+SCANNED_CLASSES = {OS_PACKAGES: "OS packages", LANGUAGE_PACKAGES: "language packages"}
 
 
 def parse_args() -> argparse.Namespace:
@@ -373,8 +379,9 @@ def vulnerabilities(
     Trivy's JSON format always writes `"SchemaVersion": 2`, so a report without it - `{}`, a
     SARIF file, anything else that merely parses as JSON - is not one, and reading it as an
     empty report would turn a broken scan into CLEAN. A missing or null `Results` or
-    `Vulnerabilities` is an empty list - Trivy leaves them out when there is nothing to list.
-    Anything else that is not a list of objects means the file is not a Trivy report either.
+    `Vulnerabilities` walks as an empty list; whether the scan read anything at all is
+    :func:`require_scanned`'s call. Anything else that is not a list of objects means the file
+    is not a Trivy report either.
 
     The PR and release scan gate (format_scan_report.py) and the scheduled Slack report
     (format_security_report.py) walk Trivy reports with this too, so all three refuse the
@@ -419,6 +426,39 @@ def vulnerabilities(
             yield result, vuln
 
 
+def require_scanned(
+    data: dict[str, Any], report: Path | str, scan_class: str = OS_PACKAGES
+) -> None:
+    """Raise :class:`ReportUnreadableError` unless Trivy read packages of `scan_class`.
+
+    Trivy writes a `Results` entry for every target it reads, with or without findings, so an
+    image whose OS it detected always has one with `Class` os-pkgs, and a lockfile it read one
+    with `Class` lang-pkgs. A report with no such entry - `Results` null or absent included -
+    comes from a scan that read none of them, which Trivy still exits 0 on. Reading it as clean
+    would clear packages nobody scanned.
+
+    Args:
+        data: The report, already walked by :func:`vulnerabilities`.
+        report: The report's path, or what to call it, named in the error.
+        scan_class: The `Class` the scan must have produced: :data:`OS_PACKAGES` for an image,
+            :data:`LANGUAGE_PACKAGES` for a lockfile.
+
+    Raises:
+        ReportUnreadableError: No `Results` entry has that `Class`.
+    """
+    results = data.get("Results")
+    entries = results if isinstance(results, list) else []
+    if any(isinstance(entry, dict) and entry.get("Class") == scan_class for entry in entries):
+        return
+    msg = (
+        f"Trivy scanned no {SCANNED_CLASSES.get(scan_class, scan_class)}: {report} has no "
+        f"`Results` entry with `Class` {scan_class}. Trivy writes one for every target it reads, "
+        "even a clean one, so this scan read nothing to clear. Check the scan step's log for an "
+        "image, database or detection failure."
+    )
+    raise ReportUnreadableError(msg)
+
+
 def collect(
     report: Path,
     pins: AbstractSet[str] | None = None,
@@ -435,7 +475,7 @@ def collect(
     the triage. A layout that is not Trivy's - no `SchemaVersion` 2, `Results` or
     `Vulnerabilities` not a list, or an entry in one that is not an object - raises
     :class:`ReportUnreadableError`, so it is reported as SCAN FAILED rather than as a traceback
-    or a CLEAN verdict.
+    or a CLEAN verdict. So does a report with no OS-package result (:func:`require_scanned`).
 
     Args:
         report: Trivy JSON report.
@@ -449,15 +489,18 @@ def collect(
         :func:`lock_note` and :func:`lock_still_flagged`), worst severity first.
 
     Raises:
-        ReportUnreadableError: The report cannot be read, or is not laid out as Trivy's.
+        ReportUnreadableError: The report cannot be read, is not laid out as Trivy's, or shows
+            Trivy read no OS packages.
     """
     data = load_report(report)
+    rows = list(vulnerabilities(data, report))
+    require_scanned(data, report)
     if pins is None:
         pins = exact_pins()
     if locked is None:
         locked = locked_versions()
     findings: dict[tuple[str, str], dict[str, Any]] = {}
-    for result, vuln in vulnerabilities(data, report):
+    for result, vuln in rows:
         pkg = str(vuln.get("PkgName") or "?")
         cve = str(vuln.get("VulnerabilityID") or "?")
         findings.setdefault(

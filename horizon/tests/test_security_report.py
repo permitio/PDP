@@ -26,10 +26,18 @@ def _load():
 report = _load()
 
 
+# The `Results` entry Trivy writes for an image whose OS it detected, findings or not.
+OS_RESULT = {"Target": "img (alpine 3.23.6)", "Class": "os-pkgs", "Type": "alpine"}
+
+
 def _trivy(*vulns, result_type="alpine"):
+    """An image report: `vulns` in its OS result, or in a language-package result of that type."""
+    if result_type == "alpine":
+        return {"SchemaVersion": 2, "Results": [OS_RESULT | {"Vulnerabilities": list(vulns)}]}
+    language = {"Target": "img", "Class": "lang-pkgs", "Type": result_type}
     return {
         "SchemaVersion": 2,
-        "Results": [{"Target": "img", "Type": result_type, "Vulnerabilities": list(vulns)}],
+        "Results": [OS_RESULT, language | {"Vulnerabilities": list(vulns)}],
     }
 
 
@@ -109,11 +117,16 @@ def _alert(
     }
 
 
-CLEAN_CARGO = {"vulnerabilities": {"found": False, "count": 0, "list": []}, "warnings": {}}
+CLEAN_CARGO = {
+    "lockfile": {"dependency-count": 300},
+    "vulnerabilities": {"found": False, "count": 0, "list": []},
+    "warnings": {},
+}
 
 
 def _cargo(*vulns, warnings=None):
     return {
+        "lockfile": {"dependency-count": 300},
         "vulnerabilities": {"count": len(vulns), "list": list(vulns)},
         "warnings": warnings or {},
     }
@@ -272,7 +285,7 @@ def test_missing_report_is_incomplete_never_clean(run):
         pytest.param(
             {
                 "SchemaVersion": 2,
-                "Results": [{"Type": "alpine", "Vulnerabilities": [_vuln("CVE-2026-0013"), "x"]}],
+                "Results": [OS_RESULT | {"Vulnerabilities": [_vuln("CVE-2026-0013"), "x"]}],
             },
             (
                 "trivy-latest.json is not laid out as a Trivy JSON report: a "
@@ -374,9 +387,38 @@ def test_cargo_warnings_are_counted_not_alerted(run):
 def test_unreadable_cargo_report_is_incomplete(run):
     message, _, outputs = run(trivy={"latest": _trivy()}, scout=_sarif(), alerts=[], cargo="{}")
     assert (
-        "*cargo audit* (`Cargo.lock`): :warning: did not complete: the report has no "
-        "vulnerability list"
+        "*cargo audit* (`Cargo.lock`): :warning: did not complete: The report has no "
+        "vulnerability list."
     ) in message
+    assert outputs["status"] == "fail"
+
+
+def test_a_cargo_report_that_scanned_no_dependencies_is_incomplete(run):
+    cargo = CLEAN_CARGO | {"lockfile": {"dependency-count": 0}}
+    message, _, outputs = run(trivy={"latest": _trivy()}, scout=_sarif(), alerts=[], cargo=cargo)
+    assert (
+        "*cargo audit* (`Cargo.lock`): :warning: did not complete: cargo audit scanned no "
+        "dependencies"
+    ) in message
+    assert outputs["status"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        pytest.param(None, id="null-results"),
+        pytest.param([{"Target": "Python", "Class": "lang-pkgs"}], id="language-packages-only"),
+    ],
+)
+def test_a_trivy_report_that_scanned_no_os_packages_is_incomplete_never_clean(run, results):
+    trivy = {"SchemaVersion": 2, "Results": results}
+    message, headline, outputs = run(trivy={"latest": trivy}, scout=_sarif(), alerts=[])
+    [line] = [line for line in message.splitlines() if line.startswith("• *Trivy*")]
+    assert line.startswith(
+        "• *Trivy* (`pdp-v2:latest`): :warning: did not complete: Trivy scanned no OS packages: "
+        "trivy-latest.json has no `Results` entry with `Class` os-pkgs."
+    )
+    assert headline == "security scan incomplete"
     assert outputs["status"] == "fail"
 
 
@@ -541,18 +583,15 @@ def test_a_tag_still_on_mains_locked_version_settles_the_merged_line(run, tags):
 
 
 MIXED_CVE = "CVE-2026-0014"
-ALPINE_RESULT = {
-    "Target": "img",
-    "Type": "alpine",
-    "Vulnerabilities": [_vuln(MIXED_CVE, pkg="libexpat")],
-}
+ALPINE_RESULT = OS_RESULT | {"Vulnerabilities": [_vuln(MIXED_CVE, pkg="libexpat")]}
 PYTHON_RESULT = {
     "Target": "Python",
+    "Class": "lang-pkgs",
     "Type": "python-pkg",
     "Vulnerabilities": [_vuln(MIXED_CVE, pkg="httpx")],
 }
 ALPINE_TAG = {"SchemaVersion": 2, "Results": [ALPINE_RESULT]}
-PYTHON_TAG = {"SchemaVersion": 2, "Results": [PYTHON_RESULT]}
+PYTHON_TAG = {"SchemaVersion": 2, "Results": [OS_RESULT, PYTHON_RESULT]}
 
 
 @pytest.mark.parametrize(

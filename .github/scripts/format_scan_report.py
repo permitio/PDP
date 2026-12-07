@@ -17,7 +17,9 @@ outcome worse than a red comment. The blocking decision belongs to the workflow'
 separate fail step, which fails on ``parse_ok != 'true'``. A Trivy report that parses but
 is not laid out as Trivy's JSON format - ``{}``, a SARIF file, an entry that is not an
 object - is unparseable in that sense too: classify_image_cves.py defines the layout, and
-this gate refuses whatever the classifier refuses.
+this gate refuses whatever the classifier refuses. So is a report that shows Trivy read none of
+the packages the scan is for (``--require-class``): an image scan with no ``os-pkgs`` result,
+``Results: null`` included, scanned nothing, and Trivy exits 0 on it.
 """
 
 from __future__ import annotations
@@ -183,8 +185,9 @@ def read_trivy(path: Path) -> tuple[dict[str, Any] | None, str]:
     :func:`read_json`'s checks, then classify_image_cves.vulnerabilities()'s over the whole
     report: no ``SchemaVersion`` 2 (``{}``, a SARIF file), or a ``Results`` or
     ``Vulnerabilities`` level that is not a list of objects. A missing or null ``Results``
-    or ``Vulnerabilities`` is still an empty report. A classifier that cannot load leaves the
-    layout unchecked, so the report is unusable then too; the traceback goes to stderr.
+    or ``Vulnerabilities`` passes here; :func:`format_report` then decides whether the scan
+    read anything. A classifier that cannot load leaves the layout unchecked, so the report is
+    unusable then too; the traceback goes to stderr.
 
     Args:
         path: The Trivy report path.
@@ -438,6 +441,25 @@ def _footer(scanners: list[str]) -> list[str]:
     return ["---", "", line]
 
 
+def scanned_error(trivy: dict[str, Any], scan_class: str) -> str:
+    """Why the report shows Trivy read none of the `scan_class` packages; empty when it did.
+
+    Args:
+        trivy: A parsed Trivy JSON report, as :func:`read_trivy` returns it.
+        scan_class: The `Class` the scan must have produced, one of
+            classify_image_cves.SCANNED_CLASSES.
+
+    Returns:
+        classify_image_cves.require_scanned()'s reason, or ``""``.
+    """
+    classifier = load_classifier()
+    try:
+        classifier.require_scanned(trivy, "the Trivy report", scan_class)
+    except classifier.ReportUnreadableError as exc:
+        return str(exc)
+    return ""
+
+
 def format_report(
     trivy: dict[str, Any] | None,
     scout: dict[str, Any] | None,
@@ -445,6 +467,7 @@ def format_report(
     *,
     trivy_error: str = "",
     scout_error: str = "",
+    scan_class: str = "os-pkgs",
 ) -> tuple[str, dict[str, Any]]:
     """Render the sticky-comment body and the counts the workflow gates on.
 
@@ -455,15 +478,19 @@ def format_report(
         trivy_error: Why the Trivy report is unusable; empty when it parsed.
         scout_error: Why the Scout SARIF is unusable; empty when it parsed or was
             never requested.
+        scan_class: The Trivy result `Class` the scan must have produced: ``os-pkgs`` for an
+            image, ``lang-pkgs`` for a lockfile. A report without one is unusable.
 
     Returns:
         ``(markdown, counts)``. ``counts`` carries ``critical``, ``high``, ``total``
         and ``parse_ok``. ``parse_ok`` is False whenever a requested report could not
-        be parsed, and the counts are then meaningless by design. The markdown is kept
-        under :data:`MAX_BODY_CHARS` by capping table ROWS only; the counts it reports
-        always cover every finding.
+        be parsed or shows Trivy read none of the `scan_class` packages, and the counts are
+        then meaningless by design. The markdown is kept under :data:`MAX_BODY_CHARS` by
+        capping table ROWS only; the counts it reports always cover every finding.
     """
     trivy_findings = collect_trivy(trivy) if trivy is not None else []
+    if trivy is not None and not trivy_error:
+        trivy_error = scanned_error(trivy, scan_class)
     scout_requested = scout is not None or bool(scout_error)
     scout_findings = collect_scout(scout) if scout is not None else []
     counts = tally(trivy_findings, scout_findings)
@@ -505,6 +532,18 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--trivy", required=True, type=Path, help="Trivy JSON report")
     ap.add_argument("--scout-sarif", type=Path, help="Docker Scout SARIF report (optional)")
     ap.add_argument("--image", required=True, help="Image reference that was scanned")
+    # classify_image_cves.SCANNED_CLASSES' keys. Not read from there: the classifier loads on
+    # first use, so that a classifier that does not load still yields a red comment.
+    ap.add_argument(
+        "--require-class",
+        choices=("os-pkgs", "lang-pkgs"),
+        default="os-pkgs",
+        help=(
+            "The Trivy result Class the scan must have produced: os-pkgs (default) for an image, "
+            "lang-pkgs for a filesystem scan of lockfiles. A report without one sets "
+            "parse_ok=false."
+        ),
+    )
     ap.add_argument("--out", type=Path, help="Write the Markdown body here as well as stdout")
     ap.add_argument("--github-output", type=Path, help="Append counts here ($GITHUB_OUTPUT)")
     return ap.parse_args()
@@ -528,6 +567,7 @@ def main() -> int:
         args.image,
         trivy_error=trivy_error,
         scout_error=scout_error,
+        scan_class=args.require_class,
     )
     print(body)
     if args.out:

@@ -246,7 +246,12 @@ jobs:
           version: v4.3.2
 
       - name: Run Pytests
-        run: uv run --locked pytest -s --cache-clear horizon/tests/
+        run: uv run --locked pytest -s --cache-clear --junitxml="$RUNNER_TEMP/pytest.xml" horizon/tests/
+
+      # pytest exits 0 when it skipped tests, or all of them. This fails when no test ran, or when
+      # one skipped without an entry naming its ticket in the script's ALLOWED_SKIPS.
+      - name: Check that every test ran
+        run: python3 .github/scripts/check_junit.py --report "$RUNNER_TEMP/pytest.xml"
 
   build-pdp-image:
     runs-on: ubuntu-24.04
@@ -434,6 +439,14 @@ jobs:
     # applies in interval mode, not the run-once mode CI uses.
     timeout-minutes: 15
     steps:
+      # Only for check_pdp_tester.py, which decides the run step below. First, because a checkout
+      # empties a workspace that is not yet a repository.
+      - name: Checkout the CI scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
       - name: Download Docker image artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         env:
@@ -460,7 +473,7 @@ jobs:
 
       # This job holds PDP_TESTER_API_KEY, so it runs a pinned pdp-tester commit, not whatever
       # main is. To bump it: pick a commit on permitio/pdp-tester main, put its full SHA here,
-      # and read the EXCLUDE_TESTS note below against that commit's cases.
+      # and read the EXCLUDE_TESTS and MIN_PDP_TESTER_CASES notes below against that commit's cases.
       - name: Checkout pdp-tester repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -511,21 +524,20 @@ jobs:
           # runs every case that the pinned pdp-tester commit discovers, so without
           # this a bump would opt into that churn silently. See permitio/pdp-tester#152.
           EXCLUDE_TESTS: '["policy.*"]'
+          # The fewest cases a run may execute, from the tester's own summary line. A green run of
+          # the pinned commit with the EXCLUDE_TESTS above executes 28 of its 34 cases. A bump or
+          # an exclusion that removes cases on purpose lowers this in the same change.
+          MIN_PDP_TESTER_CASES: '28'
+        # The tester's exit status is captured, not left to `-e`, so check_pdp_tester.py reads the
+        # log either way and names what went wrong: failed or unrun cases, a non-zero exit, no
+        # summary line, or fewer cases than the floor.
         run: |
-          set -o pipefail
-          # The default GitHub Actions shell runs with `-e`, so capture the
-          # tester's exit status explicitly (via `|| status=$?`) instead of
-          # letting a non-zero exit abort the step before the log is parsed.
           status=0
-          python -m pdp_tester --docker --local --tag next --skip-generate 2>&1 | tee /tmp/tester.log || status=$?
-          if grep -q "test cases failed" /tmp/tester.log; then
-            echo "::error::Some test cases failed!"
-            exit 1
-          fi
-          if [ "$status" -ne 0 ]; then
-            echo "::error::pdp-tester exited with a non-zero status (${status})"
-            exit 1
-          fi
+          python -m pdp_tester --docker --local --tag next --skip-generate 2>&1 \
+            | tee "$RUNNER_TEMP/pdp-tester.log" || status=$?
+          python3 "$GITHUB_WORKSPACE/.github/scripts/check_pdp_tester.py" \
+            --log "$RUNNER_TEMP/pdp-tester.log" --exit-status "$status" \
+            --min-cases "$MIN_PDP_TESTER_CASES"
 
       - name: Capture PDP container state and logs
         if: ${{ !cancelled() }}
@@ -876,7 +888,7 @@ jobs:
               echo "Failing closed. Check the Trivy scan and Docker Scout steps above:"
               echo "a missing or unparseable report is not a clean image."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error title=Image scan did not complete::The vulnerability report could not be produced or parsed (outcome=${REPORT_OUTCOME}, parse_ok=${PARSE_OK:-unset}). Failing closed - a scan that did not run is not a clean scan."
+            echo "::error title=Image scan did not complete::The vulnerability report could not be produced or parsed, or shows Trivy read no OS packages (outcome=${REPORT_OUTCOME}, parse_ok=${PARSE_OK:-unset}). Failing closed - a scan that did not run is not a clean scan."
             exit 1
           fi
 
@@ -1038,8 +1050,11 @@ jobs:
           show-patched-versions: true
           # No allow-ghsas: nothing is waived in .trivyignore.yaml or
           # .docker/scout/pdp-v2.vex.json since PER-16197. This action reads neither file,
-          # so a waiver added there needs its GHSA id here too (`allow-ghsas:`), or a PR
-          # that touches the package fails here on a CVE every other gate treats as waived.
+          # so a waiver added there needs its GHSA id here too (`allow-ghsas:`, comma-separated),
+          # or a PR that touches the package fails here on a CVE every other gate treats as
+          # waived. The waiver-parity hook holds the two together: each allowed GHSA needs a
+          # .trivyignore.yaml entry naming it (as `id:` or `ghsa:`) with a statement and an
+          # unexpired expired_at, and each entry that names a GHSA needs it allowed here.
           # This action posts its own sticky comment under its own marker, so it needs
           # none of the github-script plumbing the image report above does. `on-failure`
           # keeps a clean PR silent. `never` on fork and Dependabot PRs, where
@@ -1050,7 +1065,7 @@ jobs:
   # Audits every package uv.lock pins, the dev group included, and the Python requirements files,
   # on every run. dependency-review sees only what a pull request changes, and the image gates
   # only what the image installs. Cargo.lock is left to cargo audit and cargo deny, whose waivers
-  # live in deny.toml. Waivers here are .trivyignore.yaml's, as for the image.
+  # live in .cargo/audit.toml and deny.toml. Waivers here are .trivyignore.yaml's, as for the image.
   python-audit:
     name: python audit
     runs-on: ubuntu-24.04
@@ -1091,13 +1106,15 @@ jobs:
           exit-code: '0'
 
       # The image-scan formatter: it reads a filesystem report the same way, and sets parse_ok=false
-      # for a missing, empty or malformed one. Always exits 0; the fail step decides.
+      # for a missing, empty or malformed one, or one with no lockfile result (lang-pkgs). Always
+      # exits 0; the fail step decides.
       - name: Render the audit report
         id: report
         if: ${{ !cancelled() }}
         run: |
           python3 .github/scripts/format_scan_report.py \
             --trivy trivy-fs.json \
+            --require-class lang-pkgs \
             --image "uv.lock and requirements files (Trivy fs, dev dependencies included)" \
             --out python-audit.md \
             --github-output "$GITHUB_OUTPUT" > /dev/null
@@ -1189,8 +1206,18 @@ jobs:
           sudo apt-get install -y --no-install-recommends redis-server
           redis-server --version
 
+      # check_cargo_test.py fails the step when the `test result:` lines sum to fewer passed tests
+      # than MIN_RUST_TESTS: tests that stop being built or run leave the run without failing it.
       - name: Run tests
-        run: cargo test --all --locked --verbose -- --include-ignored
+        env:
+          # Every test in the workspace, the two Redis ones included: 284 at the last count. A
+          # change that removes tests on purpose lowers this to the new count.
+          MIN_RUST_TESTS: '284'
+        run: |
+          cargo test --all --locked --verbose -- --include-ignored 2>&1 \
+            | tee "$RUNNER_TEMP/cargo-test.log"
+          python3 .github/scripts/check_cargo_test.py --log "$RUNNER_TEMP/cargo-test.log" \
+            --min-passed "$MIN_RUST_TESTS"
 
   # The third dependency scanner beside Trivy and Docker Scout (docker-scout above): those
   # read the BUILT image, and neither reliably sees the crates compiled into the Rust
@@ -1300,11 +1327,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${PARSE_OK:-}" != "true" ]; then
-            echo "::error::cargo audit produced no readable report, so Cargo.lock is UNVERIFIED. See the audit step's log."
+            echo "::error::cargo audit produced no readable report, or one that scanned no dependencies, so Cargo.lock is UNVERIFIED. The job summary says why."
             exit 2
           fi
           if [ "${VULNERABLE:-0}" -gt 0 ]; then
-            echo "::error::cargo audit found ${VULNERABLE} vulnerable crate(s) in Cargo.lock. See the job summary. Upgrade the crate (cargo update -p NAME), or - only with a written reachability argument - ignore the advisory in .cargo/audit.toml."
+            echo "::error::cargo audit found ${VULNERABLE} vulnerable crate(s) in Cargo.lock. See the job summary. Upgrade the crate (cargo update -p NAME), or - only with a written reachability argument - ignore the advisory in .cargo/audit.toml, on its own line ending in '# <reason>; expires YYYY-MM-DD'."
             exit 1
           fi
           echo "cargo audit: no vulnerable crates in Cargo.lock."

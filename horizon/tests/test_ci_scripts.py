@@ -34,6 +34,9 @@ def _load(name: str):
 fmt = _load("format_scan_report")
 classifier = _load("classify_image_cves")
 parity = _load("check_waiver_parity")
+junit = _load("check_junit")
+cargo_test = _load("check_cargo_test")
+tester = _load("check_pdp_tester")
 
 
 def _vuln(
@@ -56,10 +59,18 @@ def _vuln(
     }
 
 
+# The `Results` entry Trivy writes for an image whose OS it detected, findings or not.
+OS_RESULT = {"Target": "img (alpine 3.23.6)", "Class": "os-pkgs", "Type": "alpine"}
+
+
 def _trivy(*vulns, target_type="alpine"):
+    """An image report: `vulns` in its OS result, or in a language-package result of that type."""
+    if target_type == "alpine":
+        return {"SchemaVersion": 2, "Results": [OS_RESULT | {"Vulnerabilities": list(vulns)}]}
+    language = {"Target": "img", "Class": "lang-pkgs", "Type": target_type}
     return {
         "SchemaVersion": 2,
-        "Results": [{"Target": "img", "Type": target_type, "Vulnerabilities": list(vulns)}],
+        "Results": [OS_RESULT, language | {"Vulnerabilities": list(vulns)}],
     }
 
 
@@ -237,12 +248,51 @@ def test_clean_report_says_clean():
     assert ":white_check_mark:" in body
 
 
-def test_results_null_is_not_a_parse_failure():
+def test_results_null_is_a_parse_failure():
+    # Trivy exits 0 with `Results: null` when it read no OS packages: nothing was
+    # scanned, so nothing is clean.
     body, counts = fmt.format_report(
         {"SchemaVersion": 2, "Results": None}, None, "permitio/pdp-v2:next"
     )
+    assert counts["parse_ok"] is False
+    assert ":x: **Trivy report unavailable.** Trivy scanned no OS packages" in body
+    assert ":white_check_mark:" not in body
+
+
+def test_os_pkgs_result_without_vulnerabilities_is_clean():
+    body, counts = fmt.format_report(
+        {"SchemaVersion": 2, "Results": [OS_RESULT]}, None, "permitio/pdp-v2:next"
+    )
     assert counts == {"critical": 0, "high": 0, "total": 0, "parse_ok": True}
-    assert ":white_check_mark:" in body
+    assert ":white_check_mark: **No CRITICAL or HIGH findings** after waivers." in body
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        pytest.param([], id="no-results"),
+        pytest.param(
+            [{"Target": "Python", "Class": "lang-pkgs", "Type": "python-pkg"}],
+            id="language-packages-only",
+        ),
+        pytest.param([{"Target": "img", "Type": "alpine"}], id="result-without-a-class"),
+    ],
+)
+def test_os_pkgs_missing_is_a_parse_failure_whatever_else_the_report_holds(results):
+    _, counts = fmt.format_report(
+        {"SchemaVersion": 2, "Results": results}, None, "permitio/pdp-v2:next"
+    )
+    assert counts["parse_ok"] is False
+
+
+def test_a_filesystem_scan_needs_a_lockfile_result_not_an_os_one():
+    lockfile = {"SchemaVersion": 2, "Results": [{"Target": "uv.lock", "Class": "lang-pkgs"}]}
+    _, counts = fmt.format_report(lockfile, None, "uv.lock", scan_class="lang-pkgs")
+    assert counts["parse_ok"] is True
+
+    body, counts = fmt.format_report(_trivy(), None, "uv.lock", scan_class="lang-pkgs")
+    assert counts["parse_ok"] is False
+    assert "Trivy scanned no language packages" in body
 
 
 def test_below_high_findings_are_folded_away():
@@ -259,8 +309,8 @@ def test_duplicate_rows_are_collapsed_once_not_double_counted():
     report = {
         "SchemaVersion": 2,
         "Results": [
-            {"Type": "alpine", "Vulnerabilities": [_vuln("CVE-2026-1", "CRITICAL")]},
-            {"Type": "alpine", "Vulnerabilities": [_vuln("CVE-2026-1", "CRITICAL")]},
+            OS_RESULT | {"Vulnerabilities": [_vuln("CVE-2026-1", "CRITICAL")]},
+            {"Type": "python-pkg", "Vulnerabilities": [_vuln("CVE-2026-1", "CRITICAL")]},
         ],
     }
     _, counts = fmt.format_report(report, None, "permitio/pdp-v2:next")
@@ -517,7 +567,7 @@ def test_format_cli_still_exits_zero_on_a_zero_byte_report(tmp_path):
 
 
 def _format_cli(
-    report: Path, script: Path = SCRIPTS / "format_scan_report.py"
+    report: Path, script: Path = SCRIPTS / "format_scan_report.py", extra: tuple[str, ...] = ()
 ) -> tuple[dict[str, str], str]:
     """Run the gate's formatter on a Trivy report alone; return its outputs and the comment body."""
     gh_out, body = report.parent / "gh_output", report.parent / "body.md"
@@ -533,6 +583,7 @@ def _format_cli(
             str(body),
             "--github-output",
             str(gh_out),
+            *extra,
         ],
         capture_output=True,
         text=True,
@@ -560,12 +611,6 @@ def _format_cli(
             ":white_check_mark: **No CRITICAL or HIGH findings** after waivers.",
             id="targets-with-nothing-to-list",
         ),
-        pytest.param(
-            _realistic_trivy(results=False),
-            {"critical": "0", "high": "0", "total": "0", "parse_ok": "true"},
-            ":white_check_mark: **No CRITICAL or HIGH findings** after waivers.",
-            id="no-results-key",
-        ),
     ],
 )
 def test_gate_reads_a_real_trivy_report_layout(tmp_path, payload, outputs, headline):
@@ -573,6 +618,30 @@ def test_gate_reads_a_real_trivy_report_layout(tmp_path, payload, outputs, headl
     assert gate == outputs
     assert f"\n{headline}\n" in body
     assert "Trivy report unavailable" not in body
+
+
+def test_gate_fails_closed_on_a_real_report_that_scanned_no_os_packages(tmp_path):
+    # What Trivy writes when it found no target to read: no `Results` at all, and exit code 0.
+    outputs, body = _format_cli(_write(tmp_path / "trivy.json", _realistic_trivy(results=False)))
+    assert outputs["parse_ok"] == "false"
+    assert ":x: **Trivy report unavailable.** Trivy scanned no OS packages" in body
+    assert ":white_check_mark:" not in body
+
+
+@pytest.mark.parametrize(
+    ("extra", "parse_ok"),
+    [
+        pytest.param(("--require-class", "lang-pkgs"), "true", id="lang-pkgs-required"),
+        pytest.param((), "false", id="os-pkgs-by-default"),
+    ],
+)
+def test_gate_cli_requires_the_class_it_is_given(tmp_path, extra, parse_ok):
+    lockfile = {
+        "SchemaVersion": 2,
+        "Results": [{"Target": "uv.lock", "Class": "lang-pkgs", "Type": "uv"}],
+    }
+    outputs, _ = _format_cli(_write(tmp_path / "trivy-fs.json", lockfile), extra=extra)
+    assert outputs["parse_ok"] == parse_ok
 
 
 @pytest.mark.parametrize(("payload", "what"), NOT_TRIVY_LAYOUTS)
@@ -1129,22 +1198,46 @@ def test_classifier_refuses_a_report_that_is_not_shaped_like_trivys(tmp_path, pa
 @pytest.mark.parametrize(
     "payload",
     [
-        pytest.param({"SchemaVersion": 2}, id="no-results"),
-        pytest.param({"SchemaVersion": 2, "Results": None}, id="null-results"),
+        pytest.param({"SchemaVersion": 2, "Results": [OS_RESULT]}, id="no-vulnerabilities"),
         pytest.param(
-            {"SchemaVersion": 2, "Results": [{"Type": "alpine"}]}, id="no-vulnerabilities"
-        ),
-        pytest.param(
-            {"SchemaVersion": 2, "Results": [{"Type": "alpine", "Vulnerabilities": None}]},
+            {"SchemaVersion": 2, "Results": [OS_RESULT | {"Vulnerabilities": None}]},
             id="null-vulnerabilities",
         ),
     ],
 )
 def test_a_report_with_nothing_to_list_is_clean(tmp_path, payload):
-    # Trivy leaves out `Results` on an image with no packages and `Vulnerabilities` on a
-    # target with no findings; neither is a malformed report.
+    # Trivy leaves out `Vulnerabilities` on a target with no findings; that is not a malformed
+    # report.
     report = _write(tmp_path / "trivy.json", payload)
     assert classifier.collect(report, pins=set(), locked={}) == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({"SchemaVersion": 2}, id="no-results"),
+        pytest.param({"SchemaVersion": 2, "Results": None}, id="null-results"),
+        pytest.param(
+            {"SchemaVersion": 2, "Results": [{"Target": "app/bin/opa", "Class": "lang-pkgs"}]},
+            id="language-packages-only",
+        ),
+    ],
+)
+def test_classifier_refuses_a_report_that_scanned_no_os_packages(tmp_path, payload):
+    # Trivy leaves out `Results`, and exits 0, when it read nothing in the image.
+    report = _write(tmp_path / "trivy.json", payload)
+    with pytest.raises(classifier.ReportUnreadableError, match="Trivy scanned no OS packages"):
+        classifier.collect(report, pins=set(), locked={})
+
+
+def test_classifier_cli_reports_a_scan_of_no_os_packages_as_failed(tmp_path):
+    report = _write(tmp_path / "trivy.json", {"SchemaVersion": 2, "Results": None})
+    summary = tmp_path / "summary.md"
+    result = _classify_cli(report, summary)
+    assert result.returncode == classifier.EXIT_UNREADABLE_REPORT
+    assert "Trivy scanned no OS packages" in result.stderr
+    assert summary.read_text().startswith("## `permitio/pdp-v2:latest` - SCAN FAILED\n")
+    assert "CLEAN" not in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -1378,6 +1471,7 @@ def test_a_finding_a_rebuild_cannot_clear_outranks_the_python_maybe(
         {
             "SchemaVersion": 2,
             "Results": [
+                OS_RESULT,
                 {"Target": "py", "Type": "python-pkg", "Vulnerabilities": [maybe]},
                 {"Target": "other", "Type": result_type, "Vulnerabilities": [vuln]},
             ],
@@ -1478,19 +1572,48 @@ def test_classifier_cli_never_calls_a_python_finding_a_rebuild(
 # --------------------------------------------------------------------------- check_waiver_parity
 
 
-def _waiver_tree(tmp_path, expires="2030-01-01"):
-    """A minimal repo tree with one waiver in both files.
+DEPENDENCY_REVIEW_STEP = "actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294"
+GHSA_1 = "GHSA-aaaa-bbbb-cccc"
+GHSA_2 = "GHSA-dddd-eeee-ffff"
+
+
+def _review_workflow(allow_ghsas=None, *, steps=1, extra=None):
+    """A workflow with `steps` dependency-review steps, each allowing `allow_ghsas`."""
+    inputs = {"fail-on-severity": "high"} | (extra or {})
+    if allow_ghsas is not None:
+        inputs["allow-ghsas"] = allow_ghsas
+    step = {"name": "Review dependency changes", "uses": DEPENDENCY_REVIEW_STEP, "with": inputs}
+    return yaml.safe_dump(
+        {"jobs": {"dependency-review": {"steps": [{"run": "true"}] + [step] * steps}}}
+    )
+
+
+def _waiver_tree(
+    tmp_path, expires="2030-01-01", *, statement="not reachable", ghsa=None, allow_ghsas=None
+):
+    """A minimal repo tree with one waiver in both image files and the workflow beside them.
 
     The real waiver files are checked by the pre-commit hook. The unit tests use their
     own, so they never fail because a real waiver expired or was removed.
     """
-    _write(
-        tmp_path / parity.TRIVYIGNORE,
-        f"vulnerabilities:\n  - id: CVE-2026-1\n    expired_at: {expires}\n",
-    )
+    entry = {"id": "CVE-2026-1", "expired_at": date.fromisoformat(expires)}
+    if statement is not None:
+        entry["statement"] = statement
+    if ghsa is not None:
+        entry["ghsa"] = ghsa
+    _write(tmp_path / parity.TRIVYIGNORE, yaml.safe_dump({"vulnerabilities": [entry]}))
     (tmp_path / parity.VEX).parent.mkdir(parents=True)
     _write(tmp_path / parity.VEX, {"statements": [{"vulnerability": {"name": "CVE-2026-1"}}]})
+    (tmp_path / parity.WORKFLOW).parent.mkdir(parents=True)
+    _write(tmp_path / parity.WORKFLOW, _review_workflow(allow_ghsas))
     return tmp_path
+
+
+def _cargo_audit(tmp_path, ignore_lines):
+    """Write a `.cargo/audit.toml` whose `ignore` list holds `ignore_lines` verbatim."""
+    (tmp_path / parity.CARGO_AUDIT).parent.mkdir(parents=True, exist_ok=True)
+    body = "".join(f"    {line}\n" for line in ignore_lines)
+    return _write(tmp_path / parity.CARGO_AUDIT, f"[advisories]\nignore = [\n{body}]\n")
 
 
 def _run_parity(*args):
@@ -1502,11 +1625,20 @@ def _run_parity(*args):
     )
 
 
+def _waiver(waived_id, expires, reason="not reachable", where=parity.TRIVYIGNORE):
+    return parity.Waiver(id=waived_id, where=where, reason=reason, expires=expires)
+
+
 def test_parity_cli_passes_on_matching_files(tmp_path):
-    root = _waiver_tree(tmp_path)
+    root = _waiver_tree(tmp_path, ghsa=GHSA_1, allow_ghsas=GHSA_1)
+    _cargo_audit(root, ['"RUSTSEC-2026-0001",  # needs feature x; expires 2030-01-01'])
     result = _run_parity("--root", str(root), "--today", "2026-10-01")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "Waiver parity OK" in result.stdout
+    assert result.stdout.startswith(
+        "Waivers OK: 1 CVE(s) in both .trivyignore.yaml and .docker/scout/pdp-v2.vex.json, "
+        "1 GHSA(s) allowed in .github/workflows/tests.yml, 1 advisory(ies) ignored in "
+        ".cargo/audit.toml"
+    )
 
 
 def test_parity_cli_fails_once_a_waiver_has_expired(tmp_path):
@@ -1517,42 +1649,110 @@ def test_parity_cli_fails_once_a_waiver_has_expired(tmp_path):
     assert "expired on 2026-09-30" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("tree", "needle"),
+    [
+        pytest.param(
+            {"allow_ghsas": GHSA_1},
+            f"{GHSA_1} is allowed by the dependency-review step's `allow-ghsas`",
+            id="allowed-ghsa-without-a-trivy-entry",
+        ),
+        pytest.param(
+            {"ghsa": GHSA_1},
+            f"CVE-2026-1 in .trivyignore.yaml names {GHSA_1}, but the dependency-review step",
+            id="trivy-ghsa-not-allowed",
+        ),
+        pytest.param(
+            {"statement": None},
+            "CVE-2026-1 in .trivyignore.yaml has no reason",
+            id="trivy-entry-without-a-statement",
+        ),
+    ],
+)
+def test_parity_cli_fails_when_the_surfaces_disagree(tmp_path, tree, needle):
+    root = _waiver_tree(tmp_path, **tree)
+    result = _run_parity("--root", str(root), "--today", "2026-10-01")
+    assert result.returncode == 1
+    assert result.stdout.startswith("Waiver check failed (1 problem(s)):")
+    assert needle in result.stdout
+
+
+def test_parity_cli_fails_on_a_cargo_ignore_without_a_reason_and_an_expiry(tmp_path):
+    root = _waiver_tree(tmp_path)
+    _cargo_audit(root, ['"RUSTSEC-2026-0001",'])
+    result = _run_parity("--root", str(root), "--today", "2026-10-01")
+    assert result.returncode == 1
+    assert (
+        "RUSTSEC-2026-0001 in .cargo/audit.toml has no reason and no expiry date" in result.stdout
+    )
+    assert "`# <reason>; expires YYYY-MM-DD`" in result.stdout
+
+
 def test_warn_days_prints_one_line_and_still_exits_zero(tmp_path):
     root = _waiver_tree(tmp_path)
     result = _run_parity("--root", str(root), "--today", "2026-10-01", "--warn-days", "36500")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "1 waiver(s) expire within 36500 days: CVE-2026-1 (2030-01-01)" in result.stdout
+    assert (
+        "1 waiver(s) expire within 36500 days: CVE-2026-1 in .trivyignore.yaml (2030-01-01)"
+        in result.stdout
+    )
     assert len(result.stdout.strip().splitlines()) == 1
 
 
+def test_warn_days_counts_cargo_ignores_too(tmp_path):
+    root = _waiver_tree(tmp_path, expires="2030-01-01")
+    _cargo_audit(root, ['"RUSTSEC-2026-0001",  # needs feature x; expires 2026-10-20'])
+    result = _run_parity("--root", str(root), "--today", "2026-10-01", "--warn-days", "30")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == (
+        "1 waiver(s) expire within 30 days: RUSTSEC-2026-0001 in .cargo/audit.toml (2026-10-20)"
+    )
+
+
 def test_parity_break_names_the_cve_and_the_file_to_fix():
-    errors = parity.parity_errors({"CVE-A": date(2030, 1, 1)}, {"CVE-A", "CVE-B"})
+    errors = parity.parity_errors({"CVE-A"}, {"CVE-A", "CVE-B"})
     assert len(errors) == 1
     assert "CVE-B" in errors[0]
     assert ".trivyignore.yaml" in errors[0]
 
-    errors = parity.parity_errors({"CVE-A": date(2030, 1, 1), "CVE-C": None}, {"CVE-A"})
+    errors = parity.parity_errors({"CVE-A", "CVE-C"}, {"CVE-A"})
     assert len(errors) == 1
     assert "CVE-C" in errors[0]
     assert "pdp-v2.vex.json" in errors[0]
 
 
-def test_expired_and_undated_waivers_are_errors():
+def test_expired_undated_and_unexplained_waivers_are_errors():
     today = date(2026, 9, 16)
-    errors = parity.expiry_errors({"CVE-A": date(2026, 9, 15), "CVE-B": None}, today)
+    waivers = [
+        _waiver("CVE-A", date(2026, 9, 15)),
+        _waiver("CVE-B", None),
+        _waiver("CVE-C", today, reason=""),
+        _waiver("RUSTSEC-2026-0001", None, reason="", where=parity.CARGO_AUDIT),
+    ]
+    errors = parity.waiver_errors(waivers, today)
+    assert len(errors) == 4
     assert any("CVE-A" in e and "expired on 2026-09-15" in e for e in errors)
-    assert any("CVE-B" in e and "no `expired_at:`" in e for e in errors)
-    assert parity.expiry_errors({"CVE-A": today}, today) == []
+    assert any("CVE-B" in e and "has no expiry date" in e and "`expired_at:" in e for e in errors)
+    assert any("CVE-C" in e and "has no reason:" in e and "`statement:`" in e for e in errors)
+    assert any(
+        "RUSTSEC-2026-0001 in .cargo/audit.toml has no reason and no expiry date" in e
+        for e in errors
+    )
+    assert parity.waiver_errors([_waiver("CVE-A", today)], today) == []
 
 
 def test_expiring_soon_only_lists_waivers_inside_the_window():
     today = date(2026, 9, 16)
-    waivers = {
-        "CVE-SOON": today + timedelta(days=10),
-        "CVE-LATER": today + timedelta(days=90),
-        "CVE-NONE": None,
-    }
-    assert parity.expiring_soon(waivers, today, 30) == ["CVE-SOON (2026-09-26)"]
+    waivers = [
+        _waiver("CVE-SOON", today + timedelta(days=10)),
+        _waiver("CVE-LATER", today + timedelta(days=90)),
+        _waiver("CVE-NONE", None),
+        _waiver("RUSTSEC-2026-0001", today + timedelta(days=5), where=parity.CARGO_AUDIT),
+    ]
+    assert parity.expiring_soon(waivers, today, 30) == [
+        "RUSTSEC-2026-0001 in .cargo/audit.toml (2026-09-21)",
+        "CVE-SOON in .trivyignore.yaml (2026-09-26)",
+    ]
     assert parity.expiring_soon(waivers, today, 0) == []
 
 
@@ -1571,6 +1771,12 @@ def test_loaders_reject_malformed_waiver_files(tmp_path):
     with pytest.raises(SystemExit, match="not a YYYY-MM-DD date"):
         parity.load_trivyignore(bad_date)
 
+    bad_ghsa = _write(
+        tmp_path / "ghsa.yaml", "vulnerabilities:\n  - id: CVE-A\n    ghsa: [GHSA-1]\n"
+    )
+    with pytest.raises(SystemExit, match="is not a GHSA id"):
+        parity.load_trivyignore(bad_ghsa)
+
     with pytest.raises(SystemExit, match="does not exist"):
         parity.load_vex(tmp_path / "missing.json")
 
@@ -1579,8 +1785,586 @@ def test_loaders_reject_malformed_waiver_files(tmp_path):
         parity.load_vex(bad_vex)
 
 
+def test_a_trivy_entry_names_its_ghsa_by_key_or_by_id(tmp_path):
+    path = _write(
+        tmp_path / "t.yaml",
+        yaml.safe_dump(
+            {
+                "vulnerabilities": [
+                    {"id": "CVE-A", "ghsa": [GHSA_1], "statement": "x"},
+                    {"id": GHSA_2, "statement": "y"},
+                    {"id": "CVE-C", "statement": "z"},
+                ]
+            }
+        ),
+    )
+    waivers = parity.load_trivyignore(path)
+    assert waivers["CVE-A"].ghsas == {GHSA_1}
+    assert waivers[GHSA_2].ghsas == {GHSA_2}
+    assert waivers["CVE-C"].ghsas == frozenset()
+    assert waivers["CVE-A"].reason == "x"
+    assert parity.ghsa_errors(waivers, [GHSA_1, GHSA_2]) == []
+
+
+def test_one_ghsa_on_two_trivy_entries_is_an_error():
+    waivers = {
+        "CVE-A": parity.Waiver("CVE-A", parity.TRIVYIGNORE, "x", None, frozenset({GHSA_1})),
+        "CVE-B": parity.Waiver("CVE-B", parity.TRIVYIGNORE, "y", None, frozenset({GHSA_1})),
+    }
+    [error] = parity.ghsa_errors(waivers, [GHSA_1])
+    assert f"{GHSA_1} is named by both CVE-A and CVE-B" in error
+
+
+@pytest.mark.parametrize(
+    ("allow_ghsas", "expected"),
+    [
+        pytest.param(None, [], id="no-input"),
+        pytest.param("", [], id="empty"),
+        pytest.param(GHSA_1, [GHSA_1], id="one"),
+        pytest.param(f"{GHSA_1}, {GHSA_2}", [GHSA_1, GHSA_2], id="comma-and-space"),
+        pytest.param(f"{GHSA_1},\n{GHSA_2},\n", [GHSA_1, GHSA_2], id="block-with-newlines"),
+    ],
+)
+def test_allow_ghsas_are_read_as_the_action_splits_them(tmp_path, allow_ghsas, expected):
+    workflow = _write(tmp_path / "tests.yml", _review_workflow(allow_ghsas))
+    assert parity.load_allow_ghsas(workflow) == expected
+
+
+@pytest.mark.parametrize(
+    ("workflow", "needle"),
+    [
+        pytest.param(None, "does not exist", id="missing"),
+        pytest.param("jobs: [\n", "is not valid YAML", id="not-yaml"),
+        pytest.param(_review_workflow(steps=0), "has 0 steps that use", id="no-step"),
+        pytest.param(_review_workflow(steps=2), "has 2 steps that use", id="two-steps"),
+        pytest.param(
+            _review_workflow(extra={"config-file": "./.github/dependency-review.yml"}),
+            "reads a `config-file`",
+            id="config-file",
+        ),
+        pytest.param(
+            _review_workflow("CVE-2026-1"), "'CVE-2026-1', which is not a GHSA id", id="cve-id"
+        ),
+    ],
+)
+def test_allow_ghsas_loader_refuses_what_it_cannot_read(tmp_path, workflow, needle):
+    path = tmp_path / "tests.yml"
+    if workflow is not None:
+        _write(path, workflow)
+    with pytest.raises(SystemExit, match=re.escape(needle)):
+        parity.load_allow_ghsas(path)
+
+
+@pytest.mark.parametrize(
+    ("lines", "reason", "expires"),
+    [
+        pytest.param(
+            ['"RUSTSEC-2026-0001",  # needs feature x; expires 2030-01-31'],
+            "needs feature x",
+            date(2030, 1, 31),
+            id="reason-and-expiry",
+        ),
+        pytest.param(
+            ['"RUSTSEC-2026-0001",  # parser only; never fed input; expires 2030-01-31'],
+            "parser only; never fed input",
+            date(2030, 1, 31),
+            id="reason-with-a-semicolon",
+        ),
+        pytest.param(['"RUSTSEC-2026-0001",'], "", None, id="no-comment"),
+        pytest.param(
+            ['"RUSTSEC-2026-0001",  # needs feature x'], "", None, id="comment-without-expiry"
+        ),
+        pytest.param(
+            ['"RUSTSEC-2026-0001", "RUSTSEC-2026-0002",  # one reason; expires 2030-01-31'],
+            "",
+            None,
+            id="two-ids-on-one-line",
+        ),
+        pytest.param(
+            [
+                '# "RUSTSEC-2026-0001",  # an example; expires 2030-01-31',
+                '"RUSTSEC-2026-0001",',
+            ],
+            "",
+            None,
+            id="mentioned-only-in-a-comment",
+        ),
+        pytest.param(
+            [
+                '# "RUSTSEC-2026-0001",  # an example; expires 2030-01-31',
+                '"RUSTSEC-2026-0001",  # needs feature x; expires 2031-02-01',
+            ],
+            "needs feature x",
+            date(2031, 2, 1),
+            id="a-comment-mention-does-not-hide-the-real-line",
+        ),
+    ],
+)
+def test_cargo_ignores_take_their_reason_and_expiry_from_their_own_line(
+    tmp_path, lines, reason, expires
+):
+    waivers = parity.load_cargo_ignores(_cargo_audit(tmp_path, lines))
+    waiver = waivers["RUSTSEC-2026-0001"]
+    assert waiver.where == parity.CARGO_AUDIT
+    assert (waiver.reason, waiver.expires) == (reason, expires)
+
+
+def test_cargo_loader_refuses_what_it_cannot_read(tmp_path):
+    assert parity.load_cargo_ignores(tmp_path / "missing.toml") == {}
+
+    not_toml = _write(tmp_path / "a.toml", "[advisories\n")
+    with pytest.raises(SystemExit, match="is not valid TOML"):
+        parity.load_cargo_ignores(not_toml)
+
+    not_a_list = _write(tmp_path / "b.toml", '[advisories]\nignore = "RUSTSEC-2026-0001"\n')
+    with pytest.raises(SystemExit, match="must be a list of advisory ids"):
+        parity.load_cargo_ignores(not_a_list)
+
+    bad_date = _cargo_audit(tmp_path, ['"RUSTSEC-2026-0001",  # needs x; expires soon'])
+    with pytest.raises(SystemExit, match="not a YYYY-MM-DD date"):
+        parity.load_cargo_ignores(bad_date)
+
+    twice = _cargo_audit(
+        tmp_path,
+        [
+            '"RUSTSEC-2026-0001",  # needs x; expires 2030-01-31',
+            '"RUSTSEC-2026-0001",  # needs y; expires 2031-01-31',
+        ],
+    )
+    with pytest.raises(SystemExit, match="lists RUSTSEC-2026-0001 more than once"):
+        parity.load_cargo_ignores(twice)
+
+
 def test_waiver_loaders_agree_on_the_real_files():
-    waivers = parity.load_trivyignore(REPO_ROOT / parity.TRIVYIGNORE)
+    trivy = parity.load_trivyignore(REPO_ROOT / parity.TRIVYIGNORE)
     vex_ids = parity.load_vex(REPO_ROOT / parity.VEX)
-    assert set(waivers) == vex_ids
-    assert all(expiry is not None for expiry in waivers.values())
+    allowed = parity.load_allow_ghsas(REPO_ROOT / parity.WORKFLOW)
+    cargo = parity.load_cargo_ignores(REPO_ROOT / parity.CARGO_AUDIT)
+    assert (REPO_ROOT / parity.CARGO_AUDIT).is_file()
+    assert parity.parity_errors(trivy, vex_ids) == []
+    assert parity.ghsa_errors(trivy, allowed) == []
+    # Reason and expiry only: whether a real waiver has expired is the hook's call, not the date
+    # this test happens to run on.
+    for waiver in [*trivy.values(), *cargo.values()]:
+        assert waiver.reason, waiver
+        assert waiver.expires is not None, waiver
+
+
+# --------------------------------------------------------------------------- check_junit
+
+SAMPLE_TESTS = """
+import pytest
+
+
+def test_passes():
+    assert True
+
+
+def test_fails():
+    assert False
+
+
+def test_skips():
+    pytest.skip("redis-server is not on PATH")
+
+
+@pytest.mark.xfail(reason="known bug")
+def test_xfails():
+    assert False
+"""
+
+
+@pytest.fixture(scope="module")
+def sample_report(tmp_path_factory):
+    """A JUnit report written by a real pytest run: one pass, one fail, one skip, one xfail."""
+    root = tmp_path_factory.mktemp("junit")
+    _write(root / "test_sample.py", SAMPLE_TESTS)
+    report = root / "report.xml"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "no:randomly",
+            f"--junitxml={report}",
+            "test_sample.py",
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert report.is_file()
+    return report
+
+
+def _junit_cli(report):
+    return subprocess.run(
+        [sys.executable, str(SCRIPTS / "check_junit.py"), "--report", str(report)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _junit_xml(*cases):
+    return f'<?xml version="1.0"?><testsuites><testsuite>{"".join(cases)}</testsuite></testsuites>'
+
+
+PASSED_CASE = '<testcase classname="horizon.tests.test_a" name="test_ok" time="0.1"/>'
+
+
+def test_junit_reads_ran_and_skipped_tests_from_a_real_pytest_report(sample_report):
+    tally = junit.read_report(sample_report)
+    assert tally.ran == 2
+    assert tally.skipped == {
+        "test_sample::test_skips": "skipped: redis-server is not on PATH",
+        "test_sample::test_xfails": "xfail: known bug",
+    }
+
+
+def test_junit_names_each_skip_not_in_the_allowlist(sample_report):
+    found = junit.problems(junit.read_report(sample_report), {})
+    skips = [
+        ("test_sample::test_skips", "skipped: redis-server is not on PATH"),
+        ("test_sample::test_xfails", "xfail: known bug"),
+    ]
+    assert found == [
+        f"{test_id} did not run ({why}). Make it run in CI, or add it to ALLOWED_SKIPS in "
+        f'.github/scripts/check_junit.py as "{test_id}": "TICKET-123: why it cannot run here".'
+        for test_id, why in skips
+    ]
+
+
+def test_junit_accepts_allowlisted_skips_with_a_ticket(sample_report):
+    allowed = {
+        "test_sample::test_skips": "TICKET-1: no redis on the runner",
+        "test_sample::test_xfails": "TICKET-2: fixed upstream next release",
+    }
+    assert junit.problems(junit.read_report(sample_report), allowed) == []
+
+
+@pytest.mark.parametrize(
+    ("tally", "allowed", "needle"),
+    [
+        pytest.param(junit.Tally(), {}, "No test ran", id="nothing-ran"),
+        pytest.param(
+            junit.Tally(ran=0, skipped={"a::b": "skipped"}),
+            {"a::b": "TICKET-1: x"},
+            "No test ran",
+            id="everything-skipped",
+        ),
+        pytest.param(
+            junit.Tally(ran=1, skipped={"a::b": "skipped"}),
+            {"a::b": "no redis"},
+            'ALLOWED_SKIPS entry "a::b" does not start with a ticket',
+            id="entry-without-a-ticket",
+        ),
+        pytest.param(
+            junit.Tally(ran=1),
+            {"a::b": "TICKET-1: no redis"},
+            'ALLOWED_SKIPS entry "a::b" names a test that did not skip. Delete the entry.',
+            id="stale-entry",
+        ),
+    ],
+)
+def test_junit_problems(tally, allowed, needle):
+    found = junit.problems(tally, allowed)
+    assert len(found) == 1
+    assert needle in found[0]
+
+
+def test_junit_allowlist_entries_name_their_ticket():
+    for test_id, reason in junit.ALLOWED_SKIPS.items():
+        assert re.match(r"^[A-Z][A-Z0-9]*-\d+: \S", reason), test_id
+
+
+def test_junit_cli_passes_a_report_where_everything_ran(tmp_path):
+    result = _junit_cli(_write(tmp_path / "r.xml", _junit_xml(PASSED_CASE, PASSED_CASE)))
+    assert result.returncode == 0, result.stdout
+    assert result.stdout == "pytest: 2 test(s) ran, 0 skipped (0 allowed).\n"
+
+
+def test_junit_cli_fails_on_a_skip_with_one_annotation_per_problem(sample_report):
+    result = _junit_cli(sample_report)
+    assert result.returncode == junit.EXIT_PROBLEMS
+    errors = [line for line in result.stdout.splitlines() if line.startswith("::error ")]
+    assert len(errors) == 2
+    assert errors[0].startswith("::error title=pytest did not test everything::test_sample::")
+
+
+def test_junit_cli_fails_when_no_test_ran(tmp_path):
+    result = _junit_cli(_write(tmp_path / "r.xml", _junit_xml()))
+    assert result.returncode == junit.EXIT_PROBLEMS
+    assert "No test ran" in result.stdout
+
+
+def test_junit_cli_escapes_what_the_tests_control(tmp_path):
+    case = (
+        '<testcase classname="m" name="t[a%b]"><skipped type="pytest.skip" '
+        'message="line1&#10;line2"/></testcase>'
+    )
+    result = _junit_cli(_write(tmp_path / "r.xml", _junit_xml(PASSED_CASE, case)))
+    [error] = [line for line in result.stdout.splitlines() if line.startswith("::error ")]
+    assert "m::t[a%25b] did not run (skipped: line1%0Aline2)" in error
+
+
+@pytest.mark.parametrize(
+    ("payload", "needle"),
+    [
+        pytest.param(None, "does not exist", id="missing"),
+        pytest.param("", "is not valid XML", id="empty"),
+        pytest.param("<testsuites><testsuite>", "is not valid XML", id="truncated"),
+        pytest.param("<html/>", "its root element is <html>", id="not-junit"),
+    ],
+)
+def test_junit_cli_reports_an_unreadable_report_as_unreadable(tmp_path, payload, needle):
+    report = tmp_path / "r.xml"
+    if payload is not None:
+        _write(report, payload)
+    result = _junit_cli(report)
+    assert result.returncode == junit.EXIT_UNREADABLE
+    assert result.stdout.startswith("::error title=pytest report unreadable::")
+    assert needle in result.stdout
+
+
+# --------------------------------------------------------------------------- check_cargo_test
+
+CARGO_LOG = """\
+     Running unittests src/main.rs (target/debug/deps/pdp_server-0123)
+
+running 3 tests
+test a ... ok
+test b ... ok
+test c ... ok
+
+\x1b[32mtest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\x1b[0m
+     Running tests/api.rs (target/debug/deps/api-4567)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+   Doc-tests pdp_server
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+"""
+
+
+def _cargo_cli(log, floor):
+    return subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS / "check_cargo_test.py"),
+            "--log",
+            str(log),
+            "--min-passed",
+            str(floor),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_cargo_test_sums_every_test_result_line():
+    tally = cargo_test.tally(CARGO_LOG)
+    assert (tally.runs, tally.passed, tally.failed) == (3, 5, 0)
+    assert cargo_test.problems(tally, 5) == []
+
+
+def test_cargo_test_reads_the_job_log_github_serves():
+    stamped = "".join(f"2026-11-27T15:20:14.4579979Z {line}\n" for line in CARGO_LOG.splitlines())
+    tally = cargo_test.tally(stamped)
+    assert (tally.runs, tally.passed) == (3, 5)
+
+
+def test_cargo_test_ignores_result_lines_a_test_prints():
+    tally = cargo_test.tally("  test result: ok. 900 passed; 0 failed;\nsay test result: ok. 9\n")
+    assert tally.runs == 0
+
+
+@pytest.mark.parametrize(
+    ("log", "floor", "needle"),
+    [
+        pytest.param("error: could not compile\n", 1, "no `test result:` line", id="nothing-ran"),
+        pytest.param(
+            CARGO_LOG,
+            6,
+            "passed 5 test(s) in 3 test run(s), below the floor of 6",
+            id="below-floor",
+        ),
+        pytest.param(
+            "test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n",
+            4,
+            "reported 1 failed test(s)",
+            id="failed",
+        ),
+    ],
+)
+def test_cargo_test_problems(log, floor, needle):
+    [problem] = cargo_test.problems(cargo_test.tally(log), floor)
+    assert needle in problem
+
+
+def test_cargo_test_cli(tmp_path):
+    log = _write(tmp_path / "cargo-test.log", CARGO_LOG)
+    result = _cargo_cli(log, 5)
+    assert result.returncode == 0, result.stdout
+    assert result.stdout == "cargo test: 5 passed, 0 failed in 3 test run(s); floor 5.\n"
+
+    result = _cargo_cli(log, 6)
+    assert result.returncode == cargo_test.EXIT_PROBLEMS
+    assert result.stdout.startswith("::error title=cargo test::cargo test passed 5 test(s)")
+
+    result = _cargo_cli(tmp_path / "missing.log", 5)
+    assert result.returncode == cargo_test.EXIT_UNREADABLE
+
+
+# --------------------------------------------------------------------------- check_pdp_tester
+
+TESTER_LOG_HEAD = (
+    "\x1b[36m[04:00:59.120] \x1b[90mpdp_tester.main:400 \x1b[1;37m|\x1b[0m Running 28 test cases\n"
+)
+TESTER_PASSED = TESTER_LOG_HEAD + (
+    "╭─────────────────────────╮\n"
+    "│ All 28 tests passed! 🎉 │\n"
+    "╰─────────────────────────╯\n"
+    "\x1b[36m[04:03:35.829] \x1b[90mpdp_tester.main:471 \x1b[1;37m|\x1b[32m All test cases "
+    "passed\x1b[0m\n"
+)
+TESTER_FAILED = TESTER_LOG_HEAD + (
+    "\x1b[1mSummary:\x1b[0m 26/28 tests passed, 2 failed (1 tests were retried)\n"
+    "\x1b[36m[04:03:35.829] \x1b[90mpdp_tester.main:457 \x1b[1;37m|\x1b[31m 2/28 test cases "
+    "failed\x1b[0m\n"
+)
+TESTER_STOPPED = TESTER_LOG_HEAD + (
+    "\x1b[31m SIGTERM received: 5/28 test cases did not run\x1b[0m\n"
+    "\x1b[1mSummary:\x1b[0m 23/23 tests passed, 0 failed\n"
+)
+
+
+def _tester_cli(log, status, floor):
+    return subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS / "check_pdp_tester.py"),
+            "--log",
+            str(log),
+            "--exit-status",
+            str(status),
+            "--min-cases",
+            str(floor),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("log", "run"),
+    [
+        pytest.param(
+            TESTER_PASSED,
+            tester.Run(28, 0, cases_failed=False, cases_not_run=False),
+            id="all-passed",
+        ),
+        pytest.param(
+            TESTER_FAILED,
+            tester.Run(28, 2, cases_failed=True, cases_not_run=False),
+            id="some-failed",
+        ),
+        pytest.param(
+            TESTER_STOPPED, tester.Run(23, 0, cases_failed=False, cases_not_run=True), id="stopped"
+        ),
+        pytest.param(
+            TESTER_LOG_HEAD,
+            tester.Run(None, 0, cases_failed=False, cases_not_run=False),
+            id="no-summary",
+        ),
+        pytest.param(
+            "│ All 0 tests passed! 🎉 │\n",
+            tester.Run(0, 0, cases_failed=False, cases_not_run=False),
+            id="nothing-to-run",
+        ),
+    ],
+)
+def test_tester_log_is_read_from_its_summary(log, run):
+    assert tester.read_log(log) == run
+
+
+@pytest.mark.parametrize(
+    ("log", "status", "needles"),
+    [
+        pytest.param(
+            TESTER_FAILED, 1, ["Some test cases failed", "exited with status 1"], id="failed"
+        ),
+        pytest.param(
+            TESTER_STOPPED,
+            143,
+            ["did not run", "exited with status 143", "executed 23 case(s), below the floor of 28"],
+            id="stopped",
+        ),
+        pytest.param(TESTER_LOG_HEAD, 1, ["exited with status 1", "no summary line"], id="crashed"),
+        pytest.param(TESTER_LOG_HEAD, 0, ["no summary line"], id="no-summary-exit-zero"),
+        pytest.param(
+            TESTER_PASSED.replace("28", "20"),
+            0,
+            ["executed 20 case(s), below the floor of 28"],
+            id="below-floor",
+        ),
+    ],
+)
+def test_tester_problems(log, status, needles):
+    found = tester.problems(tester.read_log(log), status, 28)
+    assert len(found) == len(needles)
+    for problem, needle in zip(found, needles, strict=True):
+        assert needle in problem
+
+
+def test_tester_passes_a_full_green_run():
+    assert tester.problems(tester.read_log(TESTER_PASSED), 0, 28) == []
+
+
+def test_tester_cli(tmp_path):
+    log = _write(tmp_path / "pdp-tester.log", TESTER_PASSED)
+    result = _tester_cli(log, 0, 28)
+    assert result.returncode == 0, result.stdout
+    assert result.stdout == "pdp-tester: 28 case(s) executed, floor 28, exit status 0.\n"
+
+    result = _tester_cli(_write(tmp_path / "failed.log", TESTER_FAILED), 1, 28)
+    assert result.returncode == tester.EXIT_PROBLEMS
+    assert result.stdout.startswith("::error title=pdp-tester::Some test cases failed.")
+
+    result = _tester_cli(tmp_path / "missing.log", 0, 28)
+    assert result.returncode == tester.EXIT_UNREADABLE
+
+
+# --------------------------------------------------------------------------- workflow wiring
+
+
+def _job_steps(job):
+    workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "tests.yml").read_text())
+    return workflow["jobs"][job]["steps"]
+
+
+def test_pytests_job_checks_the_report_it_writes():
+    steps = _job_steps("pytests")
+    [run] = [step["run"] for step in steps if "pytest " in step.get("run", "")]
+    [check] = [step["run"] for step in steps if "check_junit.py" in step.get("run", "")]
+    report = re.search(r'--junitxml="([^"]+)"', run)
+    assert report is not None
+    assert f'--report "{report[1]}"' in check
+
+
+@pytest.mark.parametrize(
+    ("job", "script", "floor"),
+    [
+        pytest.param("rust-ci", "check_cargo_test.py", "MIN_RUST_TESTS", id="rust-ci"),
+        pytest.param("pdp-tester", "check_pdp_tester.py", "MIN_PDP_TESTER_CASES", id="pdp-tester"),
+    ],
+)
+def test_test_jobs_hold_their_run_to_a_floor(job, script, floor):
+    [step] = [step for step in _job_steps(job) if script in step.get("run", "")]
+    assert int(step["env"][floor]) > 0
+    assert f'"${floor}"' in step["run"]

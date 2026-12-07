@@ -191,8 +191,9 @@ def trivy_source(tag: str, report: Path, pins: set[str], locked: dict[str, set[s
 
     The report is walked with classify_image_cves.vulnerabilities(), so a layout the classifier
     refuses - no `SchemaVersion` 2, or an entry that is not an object - makes the source
-    incomplete rather than a clean one. Skipping what does not fit would report a broken scan
-    as "no high/critical vulnerabilities found" and keep Slack quiet.
+    incomplete rather than a clean one, as does a report with no OS-package result
+    (classify_image_cves.require_scanned()). Skipping what does not fit would report a broken
+    scan as "no high/critical vulnerabilities found" and keep Slack quiet.
     """
     source = Source(name="Trivy", scope=f"pdp-v2:{tag}")
     data, error = scan_report.read_json(report)
@@ -201,6 +202,7 @@ def trivy_source(tag: str, report: Path, pins: set[str], locked: dict[str, set[s
         return source
     try:
         rows = list(classifier.vulnerabilities(data, report))
+        classifier.require_scanned(data, report)
     except classifier.ReportUnreadableError as exc:
         source.complete, source.note = False, _unreadable(report, str(exc))
         return source
@@ -401,11 +403,11 @@ def cargo_source(report: Path | None) -> tuple[Source, int]:
     if data is None:
         source.complete, source.note = False, _unreadable(report, error)
         return source, 0
-    vulnerabilities = (data.get("vulnerabilities") or {}).get("list")
-    if not isinstance(vulnerabilities, list):
-        source.complete, source.note = False, "the report has no vulnerability list"
+    problem = cargo_audit.report_problem(data)
+    if problem:
+        source.complete, source.note = False, _unreadable(report, problem)
         return source, 0
-    for entry in vulnerabilities:
+    for entry in data["vulnerabilities"]["list"]:
         if not isinstance(entry, dict):
             continue
         advisory = entry.get("advisory") or {}

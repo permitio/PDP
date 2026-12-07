@@ -165,8 +165,8 @@ def waived_cve_ids(trivyignore: Path | None = None, today: date | None = None) -
     today = today or datetime.now(UTC).date()
     return {
         cve
-        for cve, expires in waiver_parity.load_trivyignore(path).items()
-        if expires is None or expires >= today
+        for cve, waiver in waiver_parity.load_trivyignore(path).items()
+        if waiver.expires is None or waiver.expires >= today
     }
 
 

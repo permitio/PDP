@@ -34,8 +34,11 @@ def _vuln(
     }
 
 
-def _report(*vulns, warnings=None):
+def _report(*vulns, warnings=None, ignore=()):
+    """A report laid out as `cargo audit --json` writes it, for a Cargo.lock of 300 crates."""
     return {
+        "lockfile": {"dependency-count": 300},
+        "settings": {"ignore": list(ignore)},
         "vulnerabilities": {"count": len(vulns), "list": list(vulns)},
         "warnings": warnings or {},
     }
@@ -138,12 +141,71 @@ def test_only_lower_severity_still_says_so(run):
     assert "| medium 4.8 |" in body
 
 
-@pytest.mark.parametrize("raw", [None, "", "not json", "[]", '{"vulnerabilities": {}}'])
-def test_unreadable_report_renders_the_parse_failure(run, raw):
+@pytest.mark.parametrize(
+    ("raw", "why"),
+    [
+        pytest.param(None, "does not exist: the audit step wrote no report.", id="missing"),
+        pytest.param("", "is not valid JSON", id="empty"),
+        pytest.param("not json", "is not valid JSON", id="not-json"),
+        pytest.param("[]", "The report is a JSON list, not an object.", id="list"),
+        pytest.param(
+            '{"vulnerabilities": {}}', "The report has no vulnerability list.", id="no-list"
+        ),
+        pytest.param(
+            '{"vulnerabilities": []}', "The report has no vulnerability list.", id="list-not-dict"
+        ),
+    ],
+)
+def test_unreadable_report_renders_the_parse_failure(run, raw, why):
     body, outputs = run(raw)
-    assert body.strip() == audit.PARSE_FAILURE
-    assert body.startswith(audit.MARKER)
+    assert body.startswith(f"{audit.MARKER}\n## :x: Cargo Security Audit\n")
+    assert "**The audit report could not be parsed.**" in body
+    assert why in body
     assert outputs == {"parse_ok": "false", "vulnerable": "0"}
+
+
+@pytest.mark.parametrize(
+    ("lockfile", "shown"),
+    [
+        pytest.param(None, "missing", id="no-lockfile-section"),
+        pytest.param({}, "missing", id="no-count"),
+        pytest.param({"dependency-count": 0}, "0", id="zero"),
+        pytest.param({"dependency-count": "300"}, '"300"', id="count-as-text"),
+        pytest.param({"dependency-count": True}, "true", id="count-as-bool"),
+    ],
+)
+def test_a_report_that_scanned_no_dependencies_is_a_parse_failure(run, lockfile, shown):
+    report = _report()
+    del report["lockfile"]
+    if lockfile is not None:
+        report["lockfile"] = lockfile
+    body, outputs = run(report)
+    assert (
+        "cargo audit scanned no dependencies: the report's lockfile.dependency-count is "
+        f"{shown}, so it did not read Cargo.lock."
+    ) in body
+    assert ":white_check_mark:" not in body
+    assert outputs == {"parse_ok": "false", "vulnerable": "0"}
+
+
+def test_ignored_advisories_are_named_on_a_clean_report_and_with_findings(run):
+    ignored = ("RUSTSEC-2026-0002", "RUSTSEC-2026-0001")
+    line = (
+        "_2 advisory(ies) ignored in `.cargo/audit.toml`, so not reported above: "
+        "`RUSTSEC-2026-0001`, `RUSTSEC-2026-0002`. Each carries a reason and an expiry there._"
+    )
+    body, outputs = run(_report(ignore=ignored))
+    assert body.startswith(f"{audit.MARKER}\n## :white_check_mark: Cargo Security Audit")
+    assert line in body
+    assert outputs == {"parse_ok": "true", "vulnerable": "0"}
+
+    body, _ = run(_report(_vuln("RUSTSEC-2026-0003", cvss=HIGH), ignore=ignored))
+    assert line in body
+
+
+def test_no_ignored_advisories_means_no_line_about_them(run):
+    body, _ = run(_report())
+    assert "ignored in" not in body
 
 
 def test_untrusted_advisory_text_is_inert(run):
