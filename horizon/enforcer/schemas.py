@@ -40,7 +40,8 @@ def _check_http_url(url: str) -> str:
     try:
         return str(_v1_parse(_V1AnyHttpUrl, url))
     except _V1ValidationError as e:
-        raise ValueError(f"invalid URL: {e.errors()[0]['msg']}") from None
+        msg = f"invalid URL: {e.errors()[0]['msg']}"
+        raise ValueError(msg) from None
 
 
 # A str in the model and in the OPA input, documented as pydantic 1 documented it.
@@ -75,7 +76,8 @@ def _coercion_plan(annotation: Any) -> tuple[bool, bool, bool, bool, bool]:
       it (`dict | list[str]` ran dict() on a list of strings; `int | str` kept `true` as 1);
     - (any dict field with str keys: attributes, context, metadata, Kong's querystring and
       headers) bool keys are not coerced: `[[true, "x"]]` gave {"True": "x"} on pydantic 1 and
-      answers 422 here. Only a list of pairs can carry a bool key, so it is an unlikely input."""
+      answers 422 here. Only a list of pairs can carry a bool key, so it is an unlikely input.
+    """
     arms = _arms(annotation)
     plain = {arm for arm in arms if isinstance(arm, type)}
     dicts = [arm for arm in arms if arm is dict or typing.get_origin(arm) is dict]
@@ -172,7 +174,9 @@ class Pydantic1Compat(BaseModel):
         return _pydantic1_coercion(value, cls.model_fields[info.field_name].annotation)
 
     @field_serializer("*", mode="wrap")
-    def _exclude_none_inside_dicts(self, value: Any, handler: SerializerFunctionWrapHandler, info: SerializationInfo):
+    def _exclude_none_inside_dicts(
+        self, value: Any, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ):
         # response_model_exclude_none used to drop nulls inside dict fields too (debug, query,
         # attributes): FastAPI encoded pydantic 1 responses with jsonable_encoder. On pydantic 2 it
         # serializes through pydantic, which drops only None model fields. PER-16197.
@@ -181,7 +185,9 @@ class Pydantic1Compat(BaseModel):
 
 
 class BaseSchema(Pydantic1Compat):
-    model_config = ConfigDict(from_attributes=True, populate_by_name=True, coerce_numbers_to_str=True)
+    model_config = ConfigDict(
+        from_attributes=True, populate_by_name=True, coerce_numbers_to_str=True
+    )
 
 
 class User(BaseSchema):
@@ -201,9 +207,7 @@ class Resource(BaseSchema):
 
 
 class AuthorizationQuery(BaseSchema):
-    """
-    the format of is_allowed() input
-    """
+    """the format of is_allowed() input"""
 
     user: User
     action: str
@@ -230,9 +234,7 @@ class UrlTypes(StrEnum):
 
 
 class UrlAuthorizationQuery(BaseSchema):
-    """
-    the format of is_allowed_url() input
-    """
+    """the format of is_allowed_url() input"""
 
     user: User
     http_method: str
@@ -278,9 +280,11 @@ class _ResourceDetails(_TenantDetails):
 class _UserPermissionsResult(BaseSchema):
     tenant: _TenantDetails | None = None
     resource: _ResourceDetails | None = None
-    # Per item, as pydantic 1 applied Field(regex=) on a list[str]. pydantic 2 cannot apply `pattern`
-    # to a list: it raises on every non-empty value.
-    permissions: list[Annotated[str, StringConstraints(pattern="^.+:.+$")]] = Field(default_factory=list)
+    # Per item, as pydantic 1 applied Field(regex=) on a list[str]. pydantic 2 cannot apply
+    # `pattern` to a list: it raises on every non-empty value.
+    permissions: list[Annotated[str, StringConstraints(pattern="^.+:.+$")]] = Field(
+        default_factory=list
+    )
     roles: list[str] | None = None
 
 
@@ -322,15 +326,19 @@ AuthorizedUsersDict = dict[str, list[AuthorizedUserAssignment]]
 class AuthorizedUsersResult(BaseSchema):
     resource: str = Field(
         ...,
-        description="The resource that the result is about. Can be either 'resource:*' or 'resource:resource_instance'",
+        description=(
+            "The resource that the result is about. Can be either 'resource:*' or "
+            "'resource:resource_instance'"
+        ),
     )
     tenant: str = Field(..., description="The tenant that the result is about")
     users: AuthorizedUsersDict = Field(
         ...,
-        description="A key value mapping of the users that are "
-        "authorized for the resource. "
-        "The key is the user key and the value is a list of assignments allowing the user to perform "
-        "the requested action",
+        description=(
+            "A key value mapping of the users that are authorized for the resource. The "
+            "key is the user key and the value is a list of assignments allowing the user "
+            "to perform the requested action"
+        ),
     )
 
     @classmethod
@@ -385,9 +393,7 @@ class AuthorizedUsersResult(BaseSchema):
 
 
 class AuthorizedUsersAuthorizationQuery(BaseSchema):
-    """
-    the format of authorized_users input
-    """
+    """the format of authorized_users input"""
 
     action: str
     resource: Resource

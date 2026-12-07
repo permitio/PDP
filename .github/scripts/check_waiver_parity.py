@@ -23,11 +23,12 @@ from pathlib import Path
 try:
     import yaml
 except ModuleNotFoundError as exc:  # pragma: no cover - environment problem, not logic
-    raise SystemExit(
+    msg = (
         "check_waiver_parity.py needs PyYAML to read .trivyignore.yaml. Run it in the project "
         "environment, `uv run python .github/scripts/check_waiver_parity.py` (PyYAML is in the "
         "dev group), or through prek, which installs the hook's additional_dependencies."
-    ) from exc
+    )
+    raise SystemExit(msg) from exc
 
 TRIVYIGNORE = Path(".trivyignore.yaml")
 VEX = Path(".docker/scout/pdp-v2.vex.json")
@@ -52,18 +53,22 @@ def load_trivyignore(path: Path) -> dict[str, date | None]:
         SystemExit: The file is missing, is not YAML, or has the wrong shape.
     """
     if not path.is_file():
-        raise SystemExit(f"{path} does not exist - the Trivy waiver list is required.")
+        msg = f"{path} does not exist - the Trivy waiver list is required."
+        raise SystemExit(msg)
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as exc:
-        raise SystemExit(f"{path} is not valid YAML: {exc}") from exc
+        msg = f"{path} is not valid YAML: {exc}"
+        raise SystemExit(msg) from exc
     entries = data.get("vulnerabilities")
     if not isinstance(entries, list):
-        raise SystemExit(f"{path} has no `vulnerabilities:` list - expected a list of waivers.")
+        msg = f"{path} has no `vulnerabilities:` list - expected a list of waivers."
+        raise SystemExit(msg)
     waivers: dict[str, date | None] = {}
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get("id"):
-            raise SystemExit(f"{path} has a waiver entry without an `id:` - fix it: {entry!r}")
+            msg = f"{path} has a waiver entry without an `id:` - fix it: {entry!r}"
+            raise SystemExit(msg)
         waivers[str(entry["id"])] = _as_date(entry.get("expired_at"), path, str(entry["id"]))
     return waivers
 
@@ -79,7 +84,8 @@ def _as_date(value: object, path: Path, cve: str) -> date | None:
     try:
         return date.fromisoformat(str(value))
     except ValueError as exc:
-        raise SystemExit(f"{path}: `expired_at: {value!r}` on {cve} is not a YYYY-MM-DD date.") from exc
+        msg = f"{path}: `expired_at: {value!r}` on {cve} is not a YYYY-MM-DD date."
+        raise SystemExit(msg) from exc
 
 
 def load_vex(path: Path) -> set[str]:
@@ -95,19 +101,23 @@ def load_vex(path: Path) -> set[str]:
         SystemExit: The file is missing, is not JSON, or has the wrong shape.
     """
     if not path.is_file():
-        raise SystemExit(f"{path} does not exist - the Docker Scout waiver doc is required.")
+        msg = f"{path} does not exist - the Docker Scout waiver doc is required."
+        raise SystemExit(msg)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        raise SystemExit(f"{path} is not valid JSON: {exc}") from exc
+        msg = f"{path} is not valid JSON: {exc}"
+        raise SystemExit(msg) from exc
     statements = data.get("statements")
     if not isinstance(statements, list):
-        raise SystemExit(f"{path} has no `statements` list - expected an OpenVEX document.")
+        msg = f"{path} has no `statements` list - expected an OpenVEX document."
+        raise SystemExit(msg)
     ids: set[str] = set()
     for statement in statements:
         name = ((statement or {}).get("vulnerability") or {}).get("name")
         if not name:
-            raise SystemExit(f"{path} has a statement without `vulnerability.name`: {statement!r}")
+            msg = f"{path} has a statement without `vulnerability.name`: {statement!r}"
+            raise SystemExit(msg)
         ids.add(str(name))
     return ids
 
@@ -154,6 +164,7 @@ def expiring_soon(waivers: dict[str, date | None], today: date, warn_days: int) 
 
 
 def parse_args() -> argparse.Namespace:
+    """Parse the command line."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
         "--warn-days",
@@ -169,6 +180,11 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
+    """Check waiver parity and expiry, and print the result.
+
+    Returns:
+        1 when the waiver files disagree or a waiver has expired, else 0.
+    """
     args = parse_args()
     root = args.root or repo_root()
     waivers = load_trivyignore(root / TRIVYIGNORE)

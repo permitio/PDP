@@ -24,7 +24,9 @@ HIGH = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"  # 7.5
 MEDIUM = "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N"  # 4.8
 
 
-def _vuln(rustsec, cvss=None, *, name="h2", version="0.3.27", title="h2 issue", patched=(">=0.4.16",)):
+def _vuln(
+    rustsec, cvss=None, *, name="h2", version="0.3.27", title="h2 issue", patched=(">=0.4.16",)
+):
     return {
         "advisory": {"id": rustsec, "title": title, "cvss": cvss, "url": None},
         "package": {"name": name, "version": version},
@@ -33,7 +35,10 @@ def _vuln(rustsec, cvss=None, *, name="h2", version="0.3.27", title="h2 issue", 
 
 
 def _report(*vulns, warnings=None):
-    return {"vulnerabilities": {"count": len(vulns), "list": list(vulns)}, "warnings": warnings or {}}
+    return {
+        "vulnerabilities": {"count": len(vulns), "list": list(vulns)},
+        "warnings": warnings or {},
+    }
 
 
 @pytest.fixture
@@ -43,9 +48,13 @@ def run(tmp_path):
     def _run(report):
         path = tmp_path / "cargo-audit.json"
         if report is not None:
-            path.write_text(report if isinstance(report, str) else json.dumps(report), encoding="utf-8")
+            path.write_text(
+                report if isinstance(report, str) else json.dumps(report), encoding="utf-8"
+            )
         out, gh = tmp_path / "comment.md", tmp_path / "gh.txt"
-        assert audit.main(["--report", str(path), "--out", str(out), "--github-output", str(gh)]) == 0
+        assert (
+            audit.main(["--report", str(path), "--out", str(out), "--github-output", str(gh)]) == 0
+        )
         outputs = dict(line.split("=", 1) for line in gh.read_text(encoding="utf-8").splitlines())
         return out.read_text(encoding="utf-8"), outputs
 
@@ -88,7 +97,12 @@ def test_severity_from_score(score, expected):
 
 def test_clean_report_is_green_and_lists_warnings(run):
     warnings = {
-        "unmaintained": [{"package": {"name": "paste", "version": "1.0.15"}, "advisory": {"id": "RUSTSEC-2024-0436"}}]
+        "unmaintained": [
+            {
+                "package": {"name": "paste", "version": "1.0.15"},
+                "advisory": {"id": "RUSTSEC-2024-0436"},
+            }
+        ]
     }
     body, outputs = run(_report(warnings=warnings))
     assert body.startswith(f"{audit.MARKER}\n## :white_check_mark: Cargo Security Audit")
@@ -133,7 +147,9 @@ def test_unreadable_report_renders_the_parse_failure(run, raw):
 
 
 def test_untrusted_advisory_text_is_inert(run):
-    hostile = _vuln("NOT-RUSTSEC|x", cvss=HIGH, title="<img src=x> [click](https://evil.example) | pwn")
+    hostile = _vuln(
+        "NOT-RUSTSEC|x", cvss=HIGH, title="<img src=x> [click](https://evil.example) | pwn"
+    )
     hostile["advisory"]["url"] = "javascript:alert(1)"
     body, _ = run(_report(hostile))
     row = next(line for line in body.splitlines() if "NOT-RUSTSEC" in line)
@@ -145,7 +161,10 @@ def test_untrusted_advisory_text_is_inert(run):
 
 
 def test_rustsec_ids_link_to_rustsec():
-    assert audit.advisory_url({"id": "RUSTSEC-2026-0189"}) == "https://rustsec.org/advisories/RUSTSEC-2026-0189"
+    assert (
+        audit.advisory_url({"id": "RUSTSEC-2026-0189"})
+        == "https://rustsec.org/advisories/RUSTSEC-2026-0189"
+    )
     assert audit.advisory_url({"id": "GHSA-x", "url": "https://github.com/advisories/GHSA-x"}) == (
         "https://github.com/advisories/GHSA-x"
     )

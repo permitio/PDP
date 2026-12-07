@@ -73,8 +73,12 @@ import re
 import sys
 import tomllib
 from collections import Counter
-from collections.abc import Iterator, Mapping, Set
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Mapping
+    from collections.abc import Set as AbstractSet
 
 # Exit code for "the report itself is unusable", distinct from a verdict.
 EXIT_UNREADABLE_REPORT = 2
@@ -85,6 +89,7 @@ TRIVY_SCHEMA_VERSION = 2
 
 
 def parse_args() -> argparse.Namespace:
+    """Parse the command line."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--report", required=True, type=Path, help="Trivy JSON report")
     ap.add_argument("--tag", required=True, help="Image tag that was scanned")
@@ -124,7 +129,9 @@ def exact_pins(pyproject: Path | None = None) -> set[str]:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     requirements = list(data.get("project", {}).get("dependencies", []))
     for override in data.get("tool", {}).get("uv", {}).get("override-dependencies", []):
-        requirements += override.get("dependencies", []) if isinstance(override, dict) else [override]
+        requirements += (
+            override.get("dependencies", []) if isinstance(override, dict) else [override]
+        )
     pins: set[str] = set()
     for requirement in requirements:
         m = _PIN.match(requirement)
@@ -161,10 +168,17 @@ def _normalise(name: str) -> str:
 
 # Every action classify() returns, most work first. The verdict's table sorts each severity's rows
 # by it, and format_security_report.py ranks the owners of an advisory several packages share by it.
-ACTION_ORDER = {"no-fix": 0, "permit-opa": 1, "base-digest": 2, "pinned": 3, "lock": 4, "rebuild": 5}
+ACTION_ORDER = {
+    "no-fix": 0,
+    "permit-opa": 1,
+    "base-digest": 2,
+    "pinned": 3,
+    "lock": 4,
+    "rebuild": 5,
+}
 
 
-def classify(finding: dict, pins: Set[str] = frozenset()) -> str:
+def classify(finding: dict, pins: AbstractSet[str] = frozenset()) -> str:
     """Who has to act on this finding.
 
     A Python package with a fix is 'lock' or 'pinned', never 'rebuild', whatever main's uv.lock
@@ -217,8 +231,10 @@ def _release(version: str) -> list[int]:
     return parts
 
 
-def lock_still_flagged(pkg: str, action: str, locked: Mapping[str, Set[str]], *, installed: str) -> bool:
-    """Whether main's uv.lock still holds the version Trivy flagged for a 'lock' or 'pinned' finding.
+def lock_still_flagged(
+    pkg: str, action: str, locked: Mapping[str, AbstractSet[str]], *, installed: str
+) -> bool:
+    """Whether main's uv.lock still holds the flagged version of a 'lock' or 'pinned' finding.
 
     True when every version main's lock holds for the package is the scanned image's own
     version: a release reinstalls that very version, so it cannot clear the finding. This
@@ -239,7 +255,9 @@ def lock_still_flagged(pkg: str, action: str, locked: Mapping[str, Set[str]], *,
     return all(_same_version(version, installed) for version in versions)
 
 
-def lock_note(pkg: str, action: str, locked: Mapping[str, Set[str]], *, installed: str) -> str:
+def lock_note(
+    pkg: str, action: str, locked: Mapping[str, AbstractSet[str]], *, installed: str
+) -> str:
     """What main's uv.lock holds for a 'lock' or 'pinned' finding, and what to do about it.
 
     When the lock still holds the version Trivy flagged (:func:`lock_still_flagged`), the note
@@ -269,7 +287,10 @@ def lock_note(pkg: str, action: str, locked: Mapping[str, Set[str]], *, installe
     else:
         update = f"raise the `==` pin for {name} in pyproject.toml and run `uv lock`"
     if lock_still_flagged(pkg, action, locked, installed=installed):
-        return f"main's uv.lock still holds {held}, the version Trivy flagged - {update}, then cut a release"
+        return (
+            f"main's uv.lock still holds {held}, the version Trivy flagged - {update}, "
+            "then cut a release"
+        )
     judged = "that version carries" if len(versions) == 1 else "every one of those versions carries"
     return (
         f"main's uv.lock has {held} - cutting a release clears each finding whose fix {judged}; "
@@ -291,50 +312,57 @@ def load_report(report: Path) -> dict:
             Every message names the file and what to do about it.
     """
     if not report.is_file():
-        raise ReportUnreadableError(
+        msg = (
             f"{report} does not exist. The Trivy step did not write a report - check whether "
             f"it ran, and that its `output:` matches the --report path."
         )
+        raise ReportUnreadableError(msg)
     raw = report.read_text(encoding="utf-8", errors="replace")
     if not raw.strip():
-        raise ReportUnreadableError(
+        msg = (
             f"{report} is empty (0 usable bytes). Trivy exited before writing results - "
             f"check the scan step's log for a DB download or image-pull failure."
         )
+        raise ReportUnreadableError(msg)
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise ReportUnreadableError(
+        msg = (
             f"{report} is not valid JSON ({exc}). The scan was interrupted or the file was "
             f"truncated; re-run the scan step."
-        ) from exc
+        )
+        raise ReportUnreadableError(msg) from exc
     if not isinstance(data, dict):
-        raise ReportUnreadableError(
+        msg = (
             f"{report} is a JSON {type(data).__name__}, expected an object with `Results`. "
             f"Check that the Trivy step used `format: json`."
         )
+        raise ReportUnreadableError(msg)
     return data
 
 
 def _require_trivy_schema(data: dict, report: Path | str) -> None:
-    """Raise :class:`ReportUnreadableError` unless `SchemaVersion` is the one Trivy's JSON format writes."""
+    """Raise :class:`ReportUnreadableError` unless the report has Trivy's `SchemaVersion`."""
     version = data.get("SchemaVersion")
     if version is None:
-        raise ReportUnreadableError(
-            f"{report} is not a Trivy JSON report: it has no `SchemaVersion`, which Trivy's JSON format "
-            f"always writes. Check that the Trivy step used `format: json` (not `sarif` or a template) and "
-            f"that nothing rewrote the file."
+        msg = (
+            f"{report} is not a Trivy JSON report: it has no `SchemaVersion`, which Trivy's JSON "
+            "format always writes. Check that the Trivy step used `format: json` (not `sarif` or a "
+            "template) and that nothing rewrote the file."
         )
+        raise ReportUnreadableError(msg)
     if version != TRIVY_SCHEMA_VERSION:
         found = (
             f"`SchemaVersion` {version}"
             if isinstance(version, int)
             else f"a `SchemaVersion` that is a JSON {type(version).__name__}"
         )
-        raise ReportUnreadableError(
-            f"{report} has {found}, and these scripts read Trivy's schema {TRIVY_SCHEMA_VERSION}. If Trivy "
-            f"changed its JSON layout, update vulnerabilities() in .github/scripts/classify_image_cves.py."
+        msg = (
+            f"{report} has {found}, and these scripts read Trivy's schema {TRIVY_SCHEMA_VERSION}. "
+            "If Trivy changed its JSON layout, update vulnerabilities() in "
+            ".github/scripts/classify_image_cves.py."
         )
+        raise ReportUnreadableError(msg)
 
 
 def vulnerabilities(data: dict, report: Path | str) -> Iterator[tuple[dict, dict]]:
@@ -362,10 +390,11 @@ def vulnerabilities(data: dict, report: Path | str) -> Iterator[tuple[dict, dict
             layout is not a list of objects.
     """
 
-    def unreadable(what: str, value: object) -> ReportUnreadableError:
+    def unreadable(value: object, *, what: str) -> ReportUnreadableError:
         return ReportUnreadableError(
-            f"{report} is not laid out as a Trivy JSON report: {what} is a JSON {type(value).__name__}. "
-            f"Check that the Trivy step used `format: json` and that nothing rewrote the file."
+            f"{report} is not laid out as a Trivy JSON report: {what} is a JSON "
+            f"{type(value).__name__}. Check that the Trivy step used `format: json` and that "
+            f"nothing rewrote the file."
         )
 
     _require_trivy_schema(data, report)
@@ -373,25 +402,25 @@ def vulnerabilities(data: dict, report: Path | str) -> Iterator[tuple[dict, dict
     if results is None:
         return
     if not isinstance(results, list):
-        raise unreadable("`Results`", results)
+        raise unreadable(results, what="`Results`")
     for result in results:
         if not isinstance(result, dict):
-            raise unreadable("a `Results` entry", result)
+            raise unreadable(result, what="a `Results` entry")
         vulns = result.get("Vulnerabilities")
         if vulns is None:
             continue
         if not isinstance(vulns, list):
-            raise unreadable("`Vulnerabilities`", vulns)
+            raise unreadable(vulns, what="`Vulnerabilities`")
         for vuln in vulns:
             if not isinstance(vuln, dict):
-                raise unreadable("a `Vulnerabilities` entry", vuln)
+                raise unreadable(vuln, what="a `Vulnerabilities` entry")
             yield result, vuln
 
 
 def collect(
     report: Path,
-    pins: Set[str] | None = None,
-    locked: Mapping[str, Set[str]] | None = None,
+    pins: AbstractSet[str] | None = None,
+    locked: Mapping[str, AbstractSet[str]] | None = None,
 ) -> list[dict]:
     """Flatten Trivy's per-target results, de-duplicating on (package, CVE).
 
@@ -444,7 +473,9 @@ def collect(
     for f in findings.values():
         f["action"] = classify(f, pins)
         f["lock_note"] = lock_note(f["pkg"], f["action"], locked, installed=f["installed"])
-        f["lock_still_flagged"] = lock_still_flagged(f["pkg"], f["action"], locked, installed=f["installed"])
+        f["lock_still_flagged"] = lock_still_flagged(
+            f["pkg"], f["action"], locked, installed=f["installed"]
+        )
     order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
     return sorted(
         findings.values(),
@@ -517,10 +548,11 @@ def _next_steps(by_action: dict[str, list[dict]]) -> list[str]:
         )
     if opa:
         steps.append(
-            f"- For {', '.join(sorted({_cell(f['pkg']) for f in opa}))}: a release clears each finding "
-            "whose fix permit-opa's `go.mod` already carries at the commit `.github/workflows/tests.yml` "
-            "pins, since the published image was built from an older pin. For the rest, bump the module "
-            "in permit-opa's `go.mod` and merge that there, unless permit-opa main already has the bump. "
+            f"- For {', '.join(sorted({_cell(f['pkg']) for f in opa}))}: a release clears each "
+            "finding whose fix permit-opa's `go.mod` already carries at the commit "
+            "`.github/workflows/tests.yml` pins, since the published image was built from an older "
+            "pin. For the rest, bump the module in permit-opa's `go.mod` and merge that there, "
+            "unless permit-opa main already has the bump. "
             "Then move the permit-opa `ref:` pin in `.github/workflows/tests.yml` and "
             "`.github/workflows/release.yml` to a permit-opa main commit that has the bump (the "
             "comment above that checkout in `tests.yml` says how), and cut a release once that "
@@ -556,8 +588,21 @@ def _without_lock_note(findings: list[dict]) -> str:
 
 
 def render(tag: str, findings: list[dict], verdict: str) -> str:
+    """Render the verdict as Markdown: headline, counts per owner, findings table, next steps.
+
+    Args:
+        tag: The image tag that was scanned.
+        findings: Output of :func:`collect`.
+        verdict: CLEAN, REBUILD or SOURCE, as :func:`main` decides it.
+
+    Returns:
+        The Markdown body, ending in a newline.
+    """
     if verdict == "CLEAN":
-        return f"## `permitio/pdp-v2:{tag}` - CLEAN\n\nNo CRITICAL/HIGH findings after applying `.trivyignore.yaml`.\n"
+        return (
+            f"## `permitio/pdp-v2:{tag}` - CLEAN\n\n"
+            "No CRITICAL/HIGH findings after applying `.trivyignore.yaml`.\n"
+        )
 
     by_action: dict[str, list[dict]] = {
         a: [f for f in findings if f["action"] == a]
@@ -603,15 +648,15 @@ def render(tag: str, findings: list[dict], verdict: str) -> str:
         pinned_open = [f for f in pinned if not f["lock_still_flagged"]]
         if held:
             parts.append(
-                f"{len(held)} finding(s) are in Python packages whose flagged version main's uv.lock "
-                "still holds, so a release reinstalls it - the lock, or the `==` pin in pyproject.toml, "
-                "has to move first"
+                f"{len(held)} finding(s) are in Python packages whose flagged version main's "
+                "uv.lock still holds, so a release reinstalls it - the lock, or the `==` pin in "
+                "pyproject.toml, has to move first"
             )
         if lock_open:
             parts.append(
-                f"{len(lock_open)} finding(s) are in Python packages, which a rebuild installs from main's "
-                "uv.lock as it is - unless main's locked version carries the fix, the lock has to be "
-                "updated (Next step names each locked version)"
+                f"{len(lock_open)} finding(s) are in Python packages, which a rebuild installs "
+                "from main's uv.lock as it is - unless main's locked version carries the fix, the "
+                "lock has to be updated (Next step names each locked version)"
             )
         if pinned_open:
             parts.append(
@@ -631,10 +676,16 @@ def render(tag: str, findings: list[dict], verdict: str) -> str:
         "",
         f"- Findings: **{len(findings)}** ({severity_breakdown(findings)})",
         f"- Cleared by rebuilding this repo: **{len(rebuildable)}**",
-        f"- Need a permit-opa `go.mod` bump and a pin move here, unless main's pin already has the fix: **{len(opa)}**",
+        (
+            "- Need a permit-opa `go.mod` bump and a pin move here, unless main's pin already has "
+            f"the fix: **{len(opa)}**"
+        ),
         f"- Need the golang base digest to move: **{len(base)}**",
         f"- Need a uv.lock update, unless main's lock already has the fix: **{len(lock)}**",
-        f"- Need an exact pin in pyproject.toml moved, unless main's pin has the fix: **{len(pinned)}**",
+        (
+            "- Need an exact pin in pyproject.toml moved, unless main's pin has the fix: "
+            f"**{len(pinned)}**"
+        ),
         f"- No upstream fix available: **{len(nofix)}**",
         "",
         "| Severity | Package | Installed | CVE | Fixed in | Owner |",
@@ -651,7 +702,11 @@ def render(tag: str, findings: list[dict], verdict: str) -> str:
     for f in findings:
         fixed = f"`{_cell(f['fixed'])}`" if f["fixed"] else "_none available_"
         cve = _cell(f["cve"])
-        cve_cell = f"[{cve}](https://avd.aquasec.com/nvd/{cve.lower()})" if _CVE_ID.match(f["cve"]) else cve
+        cve_cell = (
+            f"[{cve}](https://avd.aquasec.com/nvd/{cve.lower()})"
+            if _CVE_ID.match(f["cve"])
+            else cve
+        )
         lines.append(
             f"| {_cell(f['severity'])} | `{_cell(f['pkg'])}` | `{_cell(f['installed'])}` | "
             f"{cve_cell} | {fixed} | {owner[f['action']]} |"
@@ -691,6 +746,11 @@ def fail_unreadable(args: argparse.Namespace, reason: str) -> int:
 
 
 def main() -> int:
+    """Classify the report, print the verdict and append it to the job summary.
+
+    Returns:
+        0 for every verdict, :data:`EXIT_UNREADABLE_REPORT` when the report cannot be read.
+    """
     args = parse_args()
     try:
         findings = collect(args.report)

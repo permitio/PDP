@@ -36,7 +36,15 @@ classifier = _load("classify_image_cves")
 parity = _load("check_waiver_parity")
 
 
-def _vuln(cve, severity="HIGH", pkg="openssl", fixed="3.5.5-r0", title="something", *, installed="3.5.4-r0"):
+def _vuln(
+    cve,
+    severity="HIGH",
+    pkg="openssl",
+    fixed="3.5.5-r0",
+    title="something",
+    *,
+    installed="3.5.4-r0",
+):
     return {
         "VulnerabilityID": cve,
         "PkgName": pkg,
@@ -49,7 +57,10 @@ def _vuln(cve, severity="HIGH", pkg="openssl", fixed="3.5.5-r0", title="somethin
 
 
 def _trivy(*vulns, target_type="alpine"):
-    return {"SchemaVersion": 2, "Results": [{"Target": "img", "Type": target_type, "Vulnerabilities": list(vulns)}]}
+    return {
+        "SchemaVersion": 2,
+        "Results": [{"Target": "img", "Type": target_type, "Vulnerabilities": list(vulns)}],
+    }
 
 
 # What `trivy image --format sarif` writes: valid JSON, but not the JSON format.
@@ -64,19 +75,45 @@ TRIVY_SARIF = {
 NOT_TRIVY_LAYOUTS = [
     pytest.param({}, "it has no `SchemaVersion`", id="empty-object"),
     pytest.param(TRIVY_SARIF, "it has no `SchemaVersion`", id="sarif"),
-    pytest.param({"SchemaVersion": None, "Results": []}, "it has no `SchemaVersion`", id="null-schema-version"),
-    pytest.param({"SchemaVersion": 1, "Results": []}, "has `SchemaVersion` 1,", id="older-schema-version"),
-    pytest.param({"SchemaVersion": "2", "Results": []}, "a `SchemaVersion` that is a JSON str", id="schema-as-text"),
-    pytest.param({"SchemaVersion": 2, "Results": "img"}, "`Results` is a JSON str", id="results-not-a-list"),
-    pytest.param({"SchemaVersion": 2, "Results": {}}, "`Results` is a JSON dict", id="results-an-empty-object"),
-    pytest.param({"SchemaVersion": 2, "Results": ["img"]}, "a `Results` entry is a JSON str", id="result-not-object"),
     pytest.param(
-        {"SchemaVersion": 2, "Results": [{"Type": "alpine", "Vulnerabilities": {"CVE-2026-1": {}}}]},
+        {"SchemaVersion": None, "Results": []},
+        "it has no `SchemaVersion`",
+        id="null-schema-version",
+    ),
+    pytest.param(
+        {"SchemaVersion": 1, "Results": []}, "has `SchemaVersion` 1,", id="older-schema-version"
+    ),
+    pytest.param(
+        {"SchemaVersion": "2", "Results": []},
+        "a `SchemaVersion` that is a JSON str",
+        id="schema-as-text",
+    ),
+    pytest.param(
+        {"SchemaVersion": 2, "Results": "img"}, "`Results` is a JSON str", id="results-not-a-list"
+    ),
+    pytest.param(
+        {"SchemaVersion": 2, "Results": {}},
+        "`Results` is a JSON dict",
+        id="results-an-empty-object",
+    ),
+    pytest.param(
+        {"SchemaVersion": 2, "Results": ["img"]},
+        "a `Results` entry is a JSON str",
+        id="result-not-object",
+    ),
+    pytest.param(
+        {
+            "SchemaVersion": 2,
+            "Results": [{"Type": "alpine", "Vulnerabilities": {"CVE-2026-1": {}}}],
+        },
         "`Vulnerabilities` is a JSON dict",
         id="vulnerabilities-not-a-list",
     ),
     pytest.param(
-        {"SchemaVersion": 2, "Results": [{"Type": "alpine", "Vulnerabilities": [_vuln("CVE-2026-1"), "CVE-2026-2"]}]},
+        {
+            "SchemaVersion": 2,
+            "Results": [{"Type": "alpine", "Vulnerabilities": [_vuln("CVE-2026-1"), "CVE-2026-2"]}],
+        },
         "a `Vulnerabilities` entry is a JSON str",
         id="vulnerability-not-an-object",
     ),
@@ -84,26 +121,38 @@ NOT_TRIVY_LAYOUTS = [
 
 
 def _realistic_vuln(cve, severity, *, pkg="libssl3"):
-    """One `Vulnerabilities` entry as Trivy 0.70 writes it for an Alpine package (values made up)."""
+    """One `Vulnerabilities` entry as Trivy 0.70 writes it for an Alpine package.
+
+    The values are made up.
+    """
     return {
         "VulnerabilityID": cve,
         "PkgID": f"{pkg}@3.5.4-r0",
         "PkgName": pkg,
-        "PkgIdentifier": {"PURL": f"pkg:apk/alpine/{pkg}@3.5.4-r0?arch=x86_64&distro=3.23.6", "UID": "5f2c0a1b"},
+        "PkgIdentifier": {
+            "PURL": f"pkg:apk/alpine/{pkg}@3.5.4-r0?arch=x86_64&distro=3.23.6",
+            "UID": "5f2c0a1b",
+        },
         "InstalledVersion": "3.5.4-r0",
         "FixedVersion": "3.5.5-r0",
         "Status": "fixed",
         "Layer": {"Digest": "sha256:" + "a" * 64, "DiffID": "sha256:" + "b" * 64},
         "SeveritySource": "nvd",
         "PrimaryURL": f"https://avd.aquasec.com/nvd/{cve.lower()}",
-        "DataSource": {"ID": "alpine", "Name": "Alpine Secdb", "URL": "https://secdb.alpinelinux.org/"},
+        "DataSource": {
+            "ID": "alpine",
+            "Name": "Alpine Secdb",
+            "URL": "https://secdb.alpinelinux.org/",
+        },
         "Fingerprint": "sha256:" + "c" * 64,
         "Title": "openssl: out-of-bounds write",
         "Description": "An out-of-bounds write in OpenSSL.",
         "Severity": severity,
         "CweIDs": ["CWE-787"],
         "VendorSeverity": {"alpine": 3, "nvd": 4},
-        "CVSS": {"nvd": {"V3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "V3Score": 9.8}},
+        "CVSS": {
+            "nvd": {"V3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "V3Score": 9.8}
+        },
         "References": [f"https://www.cve.org/CVERecord?id={cve}"],
         "PublishedDate": "2026-09-01T00:00:00Z",
         "LastModifiedDate": "2026-09-02T00:00:00Z",
@@ -132,13 +181,23 @@ def _realistic_trivy(*vulns, results=True):
             "RepoTags": ["permitio/pdp-v2:next"],
             "RepoDigests": ["permitio/pdp-v2@sha256:" + "f" * 64],
             "Reference": "permitio/pdp-v2:next",
-            "ImageConfig": {"architecture": "amd64", "os": "linux", "config": {"Entrypoint": ["/app/start.sh"]}},
-            "Layers": [{"Size": 412345678, "Digest": "sha256:" + "a" * 64, "DiffID": "sha256:" + "b" * 64}],
+            "ImageConfig": {
+                "architecture": "amd64",
+                "os": "linux",
+                "config": {"Entrypoint": ["/app/start.sh"]},
+            },
+            "Layers": [
+                {"Size": 412345678, "Digest": "sha256:" + "a" * 64, "DiffID": "sha256:" + "b" * 64}
+            ],
         },
     }
     if not results:
         return report
-    alpine = {"Target": "permitio/pdp-v2:next (alpine 3.23.6)", "Class": "os-pkgs", "Type": "alpine"}
+    alpine = {
+        "Target": "permitio/pdp-v2:next (alpine 3.23.6)",
+        "Class": "os-pkgs",
+        "Type": "alpine",
+    }
     if vulns:
         alpine["Vulnerabilities"] = list(vulns)
     python = {"Target": "Python", "Class": "lang-pkgs", "Type": "python-pkg"}
@@ -179,7 +238,9 @@ def test_clean_report_says_clean():
 
 
 def test_results_null_is_not_a_parse_failure():
-    body, counts = fmt.format_report({"SchemaVersion": 2, "Results": None}, None, "permitio/pdp-v2:next")
+    body, counts = fmt.format_report(
+        {"SchemaVersion": 2, "Results": None}, None, "permitio/pdp-v2:next"
+    )
     assert counts == {"critical": 0, "high": 0, "total": 0, "parse_ok": True}
     assert ":white_check_mark:" in body
 
@@ -209,7 +270,9 @@ def test_duplicate_rows_are_collapsed_once_not_double_counted():
 def test_non_string_trivy_fields_are_read_as_text():
     vuln = {"VulnerabilityID": 2026, "PkgName": 7, "InstalledVersion": 1, "FixedVersion": 2.5}
     vuln |= {"Severity": 9, "Title": 4}
-    [row] = fmt.collect_trivy({"SchemaVersion": 2, "Results": [{"Type": 0, "Vulnerabilities": [vuln]}]})
+    [row] = fmt.collect_trivy(
+        {"SchemaVersion": 2, "Results": [{"Type": 0, "Vulnerabilities": [vuln]}]}
+    )
     assert row == {
         "pkg": "7",
         "cve": "2026",
@@ -287,7 +350,12 @@ def test_hostile_scanner_text_cannot_plant_its_own_link():
         "runs": [
             {
                 "tool": {"driver": {"rules": rules}},
-                "results": [{"ruleId": "CVE-2026-3", "message": {"text": "[Click here](https://evil.example)"}}],
+                "results": [
+                    {
+                        "ruleId": "CVE-2026-3",
+                        "message": {"text": "[Click here](https://evil.example)"},
+                    }
+                ],
             }
         ]
     }
@@ -303,7 +371,10 @@ def test_non_cve_advisory_ids_render_as_plain_text_not_links():
 
 
 def test_well_formed_cve_ids_still_link_to_the_advisory():
-    assert fmt.cve_link("CVE-2026-50271") == "[CVE-2026-50271](https://avd.aquasec.com/nvd/cve-2026-50271)"
+    assert (
+        fmt.cve_link("CVE-2026-50271")
+        == "[CVE-2026-50271](https://avd.aquasec.com/nvd/cve-2026-50271)"
+    )
 
 
 def test_scout_rule_without_a_security_severity_falls_back_instead_of_crashing():
@@ -324,7 +395,10 @@ def test_huge_report_is_truncated_under_githubs_comment_size_limit():
     # GitHub 422s an issue-comment body over 65536 characters, which would turn the
     # comment step red on a report that is merely large.
     report = _trivy(
-        *(_vuln(f"CVE-2026-{n}", "CRITICAL", pkg=f"package-number-{n}", title="x" * 120) for n in range(4000))
+        *(
+            _vuln(f"CVE-2026-{n}", "CRITICAL", pkg=f"package-number-{n}", title="x" * 120)
+            for n in range(4000)
+        )
     )
     body, counts = fmt.format_report(report, None, "permitio/pdp-v2:next")
     # The COUNTS are never capped - only the rows are.
@@ -344,7 +418,9 @@ def test_a_report_that_fits_is_not_truncated():
 
 
 def test_missing_scout_sarif_is_unavailable_not_clean():
-    body, counts = fmt.format_report(_trivy(), None, "permitio/pdp-v2:next", scout_error="`scout.sarif` does not exist")
+    body, counts = fmt.format_report(
+        _trivy(), None, "permitio/pdp-v2:next", scout_error="`scout.sarif` does not exist"
+    )
     assert counts["parse_ok"] is False
     assert "Docker Scout results unavailable" in body
     assert "did not run" not in body
@@ -383,7 +459,9 @@ def test_scout_sarif_findings_are_rendered_and_deduplicated_against_trivy():
 
 
 def test_scout_severity_falls_back_to_the_result_level():
-    sarif = {"runs": [{"tool": {"driver": {}}, "results": [{"ruleId": "CVE-2026-3", "level": "error"}]}]}
+    sarif = {
+        "runs": [{"tool": {"driver": {}}, "results": [{"ruleId": "CVE-2026-3", "level": "error"}]}]
+    }
     _, counts = fmt.format_report(_trivy(), sarif, "img:next")
     assert counts["high"] == 1
 
@@ -438,7 +516,9 @@ def test_format_cli_still_exits_zero_on_a_zero_byte_report(tmp_path):
     assert "parse_ok=false" in gh_out.read_text()
 
 
-def _format_cli(report: Path, script: Path = SCRIPTS / "format_scan_report.py") -> tuple[dict[str, str], str]:
+def _format_cli(
+    report: Path, script: Path = SCRIPTS / "format_scan_report.py"
+) -> tuple[dict[str, str], str]:
     """Run the gate's formatter on a Trivy report alone; return its outputs and the comment body."""
     gh_out, body = report.parent / "gh_output", report.parent / "body.md"
     result = subprocess.run(
@@ -467,7 +547,9 @@ def _format_cli(report: Path, script: Path = SCRIPTS / "format_scan_report.py") 
     ("payload", "outputs", "headline"),
     [
         pytest.param(
-            _realistic_trivy(_realistic_vuln("CVE-2026-1", "CRITICAL"), _realistic_vuln("CVE-2026-2", "HIGH")),
+            _realistic_trivy(
+                _realistic_vuln("CVE-2026-1", "CRITICAL"), _realistic_vuln("CVE-2026-2", "HIGH")
+            ),
             {"critical": "1", "high": "1", "total": "2", "parse_ok": "true"},
             ":x: **1 CRITICAL / 1 HIGH** finding(s) after waivers.",
             id="findings",
@@ -498,7 +580,9 @@ def test_gate_fails_closed_on_a_report_not_laid_out_as_trivys(tmp_path, payload,
     outputs, body = _format_cli(_write(tmp_path / "trivy.json", payload))
     assert outputs["parse_ok"] == "false"
     assert body.startswith(fmt.MARKER + "\n")
-    assert ":x: **Scan report could not be parsed - treat this as a FAILURE, not as clean.**" in body
+    assert (
+        ":x: **Scan report could not be parsed - treat this as a FAILURE, not as clean.**" in body
+    )
     assert f":x: **Trivy report unavailable.** {tmp_path / 'trivy.json'}" in body
     assert what in body
     assert ":white_check_mark:" not in body
@@ -518,7 +602,9 @@ def test_collect_trivy_never_skips_what_does_not_fit(payload, what):
         pytest.param("def broken(:\n", "SyntaxError", id="broken"),
     ],
 )
-def test_gate_fails_closed_with_its_comment_when_the_classifier_does_not_load(tmp_path, classifier_source, why):
+def test_gate_fails_closed_with_its_comment_when_the_classifier_does_not_load(
+    tmp_path, classifier_source, why
+):
     # The comment step runs only when the formatter succeeds, so failing to load the classifier
     # has to surface as parse_ok=false and a red body, not as a crash.
     scripts = tmp_path / "scripts"
@@ -526,13 +612,17 @@ def test_gate_fails_closed_with_its_comment_when_the_classifier_does_not_load(tm
     shutil.copy(SCRIPTS / "format_scan_report.py", scripts)
     if classifier_source is not None:
         (scripts / "classify_image_cves.py").write_text(classifier_source, encoding="utf-8")
-    report = _write(tmp_path / "trivy.json", _realistic_trivy(_realistic_vuln("CVE-2026-1", "CRITICAL")))
+    report = _write(
+        tmp_path / "trivy.json", _realistic_trivy(_realistic_vuln("CVE-2026-1", "CRITICAL"))
+    )
 
     outputs, body = _format_cli(report, script=scripts / "format_scan_report.py")
 
     assert outputs["parse_ok"] == "false"
     assert body.startswith(fmt.MARKER + "\n")
-    assert ":x: **Scan report could not be parsed - treat this as a FAILURE, not as clean.**" in body
+    assert (
+        ":x: **Scan report could not be parsed - treat this as a FAILURE, not as clean.**" in body
+    )
     assert f"classify_image_cves.py, which checks the report's layout, did not load: {why}" in body
 
 
@@ -560,9 +650,15 @@ def test_permit_opa_go_module_forces_source(tmp_path):
 @pytest.mark.parametrize(
     ("pkg", "shown"),
     [
-        pytest.param("github.com/containerd/containerd/v2", "github.com/containerd/containerd/v2", id="containerd"),
+        pytest.param(
+            "github.com/containerd/containerd/v2",
+            "github.com/containerd/containerd/v2",
+            id="containerd",
+        ),
         # Unescaped, the newline would end the step and start a forged "- Cut a release" one.
-        pytest.param("evil|mod`\n- Cut a release", "evil\\|mod' - Cut a release", id="hostile-name"),
+        pytest.param(
+            "evil|mod`\n- Cut a release", "evil\\|mod' - Cut a release", id="hostile-name"
+        ),
     ],
 )
 def test_a_go_module_in_the_opa_binary_says_to_move_the_permit_opa_pin(tmp_path, pkg, shown):
@@ -574,20 +670,27 @@ def test_a_go_module_in_the_opa_binary_says_to_move_the_permit_opa_pin(tmp_path,
     body = classifier.render("latest", classifier.collect(report), "SOURCE")
     lines = body.splitlines()
     assert _headline(body) == (
-        MIGHT_NOT + "1 finding(s) are in Go modules linked into `/app/bin/opa`, which is built from the "
-        "**permit-opa** commit this repo's workflows pin - unless main's pin already carries the fix, it "
-        "takes a `go.mod` bump in that repo, then a PR here moving the pin."
+        MIGHT_NOT
+        + (
+            "1 finding(s) are in Go modules linked into `/app/bin/opa`, which is built "
+            "from the **permit-opa** commit this repo's workflows pin - unless main's pin "
+            "already carries the fix, it takes a `go.mod` bump in that repo, then a PR "
+            "here moving the pin."
+        )
     )
     assert (
-        "- Need a permit-opa `go.mod` bump and a pin move here, unless main's pin already has the fix: **1**" in lines
-    )
+        "- Need a permit-opa `go.mod` bump and a pin move here, unless main's pin "
+        "already has the fix: **1**"
+    ) in lines
     assert (
-        f"- For {shown}: a release clears each finding whose fix permit-opa's `go.mod` already carries at "
-        "the commit `.github/workflows/tests.yml` pins, since the published image was built from an older "
-        "pin. For the rest, bump the module in permit-opa's `go.mod` and merge that there, unless permit-opa "
-        "main already has the bump. Then move the permit-opa `ref:` pin in `.github/workflows/tests.yml` and "
-        "`.github/workflows/release.yml` to a permit-opa main commit that has the bump (the comment above "
-        "that checkout in `tests.yml` says how), and cut a release once that PR merges. Without the pin "
+        f"- For {shown}: a release clears each finding whose fix permit-opa's `go.mod` "
+        "already carries at the commit `.github/workflows/tests.yml` pins, since the "
+        "published image was built from an older pin. For the rest, bump the module in "
+        "permit-opa's `go.mod` and merge that there, unless permit-opa main already "
+        "has the bump. Then move the permit-opa `ref:` pin in "
+        "`.github/workflows/tests.yml` and `.github/workflows/release.yml` to a "
+        "permit-opa main commit that has the bump (the comment above that checkout in "
+        "`tests.yml` says how), and cut a release once that PR merges. Without the pin "
         "move, a rebuild compiles the old `go.mod`."
     ) in lines
     assert not any(line.startswith("- Cut a release") for line in lines)
@@ -610,13 +713,20 @@ def _permit_opa_refs(workflow: str) -> list[object]:
 def test_both_workflows_pin_permit_opa_to_one_full_sha():
     # The Go-module step above sends a human to these two pins. "Pre build PDP tests" in tests.yml
     # checks the same, but in build-pdp-image, which is not a required check: when it fails, the
-    # required pdp-tester is skipped, and a skipped required check does not block a merge. This does.
+    # required pdp-tester is skipped, and a skipped required check does not block a merge. This
+    # does.
     refs = {workflow: _permit_opa_refs(workflow) for workflow in PERMIT_OPA_PIN_WORKFLOWS}
-    assert all(len(found) == 1 for found in refs.values()), f"one permit-opa checkout per workflow: {refs}"
+    assert all(len(found) == 1 for found in refs.values()), (
+        f"one permit-opa checkout per workflow: {refs}"
+    )
     pins = {str(ref) for found in refs.values() for ref in found}
-    assert len(pins) == 1, f"tests.yml and release.yml must pin permit-opa to the same commit: {refs}"
+    assert len(pins) == 1, (
+        f"tests.yml and release.yml must pin permit-opa to the same commit: {refs}"
+    )
     [pin] = pins
-    assert re.fullmatch(r"[0-9a-f]{40}", pin), f"permit-opa must be pinned to a full commit SHA, not {pin!r}"
+    assert re.fullmatch(r"[0-9a-f]{40}", pin), (
+        f"permit-opa must be pinned to a full commit SHA, not {pin!r}"
+    )
 
 
 def test_go_stdlib_needs_the_golang_base_digest_to_move(tmp_path):
@@ -629,7 +739,12 @@ def test_go_stdlib_needs_the_golang_base_digest_to_move(tmp_path):
 
 
 # A uv.lock as main might hold it; "forked" is locked at two versions, one per resolution fork.
-MAINS_LOCK = {"httpx": {"0.28.1"}, "starlette": {"0.50.0"}, "typing-extensions": {"4.14.0"}, "forked": {"1.0", "2.0"}}
+MAINS_LOCK = {
+    "httpx": {"0.28.1"},
+    "starlette": {"0.50.0"},
+    "typing-extensions": {"4.14.0"},
+    "forked": {"1.0", "2.0"},
+}
 
 
 @pytest.mark.parametrize(
@@ -641,10 +756,14 @@ MAINS_LOCK = {"httpx": {"0.28.1"}, "starlette": {"0.50.0"}, "typing-extensions":
         pytest.param("httpx", "0.28.0", "9.9.9", "lock", id="lock-below-the-fix"),
         pytest.param("httpx", "0.28.0", "0.28.1", "lock", id="lock-at-the-fix"),
         pytest.param("httpx", "0.27.0", "0.27.5", "lock", id="lock-above-the-fix"),
-        pytest.param("httpx", "0.27.0", "0.27.2, 0.28.1", "lock", id="lock-at-one-of-several-fixes"),
+        pytest.param(
+            "httpx", "0.27.0", "0.27.2, 0.28.1", "lock", id="lock-at-one-of-several-fixes"
+        ),
         pytest.param("forked", "0.1", "0.5", "lock", id="every-fork-above-the-fix"),
         pytest.param("httpx", "0.28.0", "not a version", "lock", id="unparsable-fix"),
-        pytest.param("Typing_Extensions", "4.13.0", "4.14.0", "lock", id="name-spelled-differently"),
+        pytest.param(
+            "Typing_Extensions", "4.13.0", "4.14.0", "lock", id="name-spelled-differently"
+        ),
         pytest.param("not-locked", "1.0.0", "1.0.1", "lock", id="not-in-the-lock"),
         # An `==` pin makes the owner the pin, wherever main's pinned version stands.
         pytest.param("Starlette", "0.49.0", "0.51.0", "pinned", id="pin-below-the-fix"),
@@ -652,10 +771,14 @@ MAINS_LOCK = {"httpx": {"0.28.1"}, "starlette": {"0.50.0"}, "typing-extensions":
         pytest.param("starlette", "0.49.0", "0.49.1", "pinned", id="pin-above-the-fix"),
     ],
 )
-def test_a_fixed_python_package_is_lock_or_pinned_whatever_mains_lock_holds(tmp_path, pkg, installed, fixed, action):
+def test_a_fixed_python_package_is_lock_or_pinned_whatever_mains_lock_holds(
+    tmp_path, pkg, installed, fixed, action
+):
     report = _write(
         tmp_path / "t.json",
-        _trivy(_vuln("CVE-2026-5", pkg=pkg, fixed=fixed, installed=installed), target_type="python-pkg"),
+        _trivy(
+            _vuln("CVE-2026-5", pkg=pkg, fixed=fixed, installed=installed), target_type="python-pkg"
+        ),
     )
     assert classifier.collect(report, pins={"starlette"}, locked=MAINS_LOCK)[0]["action"] == action
 
@@ -663,7 +786,9 @@ def test_a_fixed_python_package_is_lock_or_pinned_whatever_mains_lock_holds(tmp_
 def test_a_python_package_without_a_fix_still_needs_a_decision(tmp_path):
     report = _write(
         tmp_path / "t.json",
-        _trivy(_vuln("CVE-2026-5", pkg="httpx", fixed="", installed="0.28.1"), target_type="python-pkg"),
+        _trivy(
+            _vuln("CVE-2026-5", pkg="httpx", fixed="", installed="0.28.1"), target_type="python-pkg"
+        ),
     )
     [finding] = classifier.collect(report, pins=set(), locked=MAINS_LOCK)
     assert finding["action"] == "no-fix"
@@ -688,7 +813,10 @@ def _maybe_note(held: str, judged: str, update: str) -> str:
 
 def _held_note(held: str, update: str) -> str:
     """The note for a lock that still holds the version Trivy flagged: a release cannot clear it."""
-    return f"main's uv.lock still holds {held}, the version Trivy flagged - {update}, then cut a release"
+    return (
+        f"main's uv.lock still holds {held}, the version Trivy flagged - {update}, then cut "
+        "a release"
+    )
 
 
 ONE_VERSION = "that version carries"
@@ -699,7 +827,11 @@ EVERY_VERSION = "every one of those versions carries"
     ("pkg", "action", "installed", "note"),
     [
         pytest.param(
-            "httpx", "lock", "0.28.0", _maybe_note("httpx 0.28.1", ONE_VERSION, _upgrade("httpx")), id="lock-moved"
+            "httpx",
+            "lock",
+            "0.28.0",
+            _maybe_note("httpx 0.28.1", ONE_VERSION, _upgrade("httpx")),
+            id="lock-moved",
         ),
         # Trivy's spelling is looked up, and named, the way uv.lock normalises it.
         pytest.param(
@@ -754,7 +886,13 @@ EVERY_VERSION = "every one of those versions carries"
             id="installed-version-unknown",
         ),
         # main's lock holds the version Trivy flagged, so a release would reinstall it.
-        pytest.param("httpx", "lock", "0.28.1", _held_note("httpx 0.28.1", _upgrade("httpx")), id="lock-holds-it"),
+        pytest.param(
+            "httpx",
+            "lock",
+            "0.28.1",
+            _held_note("httpx 0.28.1", _upgrade("httpx")),
+            id="lock-holds-it",
+        ),
         pytest.param(
             "Typing_Extensions",
             "lock",
@@ -763,7 +901,11 @@ EVERY_VERSION = "every one of those versions carries"
             id="lock-holds-it-name-spelled-differently",
         ),
         pytest.param(
-            "httpx", "lock", "0.28.1.0", _held_note("httpx 0.28.1", _upgrade("httpx")), id="lock-holds-it-padded"
+            "httpx",
+            "lock",
+            "0.28.1.0",
+            _held_note("httpx 0.28.1", _upgrade("httpx")),
+            id="lock-holds-it-padded",
         ),
         pytest.param(
             "starlette",
@@ -799,7 +941,10 @@ def test_lock_note_names_mains_locked_version(pkg, action, installed, note):
     ],
 )
 def test_lock_still_flagged_matches_versions_that_are_certainly_the_same(locked, installed, held):
-    assert classifier.lock_still_flagged("httpx", "lock", {"httpx": {locked}}, installed=installed) is held
+    assert (
+        classifier.lock_still_flagged("httpx", "lock", {"httpx": {locked}}, installed=installed)
+        is held
+    )
 
 
 @pytest.mark.parametrize(
@@ -819,15 +964,31 @@ def test_lock_note_is_empty_when_mains_lock_has_nothing_to_say(pkg, action):
 
 
 def test_collect_reads_non_string_report_fields_as_text(tmp_path):
-    numbers = {"VulnerabilityID": 2026, "PkgName": 7, "InstalledVersion": 1, "FixedVersion": [2], "Title": 404}
+    numbers = {
+        "VulnerabilityID": 2026,
+        "PkgName": 7,
+        "InstalledVersion": 1,
+        "FixedVersion": [2],
+        "Title": 404,
+    }
     httpx = _vuln("CVE-2026-5", pkg="httpx", fixed=0.29, installed=28) | {"Severity": 7}
     report = _write(tmp_path / "t.json", _trivy(numbers, httpx, target_type="python-pkg"))
 
     findings = classifier.collect(report, pins=set(), locked=MAINS_LOCK)
 
-    rows = {f["cve"]: {k: f[k] for k in ("pkg", "severity", "installed", "fixed", "title", "action")} for f in findings}
+    rows = {
+        f["cve"]: {k: f[k] for k in ("pkg", "severity", "installed", "fixed", "title", "action")}
+        for f in findings
+    }
     assert rows == {
-        "2026": {"pkg": "7", "severity": "UNKNOWN", "installed": "1", "fixed": "[2]", "title": "404", "action": "lock"},
+        "2026": {
+            "pkg": "7",
+            "severity": "UNKNOWN",
+            "installed": "1",
+            "fixed": "[2]",
+            "title": "404",
+            "action": "lock",
+        },
         "CVE-2026-5": {
             "pkg": "httpx",
             "severity": "7",
@@ -854,7 +1015,10 @@ def test_locked_versions_reads_every_package_by_normalised_name(tmp_path):
         'name = "foo-bar"\n'
         'version = "2.0"\n',
     )
-    assert classifier.locked_versions(lock) == {"typing-extensions": {"4.14.0"}, "foo-bar": {"1.0", "2.0"}}
+    assert classifier.locked_versions(lock) == {
+        "typing-extensions": {"4.14.0"},
+        "foo-bar": {"1.0", "2.0"},
+    }
 
 
 def test_pins_and_lock_default_to_the_repo_files_from_any_working_directory(tmp_path, monkeypatch):
@@ -876,23 +1040,28 @@ def test_pins_and_lock_default_to_the_repo_files_from_any_working_directory(tmp_
     ],
 )
 def test_exact_pins_follows_pep_508_spacing(tmp_path, requirement, pins):
-    pyproject = _write(tmp_path / "pyproject.toml", f"[project]\ndependencies = [{json.dumps(requirement)}]\n")
+    pyproject = _write(
+        tmp_path / "pyproject.toml", f"[project]\ndependencies = [{json.dumps(requirement)}]\n"
+    )
     assert classifier.exact_pins(pyproject) == pins
 
 
 def test_exact_pins_reads_dependencies_and_uv_overrides(tmp_path):
     pyproject = _write(
         tmp_path / "pyproject.toml",
-        "[project]\n"
-        'dependencies = ["starlette==0.50.0", "ddtrace[opentracing]==3.19.8", "httpx>=0.27",\n'
-        '  # "pydantic==2",\n'
-        "]\n"
-        "[dependency-groups]\n"
-        'dev = ["pytest==8.0.0"]\n'
-        "[tool.uv]\n"
-        'override-dependencies = ["aiofiles==24.1.0",\n'
-        '  { package = { name = "opal-common", version = "0.9.6" }, dependencies = ["wrapt==2.0.0", "x>=1"] },\n'
-        "]\n",
+        (
+            "[project]\n"
+            'dependencies = ["starlette==0.50.0", "ddtrace[opentracing]==3.19.8", "httpx>=0.27",\n'
+            '  # "pydantic==2",\n'
+            "]\n"
+            "[dependency-groups]\n"
+            'dev = ["pytest==8.0.0"]\n'
+            "[tool.uv]\n"
+            'override-dependencies = ["aiofiles==24.1.0",\n'
+            '  { package = { name = "opal-common", version = "0.9.6" }, dependencies = '
+            '["wrapt==2.0.0", "x>=1"] },\n'
+            "]\n"
+        ),
     )
     assert classifier.exact_pins(pyproject) == {"starlette", "ddtrace", "aiofiles", "wrapt"}
 
@@ -962,9 +1131,12 @@ def test_classifier_refuses_a_report_that_is_not_shaped_like_trivys(tmp_path, pa
     [
         pytest.param({"SchemaVersion": 2}, id="no-results"),
         pytest.param({"SchemaVersion": 2, "Results": None}, id="null-results"),
-        pytest.param({"SchemaVersion": 2, "Results": [{"Type": "alpine"}]}, id="no-vulnerabilities"),
         pytest.param(
-            {"SchemaVersion": 2, "Results": [{"Type": "alpine", "Vulnerabilities": None}]}, id="null-vulnerabilities"
+            {"SchemaVersion": 2, "Results": [{"Type": "alpine"}]}, id="no-vulnerabilities"
+        ),
+        pytest.param(
+            {"SchemaVersion": 2, "Results": [{"Type": "alpine", "Vulnerabilities": None}]},
+            id="null-vulnerabilities",
         ),
     ],
 )
@@ -980,10 +1152,16 @@ def test_a_report_with_nothing_to_list_is_clean(tmp_path, payload):
     [
         pytest.param({}, "it has no `SchemaVersion`", id="empty-object"),
         pytest.param(TRIVY_SARIF, "it has no `SchemaVersion`", id="sarif"),
-        pytest.param({"SchemaVersion": 2, "Results": ["img"]}, "a `Results` entry is a JSON str", id="result-entry"),
+        pytest.param(
+            {"SchemaVersion": 2, "Results": ["img"]},
+            "a `Results` entry is a JSON str",
+            id="result-entry",
+        ),
     ],
 )
-def test_classifier_cli_fails_loudly_on_a_report_that_is_not_shaped_like_trivys(tmp_path, payload, what):
+def test_classifier_cli_fails_loudly_on_a_report_that_is_not_shaped_like_trivys(
+    tmp_path, payload, what
+):
     report = _write(tmp_path / "trivy.json", payload)
     summary = tmp_path / "summary.md"
     result = _classify_cli(report, summary)
@@ -1008,14 +1186,17 @@ WILL_NOT = "**A rebuild alone will NOT clear this image.** "
 
 
 def test_a_lock_only_report_names_uv_lock_and_mains_locked_version_once_per_package(tmp_path):
-    # main's lock moved past the image's version to the fix, and the finding is still the lock's to settle.
+    # main's lock moved past the image's version to the fix, and the finding is still the lock's to
+    # settle.
     report = _python_report(tmp_path, "CVE-2026-6", "CVE-2026-7")
     findings = classifier.collect(report, pins=set(), locked={"httpx": {"0.28.1"}})
     body = classifier.render("latest", findings, "SOURCE")
     rows = [line for line in body.splitlines() if "`httpx`" in line]
     assert len(rows) == 2
     assert all(row.endswith("| **uv.lock** |") for row in rows)
-    assert _headline(body).startswith(MIGHT_NOT + "2 finding(s) are in Python packages, which a rebuild installs")
+    assert _headline(body).startswith(
+        MIGHT_NOT + "2 finding(s) are in Python packages, which a rebuild installs"
+    )
     assert "- Need a uv.lock update, unless main's lock already has the fix: **2**" in body
     assert "- Cleared by rebuilding this repo: **0**" in body
     assert body.count("- " + _maybe_note("httpx 0.28.1", ONE_VERSION, _upgrade("httpx")) + ".") == 1
@@ -1030,15 +1211,23 @@ def test_a_lock_only_report_names_uv_lock_and_mains_locked_version_once_per_pack
         pytest.param({"httpx"}, "| **pyproject.toml pin** |", _raise_pin("httpx"), id="pinned"),
     ],
 )
-def test_a_lock_still_holding_the_flagged_version_will_not_clear_on_a_rebuild(tmp_path, pins, owner, update):
+def test_a_lock_still_holding_the_flagged_version_will_not_clear_on_a_rebuild(
+    tmp_path, pins, owner, update
+):
     # The usual case when scanning `latest`: main's lock has not moved since the image was built.
-    report = _python_report(tmp_path, "CVE-2026-6", "CVE-2026-7", fixed="0.28.2", installed="0.28.1")
+    report = _python_report(
+        tmp_path, "CVE-2026-6", "CVE-2026-7", fixed="0.28.2", installed="0.28.1"
+    )
     findings = classifier.collect(report, pins=pins, locked={"httpx": {"0.28.1"}})
     body = classifier.render("latest", findings, "SOURCE")
     assert all(row.endswith(owner) for row in body.splitlines() if "`httpx`" in row)
     assert _headline(body) == (
-        WILL_NOT + "2 finding(s) are in Python packages whose flagged version main's uv.lock still holds, so a "
-        "release reinstalls it - the lock, or the `==` pin in pyproject.toml, has to move first."
+        WILL_NOT
+        + (
+            "2 finding(s) are in Python packages whose flagged version main's uv.lock "
+            "still holds, so a release reinstalls it - the lock, or the `==` pin in "
+            "pyproject.toml, has to move first."
+        )
     )
     assert body.count("- " + _held_note("httpx 0.28.1", update) + ".") == 1
     assert "main's uv.lock has" not in body
@@ -1049,8 +1238,12 @@ def test_a_fork_still_holding_the_flagged_version_leaves_the_call_to_a_human(tmp
     report = _python_report(tmp_path, "CVE-2026-6", fixed="0.28.2", installed="0.28.1")
     findings = classifier.collect(report, pins=set(), locked={"httpx": {"0.28.1", "0.29.0"}})
     body = classifier.render("latest", findings, "SOURCE")
-    assert _headline(body).startswith(MIGHT_NOT + "1 finding(s) are in Python packages, which a rebuild installs")
-    assert "- " + _maybe_note("httpx 0.28.1, 0.29.0", EVERY_VERSION, _upgrade("httpx")) + "." in body
+    assert _headline(body).startswith(
+        MIGHT_NOT + "1 finding(s) are in Python packages, which a rebuild installs"
+    )
+    assert (
+        "- " + _maybe_note("httpx 0.28.1, 0.29.0", EVERY_VERSION, _upgrade("httpx")) + "." in body
+    )
     assert "still holds" not in body
 
 
@@ -1061,13 +1254,20 @@ def test_each_finding_gets_the_note_for_its_own_installed_version(tmp_path):
         _vuln("CVE-2026-7", pkg="anyio", fixed="4.9.0", installed="4.8.0"),
     ]
     report = _write(tmp_path / "t.json", _trivy(*vulns, target_type="python-pkg"))
-    findings = classifier.collect(report, pins=set(), locked={"httpx": {"0.28.1"}, "anyio": {"4.9.0"}})
+    findings = classifier.collect(
+        report, pins=set(), locked={"httpx": {"0.28.1"}, "anyio": {"4.9.0"}}
+    )
     body = classifier.render("latest", findings, "SOURCE")
     assert _headline(body) == (
-        WILL_NOT + "1 finding(s) are in Python packages whose flagged version main's uv.lock still holds, so a "
-        "release reinstalls it - the lock, or the `==` pin in pyproject.toml, has to move first; 1 finding(s) are "
-        "in Python packages, which a rebuild installs from main's uv.lock as it is - unless main's locked version "
-        "carries the fix, the lock has to be updated (Next step names each locked version)."
+        WILL_NOT
+        + (
+            "1 finding(s) are in Python packages whose flagged version main's uv.lock "
+            "still holds, so a release reinstalls it - the lock, or the `==` pin in "
+            "pyproject.toml, has to move first; 1 finding(s) are in Python packages, which "
+            "a rebuild installs from main's uv.lock as it is - unless main's locked "
+            "version carries the fix, the lock has to be updated (Next step names each "
+            "locked version)."
+        )
     )
     assert "- " + _held_note("httpx 0.28.1", _upgrade("httpx")) + "." in body
     assert "- " + _maybe_note("anyio 4.9.0", ONE_VERSION, _upgrade("anyio")) + "." in body
@@ -1079,20 +1279,26 @@ def test_each_finding_gets_the_note_for_its_own_installed_version(tmp_path):
         pytest.param(
             set(),
             {},
-            "- Update httpx in uv.lock (merge Dependabot's `uv` PR, or `uv lock --upgrade-package NAME`), "
-            "then cut a release.",
+            (
+                "- Update httpx in uv.lock (merge Dependabot's `uv` PR, or `uv lock "
+                "--upgrade-package NAME`), then cut a release."
+            ),
             id="lock",
         ),
         pytest.param(
             {"httpx"},
             {},
-            "- Raise the `==` pin for httpx in pyproject.toml and run `uv lock` (or waive it with a "
-            "reachability argument).",
+            (
+                "- Raise the `==` pin for httpx in pyproject.toml and run `uv lock` (or "
+                "waive it with a reachability argument)."
+            ),
             id="pinned",
         ),
     ],
 )
-def test_a_package_mains_lock_does_not_hold_gets_no_word_about_the_lock(tmp_path, pins, locked, step):
+def test_a_package_mains_lock_does_not_hold_gets_no_word_about_the_lock(
+    tmp_path, pins, locked, step
+):
     findings = classifier.collect(_python_report(tmp_path, "CVE-2026-6"), pins=pins, locked=locked)
     body = classifier.render("latest", findings, "SOURCE")
     assert step in body
@@ -1105,8 +1311,12 @@ def test_a_pinned_report_names_mains_pinned_version(tmp_path):
     body = classifier.render("latest", findings, "SOURCE")
     row = next(line for line in body.splitlines() if "`starlette`" in line)
     assert row.endswith("| **pyproject.toml pin** |")
-    assert _headline(body).startswith(MIGHT_NOT + "1 finding(s) are in Python packages pinned with `==`")
-    assert "- " + _maybe_note("starlette 0.50.0", ONE_VERSION, _raise_pin("starlette")) + "." in body
+    assert _headline(body).startswith(
+        MIGHT_NOT + "1 finding(s) are in Python packages pinned with `==`"
+    )
+    assert (
+        "- " + _maybe_note("starlette 0.50.0", ONE_VERSION, _raise_pin("starlette")) + "." in body
+    )
     assert "Raise the `==` pin" not in body
 
 
@@ -1159,7 +1369,9 @@ def test_a_pinned_report_names_mains_pinned_version(tmp_path):
         ),
     ],
 )
-def test_a_finding_a_rebuild_cannot_clear_outranks_the_python_maybe(tmp_path, result_type, vuln, certainly, part):
+def test_a_finding_a_rebuild_cannot_clear_outranks_the_python_maybe(
+    tmp_path, result_type, vuln, certainly, part
+):
     maybe = _vuln("CVE-2026-6", pkg="httpx", fixed="0.28.2", installed="0.28.0")
     report = _write(
         tmp_path / "t.json",
@@ -1172,11 +1384,16 @@ def test_a_finding_a_rebuild_cannot_clear_outranks_the_python_maybe(tmp_path, re
         },
     )
     locked = {"httpx": {"0.28.1"}, "anyio": {"4.8.0"}, "starlette": {"0.50.0"}}
-    body = classifier.render("latest", classifier.collect(report, pins={"starlette"}, locked=locked), "SOURCE")
+    body = classifier.render(
+        "latest", classifier.collect(report, pins={"starlette"}, locked=locked), "SOURCE"
+    )
     headline = _headline(body)
     assert headline.startswith(certainly)
     assert part in headline
-    assert "finding(s) are in Python packages, which a rebuild installs from main's uv.lock as it is" in headline
+    assert (
+        "finding(s) are in Python packages, which a rebuild installs from main's uv.lock as it is"
+        in headline
+    )
 
 
 def _classify_cli(report: Path, summary: Path) -> subprocess.CompletedProcess:
@@ -1231,16 +1448,23 @@ HTTPX_HELD = _held_note(f"httpx {HTTPX_IN_MAINS_LOCK}", _upgrade("httpx"))
 @pytest.mark.parametrize(
     ("installed", "fixed", "note", "certainly"),
     [
-        pytest.param(HTTPX_IN_MAINS_LOCK, "99.0.0", HTTPX_HELD, WILL_NOT, id="lock-holds-the-image-version"),
+        pytest.param(
+            HTTPX_IN_MAINS_LOCK, "99.0.0", HTTPX_HELD, WILL_NOT, id="lock-holds-the-image-version"
+        ),
         pytest.param("0.0.1", "99.0.0", HTTPX_MAYBE, MIGHT_NOT, id="lock-below-the-fix"),
         pytest.param("0.0.1", HTTPX_IN_MAINS_LOCK, HTTPX_MAYBE, MIGHT_NOT, id="lock-at-the-fix"),
         pytest.param("0.0.1", "0.0.2", HTTPX_MAYBE, MIGHT_NOT, id="lock-above-the-fix"),
     ],
 )
-def test_classifier_cli_never_calls_a_python_finding_a_rebuild(tmp_path, installed, fixed, note, certainly):
+def test_classifier_cli_never_calls_a_python_finding_a_rebuild(
+    tmp_path, installed, fixed, note, certainly
+):
     report = _write(
         tmp_path / "trivy.json",
-        _trivy(_vuln("CVE-2026-6", pkg="httpx", fixed=fixed, installed=installed), target_type="python-pkg"),
+        _trivy(
+            _vuln("CVE-2026-6", pkg="httpx", fixed=fixed, installed=installed),
+            target_type="python-pkg",
+        ),
     )
     result = _classify_cli(report, tmp_path / "summary.md")
     assert result.returncode == 0, result.stderr
@@ -1341,7 +1565,9 @@ def test_loaders_reject_malformed_waiver_files(tmp_path):
     with pytest.raises(SystemExit, match="without an `id:`"):
         parity.load_trivyignore(no_id)
 
-    bad_date = _write(tmp_path / "date.yaml", "vulnerabilities:\n  - id: CVE-A\n    expired_at: 'soon'\n")
+    bad_date = _write(
+        tmp_path / "date.yaml", "vulnerabilities:\n  - id: CVE-A\n    expired_at: 'soon'\n"
+    )
     with pytest.raises(SystemExit, match="not a YYYY-MM-DD date"):
         parity.load_trivyignore(bad_date)
 

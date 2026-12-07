@@ -123,7 +123,9 @@ async def make_trigger() -> AsyncIterator[Callable[[str], DebouncedTrigger]]:
         await trigger.aclose()
 
 
-async def trigger_promptly(trigger: DebouncedTrigger, run: Callable[[], Awaitable[None]], window_seconds: float):
+async def trigger_promptly(
+    trigger: DebouncedTrigger, run: Callable[[], Awaitable[None]], window_seconds: float
+):
     """Issue a trigger that is expected to be coalesced, bounded by ``TIMEOUT``.
 
     The bound is part of the contract, not just hygiene: a coalesced trigger is documented to
@@ -133,7 +135,9 @@ async def trigger_promptly(trigger: DebouncedTrigger, run: Callable[[], Awaitabl
     is already parked on and never returns - and with no pytest-timeout plugin in this repo,
     a bare ``await`` there hangs the whole suite instead of reporting a failure.
     """
-    return await asyncio.wait_for(trigger.trigger(run=run, window_seconds=window_seconds), timeout=TIMEOUT)
+    return await asyncio.wait_for(
+        trigger.trigger(run=run, window_seconds=window_seconds), timeout=TIMEOUT
+    )
 
 
 async def drain_trailing(trigger: DebouncedTrigger) -> None:
@@ -181,7 +185,10 @@ def captured_logs() -> Iterator[list[tuple[str, str]]]:
         (-1.0, DEFAULT_DEBOUNCE_SECONDS),  # a negative is a typo, not a request to disable
         (math.inf, DEFAULT_DEBOUNCE_SECONDS),
         (-math.inf, DEFAULT_DEBOUNCE_SECONDS),
-        (math.nan, DEFAULT_DEBOUNCE_SECONDS),  # ...and never a value that makes every comparison false
+        (
+            math.nan,
+            DEFAULT_DEBOUNCE_SECONDS,
+        ),  # ...and never a value that makes every comparison false
         (None, DEFAULT_DEBOUNCE_SECONDS),  # a remote-config `null`
         ("", DEFAULT_DEBOUNCE_SECONDS),
         ("tem", DEFAULT_DEBOUNCE_SECONDS),  # a fat-fingered "ten"
@@ -276,7 +283,9 @@ async def test_returns_true_when_dispatched_and_false_when_coalesced(
 
 
 @pytest.mark.asyncio
-async def test_window_coalesced_trigger_is_served_by_a_trailing_run(clock: FakeClock, sleeper: FakeSleep, make_trigger):
+async def test_window_coalesced_trigger_is_served_by_a_trailing_run(
+    clock: FakeClock, sleeper: FakeSleep, make_trigger
+):
     """The headline semantic: a window-coalesced trigger is DEFERRED, never discarded.
 
     The dispatch it collapsed into already read the control plane before this caller's change
@@ -313,7 +322,9 @@ async def test_window_coalesced_trigger_is_served_by_a_trailing_run(clock: FakeC
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("sleeper")
-async def test_guard_one_coalesces_while_a_trailing_run_is_armed_even_past_the_window(clock: FakeClock, make_trigger):
+async def test_guard_one_coalesces_while_a_trailing_run_is_armed_even_past_the_window(
+    clock: FakeClock, make_trigger
+):
     """An armed trailing run accounts for later triggers, so they must not start a second pull.
 
     Without ``_trailing_task`` in guard 1 a trigger arriving after the window elapsed - but
@@ -346,7 +357,9 @@ async def test_guard_one_coalesces_while_a_trailing_run_is_armed_even_past_the_w
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("sleeper")
-async def test_window_is_consumed_by_the_dispatch_not_by_the_reload_succeeding(clock: FakeClock, make_trigger):
+async def test_window_is_consumed_by_the_dispatch_not_by_the_reload_succeeding(
+    clock: FakeClock, make_trigger
+):
     """``_last_dispatched`` is a DISPATCH timestamp - it never waits on the reload succeeding.
 
     Both real updaters are fire-and-forget: ``trigger_update_policy`` is a queue put, and
@@ -435,7 +448,10 @@ async def test_in_flight_guard_applies_even_with_the_window_disabled(make_trigge
 
 @pytest.mark.asyncio
 async def test_concurrent_burst_collapses_into_a_single_dispatch(make_trigger):
-    """The load-amplification case: N simultaneous triggers must not become N control-plane pulls."""
+    """The load-amplification case.
+
+    N simultaneous triggers must not become N control-plane pulls.
+    """
     trigger = make_trigger("data")
     calls = 0
     started = asyncio.Event()
@@ -610,7 +626,8 @@ async def test_a_trailing_run_that_raises_clears_the_handle(clock: FakeClock, ma
         nonlocal calls
         calls += 1
         if calls == 2:  # the trailing run
-            raise RuntimeError("trailing boom")
+            msg = "trailing boom"
+            raise RuntimeError(msg)
 
     assert await trigger.trigger(run=run, window_seconds=WINDOW) is True
     clock.advance(1.0)
@@ -630,7 +647,9 @@ async def test_a_trailing_run_that_raises_clears_the_handle(clock: FakeClock, ma
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("sleeper")
-async def test_a_trailing_task_cancelled_before_its_first_step_clears_the_handle(clock: FakeClock, make_trigger):
+async def test_a_trailing_task_cancelled_before_its_first_step_clears_the_handle(
+    clock: FakeClock, make_trigger
+):
     """The case ``_run_trailing``'s own ``finally`` cannot cover, hence the done-callback.
 
     A task cancelled before it is ever scheduled never runs its body at all, so nothing inside
@@ -661,7 +680,9 @@ async def test_a_trailing_task_cancelled_before_its_first_step_clears_the_handle
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("sleeper")
-async def test_aclose_cancels_an_armed_trailing_run_and_is_idempotent(clock: FakeClock, make_trigger):
+async def test_aclose_cancels_an_armed_trailing_run_and_is_idempotent(
+    clock: FakeClock, make_trigger
+):
     """Shutdown must not leave a trailing reload outliving the event loop."""
     trigger = make_trigger("data")
     calls = 0
@@ -742,7 +763,8 @@ async def test_a_run_that_raises_consumes_the_window(clock: FakeClock, make_trig
     trigger = make_trigger("data")
 
     async def boom() -> None:
-        raise RuntimeError("dispatch failed")
+        msg = "dispatch failed"
+        raise RuntimeError(msg)
 
     with pytest.raises(RuntimeError, match="dispatch failed"):
         await trigger.trigger(run=boom, window_seconds=WINDOW)
@@ -810,7 +832,9 @@ async def test_a_stalled_dispatch_escalates_the_coalesce_log_to_error(
 
     await drain_trailing(trigger)
 
-    coalesce_levels = [level for level, message in captured_logs if message.startswith("Coalescing")]
+    coalesce_levels = [
+        level for level, message in captured_logs if message.startswith("Coalescing")
+    ]
     assert coalesce_levels == ["INFO", "ERROR", "ERROR"]
     assert any("control plane looks stalled" in message for _, message in captured_logs)
 
@@ -820,9 +844,12 @@ async def test_a_stalled_dispatch_escalates_the_coalesce_log_to_error(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("sleeper")
-async def test_coalesce_logging_is_loud_once_then_quiet(make_trigger, captured_logs: list[tuple[str, str]]):
+async def test_coalesce_logging_is_loud_once_then_quiet(
+    make_trigger, captured_logs: list[tuple[str, str]]
+):
     """Under the exact hammering this class absorbs, one INFO per suppressed request would just
-    move the amplification from the control plane to the (unbounded, enqueue=True) log sink."""
+    move the amplification from the control plane to the (unbounded, enqueue=True) log sink.
+    """
     trigger = make_trigger("policy")
     calls = 0
 
@@ -834,7 +861,9 @@ async def test_coalesce_logging_is_loud_once_then_quiet(make_trigger, captured_l
     for _ in range(3):
         assert await trigger.trigger(run=run, window_seconds=WINDOW) is False
 
-    coalesce_levels = [level for level, message in captured_logs if message.startswith("Coalescing")]
+    coalesce_levels = [
+        level for level, message in captured_logs if message.startswith("Coalescing")
+    ]
     assert coalesce_levels == ["INFO", "DEBUG", "DEBUG"]
 
     # The DEBUG lines are not a blind spot: the trailing run reports the absorbed total when it
@@ -848,7 +877,9 @@ async def test_coalesce_logging_is_loud_once_then_quiet(make_trigger, captured_l
 
 
 @pytest.mark.asyncio
-async def test_aclose_during_the_trailing_wait_does_not_arm_a_replacement(clock: FakeClock, make_trigger):
+async def test_aclose_during_the_trailing_wait_does_not_arm_a_replacement(
+    clock: FakeClock, make_trigger
+):
     """Cancelling a trailing run that is still waiting out the window must end the chain.
 
     This is the common shutdown shape: ``aclose`` almost always finds the trailing task parked

@@ -7,5 +7,7 @@ try:
     sidecar = PermitPDP()
     app = sidecar.app
 except Exception as e:
-    logger.opt(exception=True).critical("Sidecar failed to start because of exception: {err}", err=e)
+    logger.opt(exception=True).critical(
+        "Sidecar failed to start because of exception: {err}", err=e
+    )
     raise SystemExit(1) from e

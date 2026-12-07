@@ -49,11 +49,16 @@ RUNTIME_STATE = {
         "python_version": "3.13.0",
         "python_implementation": "CPython",
     },
-    "opa": {"version": "1.0.0", "go_version": "go1", "platform": "linux/amd64", "have_webassembly": False},
+    "opa": {
+        "version": "1.0.0",
+        "go_version": "go1",
+        "platform": "linux/amd64",
+        "have_webassembly": False,
+    },
 }
-# Relay JWT subjects keyed by the length, mod 4, of the payload segment they give a token from _relay_jwt:
-# every length an unpadded base64url segment can have. Each holds a run of "?" (0x3F3F3F), which base64url
-# writes as "Pz8_" where standard base64 writes "Pz8/".
+# Relay JWT subjects keyed by the length, mod 4, of the payload segment they give a token from
+# _relay_jwt: every length an unpadded base64url segment can have. Each holds a run of "?"
+# (0x3F3F3F), which base64url writes as "Pz8_" where standard base64 writes "Pz8/".
 SUBJECTS_BY_PAYLOAD_LENGTH_MOD_4 = {0: "??????", 2: "???????", 3: "????????"}
 
 
@@ -85,7 +90,10 @@ def _base64url(data: bytes) -> str:
 
 
 def _jwt_with_payload(payload: bytes) -> str:
-    """A JWT laid out as the control plane issues one, around ``payload``. The client reads only its `exp`."""
+    """A JWT laid out as the control plane issues one, around ``payload``.
+
+    The client reads only its `exp`.
+    """
     header = _base64url(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
     return f"{header}.{_base64url(payload)}.{_base64url(b'signature')}"
 
@@ -95,12 +103,17 @@ def _relay_jwt(expires_at: float, subject: str = "pdp") -> str:
 
 
 def _use_pdp_state(monkeypatch: pytest.MonkeyPatch, runtime_states: Iterator[dict]) -> None:
-    """Give pings a PDP instance id and take their runtime states from ``runtime_states``. Once it runs
-    out, every runtime state is ``{}``, which PDPPingPlatformState does not validate."""
+    """Give pings a PDP instance id and take their runtime states from ``runtime_states``. Once it
+    runs out, every runtime state is ``{}``, which PDPPingPlatformState does not validate.
+    """
     monkeypatch.setattr(
-        PersistentStateHandler, "_instance", SimpleNamespace(_state=SimpleNamespace(pdp_instance_id=uuid4()))
+        PersistentStateHandler,
+        "_instance",
+        SimpleNamespace(_state=SimpleNamespace(pdp_instance_id=uuid4())),
     )
-    monkeypatch.setattr(PersistentStateHandler, "get_runtime_state", lambda: next(runtime_states, {}))
+    monkeypatch.setattr(
+        PersistentStateHandler, "get_runtime_state", lambda: next(runtime_states, {})
+    )
 
 
 async def _run_ping_loop_until_it_warns(
@@ -122,18 +135,23 @@ async def test_ping_loop_logs_expected_failures_in_one_line_and_anything_else_wi
     logged_warnings: list["Record"],
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """An unreachable control plane, or a token response the PDP cannot use, repeats every interval, so
-    each stays one line, which says why. A token response is described, not quoted: it may hold a token
-    under a key the PDP does not read. Any other failure keeps the loop alive too, but is logged with
-    the traceback that explains it."""
+    """An unreachable control plane, or a token response the PDP cannot use, repeats every interval,
+    so each stays one line, which says why. A token response is described, not quoted: it may hold a
+    token under a key the PDP does not read. Any other failure keeps the loop alive too, but is
+    logged with the traceback that explains it.
+    """
     monkeypatch.setattr(sidecar_config, "PING_INTERVAL", 0)
     _use_pdp_state(monkeypatch, iter([]))
     misplaced_token = _relay_jwt(time.time() + 24 * 3600)
     unusable_token_body = json.dumps({"data": {"token": misplaced_token}})
     with aioresponses() as mocked:
         mocked.post(RELAY_JWT_URL, exception=aiohttp.ClientConnectionError("connection refused"))
-        mocked.post(RELAY_JWT_URL, status=200, body=unusable_token_body, content_type="application/json")
-        mocked.post(RELAY_JWT_URL, status=200, payload={"token": _relay_jwt(time.time() + 24 * 3600)})
+        mocked.post(
+            RELAY_JWT_URL, status=200, body=unusable_token_body, content_type="application/json"
+        )
+        mocked.post(
+            RELAY_JWT_URL, status=200, payload={"token": _relay_jwt(time.time() + 24 * 3600)}
+        )
         await _run_ping_loop_until_it_warns(relay_client, logged_warnings, 3)
 
     transport_failure, unusable_token_response, unexpected_failure = logged_warnings[:3]
@@ -143,7 +161,9 @@ async def test_ping_loop_logs_expected_failures_in_one_line_and_anything_else_wi
         "Server responded to token request with an invalid result: "
         f"{len(unusable_token_body)} bytes of application/json"
     )
-    assert f"got status code 200 from relay-jwt-api: {reason}." in unusable_token_response["message"]
+    assert (
+        f"got status code 200 from relay-jwt-api: {reason}." in unusable_token_response["message"]
+    )
     assert misplaced_token not in unusable_token_response["message"]
     assert unusable_token_response["exception"] is None
     assert unexpected_failure["exception"] is not None
@@ -157,13 +177,17 @@ async def test_ping_loop_logs_a_repeated_failure_with_its_traceback_once_until_a
     logged_warnings: list["Record"],
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """The loop retries every PING_INTERVAL and some failures last until a restart, so a traceback each
-    time would flood the log. The first failure of a type carries it; a successful ping starts over."""
+    """The loop retries every PING_INTERVAL and some failures last until a restart, so a traceback
+    each time would flood the log. The first failure of a type carries it; a successful ping starts
+    over.
+    """
     monkeypatch.setattr(sidecar_config, "PING_INTERVAL", 0)
     # Two pings fail on their runtime state, the third is sent, and every later one fails again.
     _use_pdp_state(monkeypatch, iter([{}, {}, RUNTIME_STATE]))
     with aioresponses() as mocked:
-        mocked.post(RELAY_JWT_URL, status=200, payload={"token": _relay_jwt(time.time() + 24 * 3600)})
+        mocked.post(
+            RELAY_JWT_URL, status=200, payload={"token": _relay_jwt(time.time() + 24 * 3600)}
+        )
         mocked.post(PING_URL, status=202)
         await _run_ping_loop_until_it_warns(relay_client, logged_warnings, 4)
 
@@ -194,20 +218,28 @@ async def test_ping_loop_logs_an_error_body_as_a_short_escaped_excerpt(
     failing_url: re.Pattern[str],
     reason: str,
 ):
-    """A gateway's error page quoted whole would make the warning, logged every PING_INTERVAL, run to
-    kilobytes over many lines."""
+    """A gateway's error page quoted whole would make the warning, logged every PING_INTERVAL, run
+    to kilobytes over many lines.
+    """
     monkeypatch.setattr(sidecar_config, "PING_INTERVAL", 0)
     _use_pdp_state(monkeypatch, iter([RUNTIME_STATE]))
     error_page = (
-        "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n" + "<p>padding</p>\r\n" * 500 + "</html>\r\n"
+        "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n"
+        + "<p>padding</p>\r\n" * 500
+        + "</html>\r\n"
     )
     with aioresponses() as mocked:
         mocked.post(failing_url, status=502, body=error_page, content_type="text/html")
-        mocked.post(RELAY_JWT_URL, status=200, payload={"token": _relay_jwt(time.time() + 24 * 3600)})
+        mocked.post(
+            RELAY_JWT_URL, status=200, payload={"token": _relay_jwt(time.time() + 24 * 3600)}
+        )
         await _run_ping_loop_until_it_warns(relay_client, logged_warnings, 1)
 
     message = logged_warnings[0]["message"]
-    assert f"got status code 502 from {reason}'<html>\\r\\n<head><title>502 Bad Gateway</title>" in message
+    assert (
+        f"got status code 502 from {reason}'<html>\\r\\n<head><title>502 Bad Gateway</title>"
+        in message
+    )
     assert "\n" not in message
     assert len(message) < 500
 
@@ -228,7 +260,10 @@ async def test_ping_loop_logs_an_error_body_as_a_short_escaped_excerpt(
 async def test_a_token_response_without_a_relay_jwt_raises_relay_api_error(
     relay_client: OpalRelayAPIClient, token_response: dict
 ):
-    """A 200 token response the PDP cannot use is a RelayAPIError, which the ping loop logs in one line."""
+    """A 200 token response the PDP cannot use is a RelayAPIError.
+
+    The ping loop logs it in one line.
+    """
     with aioresponses() as mocked:
         mocked.post(RELAY_JWT_URL, status=200, **token_response)
         with pytest.raises(RelayAPIError, match=r"invalid result: \d+ bytes of [\w/]+$") as excinfo:
@@ -243,7 +278,9 @@ async def test_a_token_response_without_a_relay_jwt_raises_relay_api_error(
     SUBJECTS_BY_PAYLOAD_LENGTH_MOD_4.items(),
     ids=[f"payload-length-mod-4-is-{n}" for n in SUBJECTS_BY_PAYLOAD_LENGTH_MOD_4],
 )
-def test_relay_jwt_expiry_is_read_from_its_unpadded_base64url_payload(payload_length_mod_4: int, subject: str):
+def test_relay_jwt_expiry_is_read_from_its_unpadded_base64url_payload(
+    payload_length_mod_4: int, subject: str
+):
     expires_at = int(time.time()) + 24 * 3600
     token = _relay_jwt(expires_at, subject)
 
@@ -257,7 +294,10 @@ def test_relay_jwt_expiry_may_be_fractional():
     """RFC 7519 allows a NumericDate that is not an integer."""
     expires_at = time.time() + 24 * 3600
 
-    assert get_jwt_expiry_time(_jwt_with_payload(json.dumps({"exp": expires_at}).encode())) == expires_at
+    assert (
+        get_jwt_expiry_time(_jwt_with_payload(json.dumps({"exp": expires_at}).encode()))
+        == expires_at
+    )
 
 
 @pytest.mark.asyncio
@@ -266,10 +306,16 @@ def test_relay_jwt_expiry_may_be_fractional():
     SUBJECTS_BY_PAYLOAD_LENGTH_MOD_4.values(),
     ids=[f"payload-length-mod-4-is-{n}" for n in SUBJECTS_BY_PAYLOAD_LENGTH_MOD_4],
 )
-async def test_relay_session_reuses_a_relay_jwt_far_from_expiry(relay_client: OpalRelayAPIClient, subject: str):
+async def test_relay_session_reuses_a_relay_jwt_far_from_expiry(
+    relay_client: OpalRelayAPIClient, subject: str
+):
     """The token is requested once; a second request would find no mock."""
     with aioresponses() as mocked:
-        mocked.post(RELAY_JWT_URL, status=200, payload={"token": _relay_jwt(time.time() + 24 * 3600, subject)})
+        mocked.post(
+            RELAY_JWT_URL,
+            status=200,
+            payload={"token": _relay_jwt(time.time() + 24 * 3600, subject)},
+        )
         first = await relay_client.relay_session()
         second = await relay_client.relay_session()
 
@@ -279,8 +325,11 @@ async def test_relay_session_reuses_a_relay_jwt_far_from_expiry(relay_client: Op
 @pytest.mark.asyncio
 async def test_relay_session_replaces_a_relay_jwt_near_expiry(relay_client: OpalRelayAPIClient):
     """The session that carried the replaced token is closed; one left to the garbage collector logs
-    "Unclosed client session" at every refresh."""
-    near_expiry = _relay_jwt(time.time() + MAX_JWT_EXPIRY_BUFFER_TIME / 2, SUBJECTS_BY_PAYLOAD_LENGTH_MOD_4[2])
+    "Unclosed client session" at every refresh.
+    """
+    near_expiry = _relay_jwt(
+        time.time() + MAX_JWT_EXPIRY_BUFFER_TIME / 2, SUBJECTS_BY_PAYLOAD_LENGTH_MOD_4[2]
+    )
     fresh = _relay_jwt(time.time() + 24 * 3600, SUBJECTS_BY_PAYLOAD_LENGTH_MOD_4[3])
     with aioresponses() as mocked:
         mocked.post(RELAY_JWT_URL, status=200, payload={"token": near_expiry})
@@ -324,13 +373,16 @@ async def test_relay_session_replaces_a_relay_jwt_near_expiry(relay_client: Opal
 async def test_a_relay_jwt_without_a_readable_expiry_is_refused_and_the_next_call_asks_again(
     relay_client: OpalRelayAPIClient, token: str
 ):
-    """The expiry decides when to ask for a new token. A token kept without a readable one would fail
-    every ping until a restart, and no new token would be requested."""
+    """The expiry decides when to ask for a new token. A token kept without a readable one would
+    fail every ping until a restart, and no new token would be requested.
+    """
     fresh = _relay_jwt(time.time() + 24 * 3600)
     with aioresponses() as mocked:
         mocked.post(RELAY_JWT_URL, status=200, payload={"token": token})
         mocked.post(RELAY_JWT_URL, status=200, payload={"token": fresh})
-        with pytest.raises(RelayAPIError, match="invalid result: a token whose expiry cannot be read") as excinfo:
+        with pytest.raises(
+            RelayAPIError, match="invalid result: a token whose expiry cannot be read"
+        ) as excinfo:
             await relay_client.relay_session()
         session = await relay_client.relay_session()
 
@@ -351,19 +403,27 @@ async def test_ping_reports_the_data_topics_and_any_policy_updater_topics(
     policy_topics: list[str] | None,
     reported_topics: list[str],
 ):
-    """OPAL builds no policy updater when OPAL_POLICY_UPDATER_ENABLED is false; the ping then reports
-    only the data topics."""
+    """OPAL builds no policy updater when OPAL_POLICY_UPDATER_ENABLED is false; the ping then
+    reports only the data topics.
+    """
     _use_pdp_state(monkeypatch, iter([RUNTIME_STATE]))
     monkeypatch.setattr(opal_client_config, "DATA_TOPICS", ["policy_data"])
     monkeypatch.setattr(opal_client_config, "SCOPE_ID", "default")
     policy_updater = None if policy_topics is None else SimpleNamespace(topics=policy_topics)
     monkeypatch.setattr(relay_client._opal_client, "policy_updater", policy_updater)
     with aioresponses() as mocked:
-        mocked.post(RELAY_JWT_URL, status=200, payload={"token": _relay_jwt(time.time() + 24 * 3600)})
+        mocked.post(
+            RELAY_JWT_URL, status=200, payload={"token": _relay_jwt(time.time() + 24 * 3600)}
+        )
         mocked.post(PING_URL, status=202)
         await relay_client.send_ping()
 
-    [ping] = [call for (_, url), calls in mocked.requests.items() if PING_URL.match(str(url)) for call in calls]
+    [ping] = [
+        call
+        for (_, url), calls in mocked.requests.items()
+        if PING_URL.match(str(url))
+        for call in calls
+    ]
     assert ping.kwargs["json"]["topics"] == reported_topics
 
 
@@ -373,15 +433,24 @@ async def test_ping_with_a_bad_status_and_an_undecodable_body_still_raises_relay
     monkeypatch: pytest.MonkeyPatch,
 ):
     """The body only decorates the error message, so failing to decode it must not replace the
-    RelayAPIError that reports the bad status."""
+    RelayAPIError that reports the bad status.
+    """
     monkeypatch.setattr(
-        PersistentStateHandler, "_instance", SimpleNamespace(_state=SimpleNamespace(pdp_instance_id=uuid4()))
+        PersistentStateHandler,
+        "_instance",
+        SimpleNamespace(_state=SimpleNamespace(pdp_instance_id=uuid4())),
     )
     monkeypatch.setattr(PersistentStateHandler, "get_runtime_state", lambda: RUNTIME_STATE)
     with aioresponses() as mocked:
-        mocked.post(RELAY_JWT_URL, status=200, payload={"token": _relay_jwt(time.time() + 24 * 3600)})
-        mocked.post(PING_URL, status=500, body=b"\xff\xfe", content_type="text/plain; charset=utf-8")
-        with pytest.raises(RelayAPIError, match="Server responded to the ping with a bad status: None") as excinfo:
+        mocked.post(
+            RELAY_JWT_URL, status=200, payload={"token": _relay_jwt(time.time() + 24 * 3600)}
+        )
+        mocked.post(
+            PING_URL, status=500, body=b"\xff\xfe", content_type="text/plain; charset=utf-8"
+        )
+        with pytest.raises(
+            RelayAPIError, match="Server responded to the ping with a bad status: None"
+        ) as excinfo:
             await relay_client.send_ping()
 
     assert excinfo.value.service == "relay-api"

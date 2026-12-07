@@ -42,7 +42,10 @@ from horizon.enforcer.schemas_kong import (
     KongWrappedAuthorizationQuery,
 )
 from horizon.enforcer.schemas_v1 import AuthorizationQueryV1
-from horizon.enforcer.utils.mapping_rules_utils import ConflictingQueryParameterError, MappingRulesUtils
+from horizon.enforcer.utils.mapping_rules_utils import (
+    ConflictingQueryParameterError,
+    MappingRulesUtils,
+)
 from horizon.enforcer.utils.statistics_utils import StatisticsManager
 from horizon.state import PersistentStateHandler
 
@@ -84,8 +87,16 @@ def _url_not_allowed(query: UrlAuthorizationQuery, error: ConflictingQueryParame
     The response carries a fixed reason; the parameter name goes only to the debug log.
     """
     logger.debug("allowed_url: {reason}; not allowed", reason=str(error), url=query.url)
-    reason = "A query parameter the mapping rule reads has more than one distinct value in the requested URL"
-    return {"allow": False, "result": False, "query": query.model_dump(), "debug": {"reason": reason}}
+    reason = (
+        "A query parameter the mapping rule reads has more than one distinct value in the "
+        "requested URL"
+    )
+    return {
+        "allow": False,
+        "result": False,
+        "query": query.model_dump(),
+        "debug": {"reason": reason},
+    }
 
 
 def transform_headers(request: Request) -> dict:
@@ -97,7 +108,10 @@ def transform_headers(request: Request) -> dict:
 
 
 def _opa_result(response: Response) -> dict | None:
-    """The ``result`` object of an OPA response, or None if the body is not a JSON object holding one."""
+    """The ``result`` object of an OPA response.
+
+    None if the body is not a JSON object holding one.
+    """
     try:
         body = json.loads(bytes(response.body))
     # ValueError: not JSON, or not UTF-8. RecursionError: nested deeper than the decoder can follow.
@@ -108,7 +122,10 @@ def _opa_result(response: Response) -> dict | None:
 
 
 def _log_raw_query_result(params: str, query: dict, response: Response) -> None:
-    """Log a decision with the OPA response body as it came, for a result with no decision to show."""
+    """Log a decision with the OPA response body as it came.
+
+    Used for a result with no decision to show.
+    """
     try:
         body = str(response.body, "utf-8")
     except ValueError:
@@ -124,13 +141,12 @@ def _log_raw_query_result(params: str, query: dict, response: Response) -> None:
 
 
 def log_query_result(query: BaseSchema, response: Response):
-    """
-    formats a nice log to default logger with the results of permit.check()
-    """
+    """Formats a nice log to default logger with the results of permit.check()."""
     params = repr(query)
     result = _opa_result(response)
     # /user-permissions, /user-tenants and /authorized_users results carry neither "allow" nor
-    # "allowed_tenants". A body that is not JSON is logged with its traceback by the endpoint's fallback.
+    # "allowed_tenants". A body that is not JSON is logged with its traceback by the endpoint's
+    # fallback.
     if result is None or (result.get("allow") is None and "allowed_tenants" not in result):
         _log_raw_query_result(params, query.model_dump(), response)
         return
@@ -148,7 +164,10 @@ def log_query_result(query: BaseSchema, response: Response):
 
         if allowed is None:
             allowed_tenants = result["allowed_tenants"]
-            allow_output = [f"({a.get('tenant', {}).get('key')}, {a.get('allow', False)})" for a in allowed_tenants]
+            allow_output = [
+                f"({a.get('tenant', {}).get('key')}, {a.get('allow', False)})"
+                for a in allowed_tenants
+            ]
             if len(allow_output) > 0:
                 color = "<green>"
 
@@ -166,14 +185,14 @@ def log_query_result(query: BaseSchema, response: Response):
             debug=debug,
         )
     except Exception:  # noqa: BLE001 - log-only: the decision is answered even if its log line fails
-        logger.opt(exception=True).warning("Could not format the decision log line; logging the OPA response raw")
+        logger.opt(exception=True).warning(
+            "Could not format the decision log line; logging the OPA response raw"
+        )
         _log_raw_query_result(params, query.model_dump(), response)
 
 
 def log_query_result_kong(kong_input: KongAuthorizationInput, response: Response):
-    """
-    formats a nice log to default logger with the results of permit.check()
-    """
+    """Formats a nice log to default logger with the results of permit.check()."""
     username = None if kong_input.consumer is None else kong_input.consumer.username
     params = f"({username}, {kong_input.request.http.method}, {kong_input.request.http.path})"
     result = _opa_result(response)
@@ -199,7 +218,9 @@ def log_query_result_kong(kong_input: KongAuthorizationInput, response: Response
             debug=debug,
         )
     except Exception:  # noqa: BLE001 - log-only: the decision is answered even if its log line fails
-        logger.opt(exception=True).warning("Could not format the decision log line; logging the OPA response raw")
+        logger.opt(exception=True).warning(
+            "Could not format the decision log line; logging the OPA response raw"
+        )
         _log_raw_query_result(params, kong_input.model_dump(), response)
 
 
@@ -248,7 +269,10 @@ async def post_to_opa(request: Request, path: str, data: dict | None):
         stats_manager.report_failure()
         exc = HTTPException(
             status.HTTP_504_GATEWAY_TIMEOUT,
-            detail=f"OPA request timed out (url: {url}, timeout: {sidecar_config.OPA_CLIENT_QUERY_TIMEOUT}s)",
+            detail=(
+                f"OPA request timed out (url: {url}, timeout: "
+                f"{sidecar_config.OPA_CLIENT_QUERY_TIMEOUT}s)"
+            ),
         )
     except aiohttp.ClientResponseError as e:
         stats_manager.report_failure()
@@ -283,8 +307,8 @@ async def _is_allowed(query: BaseSchema, request: Request, policy_package: str):
 
 
 def init_enforcer_health_router():
-    """
-    The health check route lives on its own router, mounted without authentication:
+    """The health check route lives on its own router, mounted without authentication.
+
     k8s/LB liveness probes cannot attach the PDP token, so it must not be part of the
     enforcer router, which requires the PDP token at include time.
     """
@@ -310,7 +334,9 @@ def init_enforcer_api_router(policy_store: BasePolicyStoreClient | None = None):
     if sidecar_config.KONG_INTEGRATION:
         with Path(KONG_ROUTES_TABLE_FILE).open() as f:
             kong_routes_table_raw = json.load(f)
-        kong_routes_table = [(re.compile(regex), resource) for regex, resource in kong_routes_table_raw]
+        kong_routes_table = [
+            (re.compile(regex), resource) for regex, resource in kong_routes_table_raw
+        ]
         logger.info(f"Kong integration: Loaded {len(kong_routes_table)} translation rules.")
 
     @router.post(
@@ -351,7 +377,9 @@ def init_enforcer_api_router(policy_store: BasePolicyStoreClient | None = None):
 
         data_result = json.loads(data.body).get("result") or {}
         mapping_rules_json = data_result.get("all") or []
-        mapping_rules = [MappingRuleData.model_validate(mapping_rule) for mapping_rule in mapping_rules_json]
+        mapping_rules = [
+            MappingRuleData.model_validate(mapping_rule) for mapping_rule in mapping_rules_json
+        ]
         try:
             matched_mapping_rule = MappingRulesUtils.extract_mapping_rule_by_request(
                 mapping_rules, query.http_method, query.url
@@ -364,7 +392,9 @@ def init_enforcer_api_router(policy_store: BasePolicyStoreClient | None = None):
                 "result": False,
                 "query": query.model_dump(),
                 "debug": {
-                    "reason": "Matched mapping rule not found for the requested URL and HTTP method",
+                    "reason": (
+                        "Matched mapping rule not found for the requested URL and HTTP method"
+                    ),
                     "mapping_rules": mapping_rules_json,
                 },
             }
@@ -376,7 +406,9 @@ def init_enforcer_api_router(policy_store: BasePolicyStoreClient | None = None):
             path_attributes = match.groupdict() if match else {}
         else:
             # Use existing logic for traditional {var} style patterns
-            path_attributes = MappingRulesUtils.extract_attributes_from_url(matched_mapping_rule.url, query.url)
+            path_attributes = MappingRulesUtils.extract_attributes_from_url(
+                matched_mapping_rule.url, query.url
+            )
 
         # Query params handling remains the same for both types
         try:
@@ -444,7 +476,8 @@ def init_enforcer_api_router(policy_store: BasePolicyStoreClient | None = None):
                 tenants = raw_result
             else:
                 # Caught below on purpose: every malformed OPA result gets the same fallback.
-                raise TypeError(f"Expected raw result to be dict or list, got {type(raw_result)}")  # noqa: TRY301
+                msg = f"Expected raw result to be dict or list, got {type(raw_result)}"
+                raise TypeError(msg)  # noqa: TRY301
             return _USER_TENANTS_RESULT.validate_python(tenants)
         except Exception as e:  # noqa: BLE001 - fallback no tenants: OPA output is untrusted and must not 500
             logger.opt(exception=True).warning(
@@ -522,13 +555,15 @@ def init_enforcer_api_router(policy_store: BasePolicyStoreClient | None = None):
                 " required v2 request body, got v1. "
                 "hint: try to update your client version to v2",
             )
-        query = cast(AuthorizationQuery, query)
+        query = cast("AuthorizationQuery", query)
 
         response = await _is_allowed(query, request, MAIN_POLICY_PACKAGE)
         log_query_result(query, response)
         try:
             raw_result = json.loads(response.body).get("result", {})
-            processed_query = get_v1_processed_query(raw_result) or get_v2_processed_query(raw_result) or {}
+            processed_query = (
+                get_v1_processed_query(raw_result) or get_v2_processed_query(raw_result) or {}
+            )
             return {
                 "allow": raw_result.get("allow", False),
                 "result": raw_result.get("allow", False),  # fallback for older sdks (TODO: remove)
@@ -564,7 +599,9 @@ def init_enforcer_api_router(policy_store: BasePolicyStoreClient | None = None):
         log_query_result(query, response)
         try:
             raw_result = json.loads(response.body).get("result", {})
-            processed_query = get_v1_processed_query(raw_result) or get_v2_processed_query(raw_result) or {}
+            processed_query = (
+                get_v1_processed_query(raw_result) or get_v2_processed_query(raw_result) or {}
+            )
             return {
                 "allow": raw_result.get("allow", False),
                 "result": raw_result.get("allow", False),  # fallback for older sdks (TODO: remove)
@@ -600,9 +637,9 @@ def init_enforcer_api_router(policy_store: BasePolicyStoreClient | None = None):
 
         if query.input.consumer is None:
             logger.warning(
-                "Got request from Kong with no consumer "
-                "(perhaps you forgot to check 'Config.include Consumer In Opa Input' in the Kong OPA plugin config?), "
-                "returning allowed=False"
+                "Got request from Kong with no consumer (perhaps you forgot to check "
+                "'Config.include Consumer In Opa Input' in the Kong OPA plugin "
+                "config?), returning allowed=False"
             )
             return {
                 "result": False,

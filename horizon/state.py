@@ -78,7 +78,8 @@ class PersistentStateHandler:
     @classmethod
     def get_instance(cls) -> "PersistentStateHandler":
         if cls._instance is None:
-            raise RuntimeError("PersistentStateHandler not initialized.")
+            msg = "PersistentStateHandler not initialized."
+            raise RuntimeError(msg)
         return cls._instance
 
     @classmethod
@@ -88,7 +89,9 @@ class PersistentStateHandler:
     @asynccontextmanager
     async def update_state(self) -> AsyncGenerator[PersistentState]:
         async with self._state_update_lock:
-            next_allowed_update = MAX_STATE_UPDATE_INTERVAL_SECONDS - (time.time() - self._prev_state_update_attempt)
+            next_allowed_update = MAX_STATE_UPDATE_INTERVAL_SECONDS - (
+                time.time() - self._prev_state_update_attempt
+            )
             # Since state updated are (for now) opportunistic and happen
             # regularly, we simply refuse to send them if they're too fast.
             # TODO: When we actually report information that doesn't repeat,
@@ -186,7 +189,9 @@ class PersistentStateHandler:
     @classmethod
     async def build_state_payload(cls) -> dict:
         payload = cls._build_state_payload()
-        payload["state"].update(await asyncio.get_event_loop().run_in_executor(None, cls.get_runtime_state))
+        payload["state"].update(
+            await asyncio.get_event_loop().run_in_executor(None, cls.get_runtime_state)
+        )
         return payload
 
     @classmethod
@@ -214,7 +219,8 @@ class PersistentStateHandler:
                     "Unable to post PDP state update to server: {}",
                     await response.text(),
                 )
-                raise RuntimeError("Unable to post PDP state update to server.")
+                msg = "Unable to post PDP state update to server."
+                raise RuntimeError(msg)
 
     async def seen_sdk(self, sdk: str):
         if sdk not in (self._state.seen_sdks or []):

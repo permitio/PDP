@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # ruff: noqa: T201
-"""
-Test server for watchdog tests.
+"""Test server for watchdog tests.
+
 This server listens on a configurable port and responds to various commands:
 - GET /ping: Returns "pong" to verify the server is running
 - GET /health: Returns health status of the server
@@ -20,6 +20,7 @@ import signal
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import FrameType
 
 start_time = time.time()
 request_count = 0
@@ -28,7 +29,7 @@ is_responsive = True
 ignore_sigterm = False
 
 
-def sigterm_handler(signum, frame):  # noqa: ARG001
+def sigterm_handler(signum: int, frame: FrameType | None) -> None:  # noqa: ARG001
     """Custom SIGTERM handler that can be configured to ignore signals."""
     if ignore_sigterm:
         print(f"Ignoring SIGTERM signal (pid: {os.getpid()})")
@@ -38,12 +39,15 @@ def sigterm_handler(signum, frame):  # noqa: ARG001
 
 
 class TestHandler(BaseHTTPRequestHandler):
-    def _set_headers(self, content_type="text/plain", status_code=200):
+    """Answers the watchdog tests' requests; the module-level flags hold the server's state."""
+
+    def _set_headers(self, content_type: str = "text/plain", status_code: int = 200) -> None:
         self.send_response(status_code)
         self.send_header("Content-type", content_type)
         self.end_headers()
 
-    def do_GET(self):
+    def do_GET(self) -> None:
+        """Serve /ping, /health and /status; anything else is a 404."""
         global request_count  # noqa: PLW0603 - the server's state is module-level, shared by every request
         request_count += 1
 
@@ -80,7 +84,8 @@ class TestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"Not found")
 
-    def do_POST(self):
+    def do_POST(self) -> None:
+        """Serve /crash, /unhealthy and /unresponsive; anything else is a 404."""
         global request_count, is_healthy, is_responsive  # noqa: PLW0603 - module-level server state
         request_count += 1
 
@@ -108,7 +113,8 @@ class TestHandler(BaseHTTPRequestHandler):
             self.wfile.write(b"Not found")
 
 
-def run_server(port, *, ignore_term_signals: bool = False):
+def run_server(port: int, *, ignore_term_signals: bool = False) -> None:
+    """Serve on `port` until interrupted, optionally ignoring SIGTERM."""
     global ignore_sigterm  # noqa: PLW0603 - read by the module-level SIGTERM handler
 
     # Set up signal handling
@@ -133,7 +139,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Test HTTP server")
     parser.add_argument("--port", type=int, default=8080, help="Port to run the server on")
     parser.add_argument(
-        "--ignore-sigterm", action="store_true", help="Ignore SIGTERM signals for testing the watchdog timeout"
+        "--ignore-sigterm",
+        action="store_true",
+        help="Ignore SIGTERM signals for testing the watchdog timeout",
     )
     args = parser.parse_args()
 

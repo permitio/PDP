@@ -11,7 +11,10 @@ logging.config.dictConfig(
         "formatters": {
             "color": {
                 "()": "colorlog.ColoredFormatter",
-                "format": "%(log_color)s[%(asctime)s.%(msecs)03d] %(levelname)s - %(name)s:%(lineno)d | %(message)s",
+                "format": (
+                    "%(log_color)s[%(asctime)s.%(msecs)03d] %(levelname)s - "
+                    "%(name)s:%(lineno)d | %(message)s"
+                ),
                 "datefmt": "%H:%M:%S",
                 "log_colors": {
                     "DEBUG": "white",
@@ -37,7 +40,8 @@ logging.config.dictConfig(
 logger = logging.getLogger(__name__)
 
 
-async def main():
+async def main() -> None:
+    """Check one permission against the PDP every second and log the result, until stopped."""
     pdp_url = os.environ["PDP_URL"]
     logger.info("Starting PDP checker against: %s", pdp_url)
     permit = Permit(

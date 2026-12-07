@@ -32,4 +32,7 @@ async def test_the_first_sdk_seen_is_reported_and_saved(tmp_path: Path, monkeypa
     await handler.seen_sdk("python")
 
     report.assert_awaited_once()
-    assert json.loads(state_file.read_text()) == {"pdp_instance_id": INSTANCE_ID, "seen_sdks": ["python"]}
+    assert json.loads(state_file.read_text()) == {
+        "pdp_instance_id": INSTANCE_ID,
+        "seen_sdks": ["python"],
+    }

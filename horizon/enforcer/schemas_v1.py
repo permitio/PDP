@@ -18,9 +18,7 @@ class ResourceV1(BaseSchemaV1):
 
 
 class AuthorizationQueryV1(BaseSchema):
-    """
-    the format of is_allowed() input
-    """
+    """the format of is_allowed() input"""
 
     user: str  # user_id or jwt
     action: str

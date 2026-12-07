@@ -10,15 +10,17 @@ from opal_client.data.updater import DataUpdater
 from opal_common.schemas.data import DataUpdate, DataUpdateReport
 from websockets.exceptions import ConnectionClosed
 
-# What OPAL's pub/sub client raises from publish() when it has no live connection to the OPAL server:
-# before its first connection, and on a closed connection, which the client keeps publishing on until
-# it reconnects, whether the server closed it or the PDP did (OPAL's DataUpdater.stop(), run when
-# /connectivity/disable turns OPAL connectivity off, disconnects the client but keeps it).
+# What OPAL's pub/sub client raises from publish() when it has no live connection to the OPAL
+# server: before its first connection, and on a closed connection, which the client keeps publishing
+# on until it reconnects, whether the server closed it or the PDP did (OPAL's DataUpdater.stop(),
+# run when /connectivity/disable turns OPAL connectivity off, disconnects the client but keeps it).
 _NO_CONNECTION_ERRORS = (PubSubClientInvalidStateException, ConnectionClosed)
 
 
 class DataUpdatePublishError(Exception):
-    """The PDP could not confirm that a data update was published, so it does not wait for its report.
+    """The PDP could not confirm that a data update was published.
+
+    The PDP therefore does not wait for the update's report.
 
     Either the update was not sent (no pub/sub client, or no live connection to the OPAL server), or
     the connection closed after it was sent and before the OPAL server confirmed it.
@@ -35,7 +37,9 @@ class DataUpdateSubscriber:
 
     def _inject_subscriber(self):
         reporter = self._updater.callbacks_reporter
-        reporter.report_update_results = self._reports_callback_decorator(reporter.report_update_results)
+        reporter.report_update_results = self._reports_callback_decorator(
+            reporter.report_update_results
+        )
 
     def _reports_callback_decorator(self, func):
         @wraps(func)
@@ -51,17 +55,24 @@ class DataUpdateSubscriber:
     def _resolve_listeners(self, update_id: str) -> None:
         event = self._update_listeners.get(update_id)
         if event is not None:
-            logger.debug(f"Received acknowledgment for update ID {update_id!r}, resolving listener(s)")
+            logger.debug(
+                f"Received acknowledgment for update ID {update_id!r}, resolving listener(s)"
+            )
             event.set()
         else:
-            logger.debug(f"Received acknowledgment for update ID {update_id!r}, but no listener found")
+            logger.debug(
+                f"Received acknowledgment for update ID {update_id!r}, but no listener found"
+            )
 
     async def wait_for_message(self, update_id: str, timeout: float | None = None) -> bool:
-        """
-        Wait for a message with the given update ID to be received by the PubSub client.
-        :param update_id: id of the update to wait for
-        :param timeout: timeout in seconds
-        :return: True if the message was received, False if the timeout was reached
+        """Wait for a message with the given update ID to be received by the PubSub client.
+
+        Args:
+            update_id: id of the update to wait for
+            timeout: timeout in seconds
+
+        Returns:
+            True if the message was received, False if the timeout was reached
         """
         logger.info(f"Waiting for update id={update_id!r}")
         event = self._update_listeners[update_id]
@@ -83,40 +94,46 @@ class DataUpdateSubscriber:
 
         Raises:
             DataUpdatePublishError: The data updater has no pub/sub client yet, or its client has no
-                live connection to the OPAL server (the update was not sent), or the connection closed
-                before the OPAL server confirmed the publish (the update may have been published).
+                live connection to the OPAL server (the update was not sent), or the connection
+                closed before the OPAL server confirmed the publish (the update may have been
+                published).
         """
         await asyncio.sleep(0)  # allow other wait task to run before publishing
         client = self._updater._client
         if client is None:
-            raise DataUpdatePublishError(
-                "the OPAL data updater has no pub/sub client yet (it creates one when it starts)"
-            )
+            msg = "the OPAL data updater has no pub/sub client yet (it creates one when it starts)"
+            raise DataUpdatePublishError(msg)
         topics = [topic for entry in data_update.entries for topic in entry.topics]
         logger.debug(
-            f"Publishing data update with id={data_update.id!r} to topics {topics} as {self._notifier_id=}: "
-            f"{data_update}"
+            f"Publishing data update with id={data_update.id!r} to topics {topics} as "
+            f"{self._notifier_id=}: {data_update}"
         )
         try:
             await client.publish(
                 topics=topics,
                 data=data_update.model_dump(mode="json"),  # as OPAL's DataUpdatePublisher sends it
-                notifier_id=self._notifier_id,  # we fake a different notifier id to make the other side broadcast
+                # we fake a different notifier id to make the other side broadcast
                 # the message back to our main channel
-                sync=False,  # sync=False means we don't wait for the other side to acknowledge the message,
+                notifier_id=self._notifier_id,
+                # sync=False means we don't wait for the other side to acknowledge the message,
                 # as it causes a deadlock because we fake a different notifier id
+                sync=False,
             )
         except _NO_CONNECTION_ERRORS as e:
-            raise DataUpdatePublishError(
-                f"the OPAL pub/sub client has no live connection to the OPAL server ({type(e).__name__}: {e})"
-            ) from e
+            msg = (
+                "the OPAL pub/sub client has no live connection to the OPAL server "
+                f"({type(e).__name__}: {e})"
+            )
+            raise DataUpdatePublishError(msg) from e
         except RpcChannelClosedException as e:
-            # The request went out. With sync=False the OPAL server schedules the broadcast before it
-            # replies, so other subscribers may have the update although the reply never arrived.
-            raise DataUpdatePublishError(
-                "the connection to the OPAL server closed before the server confirmed the publish, so the "
-                f"update may have been published ({type(e).__name__}: {e})"
-            ) from e
+            # The request went out. With sync=False the OPAL server schedules the broadcast before
+            # it replies, so other subscribers may have the update although the reply never arrived.
+            msg = (
+                "the connection to the OPAL server closed before the server confirmed "
+                "the publish, so the update may have been published "
+                f"({type(e).__name__}: {e})"
+            )
+            raise DataUpdatePublishError(msg) from e
 
     async def publish_and_wait(self, data_update: DataUpdate, timeout: float | None = None) -> bool:
         """Publish a data update and wait for the PDP's own data updater to report it.
@@ -126,20 +143,26 @@ class DataUpdateSubscriber:
             timeout: Seconds to wait; 0 publishes without waiting, None waits without a limit.
 
         Returns:
-            True if the update was reported (or, for a timeout of 0, published), False if the wait timed out.
+            True if the update was reported (or, for a timeout of 0, published), False if the wait
+            timed out.
 
         Raises:
-            DataUpdatePublishError: The update could not be confirmed as published (see ``publish``);
-                the wait is cancelled rather than left running.
+            DataUpdatePublishError: The update could not be confirmed as published (see
+                ``publish``); the wait is cancelled rather than left running.
             ValueError: ``data_update`` has no id to wait for.
         """
         if timeout == 0:
             await self.publish(data_update)
             return True
         if data_update.id is None:
-            raise ValueError("publish_and_wait needs a DataUpdate with an id: the wait ends on the report for that id")
+            msg = (
+                "publish_and_wait needs a DataUpdate with an id: the wait ends on the "
+                "report for that id"
+            )
+            raise ValueError(msg)
 
-        # Start waiting before publishing, to avoid the message being received before we start waiting
+        # Start waiting before publishing, to avoid the message being received before we start
+        # waiting
         wait_task = asyncio.create_task(
             self.wait_for_message(data_update.id, timeout=timeout),
         )

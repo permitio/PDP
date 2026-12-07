@@ -55,7 +55,10 @@ def test_false_set_for_the_pdp_is_kept_over_the_control_plane_true():
     )
 
     assert settings == {"enabled": False, "route": ROUTE}
-    assert f"{ENV_NAME} is set for this PDP (False); using it instead of the control plane's value (True)." in logged
+    assert (
+        f"{ENV_NAME} is set for this PDP (False); using it instead of the control "
+        "plane's value (True)."
+    ) in logged
 
 
 def test_true_set_for_the_pdp_is_kept_over_the_control_plane_false():
@@ -64,7 +67,10 @@ def test_true_set_for_the_pdp_is_kept_over_the_control_plane_false():
     )
 
     assert settings == {"enabled": True, "route": ROUTE}
-    assert f"{ENV_NAME} is set for this PDP (True); using it instead of the control plane's value (False)." in logged
+    assert (
+        f"{ENV_NAME} is set for this PDP (True); using it instead of the control "
+        "plane's value (False)."
+    ) in logged
 
 
 def test_without_a_value_set_for_the_pdp_the_control_plane_value_is_used():

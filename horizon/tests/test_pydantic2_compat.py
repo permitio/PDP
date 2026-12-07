@@ -42,8 +42,9 @@ FIXTURE_API_KEY = "permit_key_fixture-not-a-real-key"  # the key the backup fixt
 
 
 def test_numeric_keys_are_still_accepted_as_strings():
-    """pydantic 1 turned a number in a str field into its string; pydantic 2 answers 422 unless
-    coerce_numbers_to_str is set. SDKs that send numeric user or resource keys keep working."""
+    """Pydantic 1 turned a number in a str field into its string; pydantic 2 answers 422 unless
+    coerce_numbers_to_str is set. SDKs that send numeric user or resource keys keep working.
+    """
     query = AuthorizationQuery.model_validate(
         {"user": {"key": 1}, "action": 2, "resource": {"type": 3, "key": 4.5, "tenant": 6}}
     )
@@ -53,10 +54,18 @@ def test_numeric_keys_are_still_accepted_as_strings():
 
 def test_camel_case_aliases_and_field_names_both_populate():
     by_alias = AuthorizationQuery.model_validate(
-        {"user": {"key": "u", "firstName": "A", "lastName": "B"}, "action": "read", "resource": {"type": "doc"}}
+        {
+            "user": {"key": "u", "firstName": "A", "lastName": "B"},
+            "action": "read",
+            "resource": {"type": "doc"},
+        }
     )
     by_name = AuthorizationQuery.model_validate(
-        {"user": {"key": "u", "first_name": "A", "last_name": "B"}, "action": "read", "resource": {"type": "doc"}}
+        {
+            "user": {"key": "u", "first_name": "A", "last_name": "B"},
+            "action": "read",
+            "resource": {"type": "doc"},
+        }
     )
     assert by_alias.user.first_name == by_name.user.first_name == "A"
     # What the PDP sends OPA: field names, as pydantic 1's .dict() did.
@@ -65,7 +74,12 @@ def test_camel_case_aliases_and_field_names_both_populate():
 
 def test_optional_request_fields_stay_optional():
     """A bare `X | None` annotation was optional on pydantic 1 and is required on pydantic 2."""
-    assert AuthorizedUsersAuthorizationQuery.model_validate({"action": "read", "resource": {"type": "doc"}}).sdk is None
+    assert (
+        AuthorizedUsersAuthorizationQuery.model_validate(
+            {"action": "read", "resource": {"type": "doc"}}
+        ).sdk
+        is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -75,13 +89,16 @@ def test_optional_request_fields_stay_optional():
         ({"user": {"key": "u", "attributes": []}}, lambda q: q.user.attributes == {}),
         ({"resource": {"type": "doc", "attributes": []}}, lambda q: q.resource.attributes == {}),
         ({"context": []}, lambda q: q.context == {}),
-        ({"user": {"key": "u", "attributes": [["region", "eu"]]}}, lambda q: q.user.attributes == {"region": "eu"}),
+        (
+            {"user": {"key": "u", "attributes": [["region", "eu"]]}},
+            lambda q: q.user.attributes == {"region": "eu"},
+        ),
         ({"user": {"key": True}}, lambda q: q.user.key == "True"),
         ({"action": False}, lambda q: q.action == "False"),
     ],
 )
 def test_request_bodies_pydantic1_accepted_are_still_accepted(body, check):
-    """pydantic 1 ran dict() on a list for a dict field and str() on a bool for a str field."""
+    """Pydantic 1 ran dict() on a list for a dict field and str() on a bool for a str field."""
     base = {"user": {"key": "u"}, "action": "read", "resource": {"type": "doc"}}
     assert check(AuthorizationQuery.model_validate({**base, **body}))
 
@@ -103,19 +120,30 @@ class _ListOrDict(BaseSchema):
 )
 def test_list_or_dict_field_matches_pydantic1(given, expected):
     """Both list steps run in pydantic 1's order; a valid list of strings stays a list (dict()
-    would turn ["xy"] into {"x": "y"}), and a mixed list still becomes a dict."""
+    would turn ["xy"] into {"x": "y"}), and a mixed list still becomes a dict.
+    """
     assert _ListOrDict.model_validate({"v": given}).v == expected
 
 
 def test_kong_querystring_as_a_list_of_pairs_coerces_bool_values():
-    """pydantic 1 ran dict() on the list and then coerced the values: {"flag": "True"}."""
-    http = {"host": "h", "port": 80, "tls": {}, "method": "GET", "scheme": "http", "path": "/", "headers": {}}
-    kong = KongAuthorizationInput.model_validate({"request": {"http": {**http, "querystring": [["flag", True]]}}})
+    """Pydantic 1 ran dict() on the list and then coerced the values: {"flag": "True"}."""
+    http = {
+        "host": "h",
+        "port": 80,
+        "tls": {},
+        "method": "GET",
+        "scheme": "http",
+        "path": "/",
+        "headers": {},
+    }
+    kong = KongAuthorizationInput.model_validate(
+        {"request": {"http": {**http, "querystring": [["flag", True]]}}}
+    )
     assert kong.request.http.querystring == {"flag": "True"}
 
 
 def test_bools_in_a_list_of_str_become_strings():
-    """pydantic 1 coerced list[str] items like str fields: tenants [true] -> ["True"]."""
+    """Pydantic 1 coerced list[str] items like str fields: tenants [true] -> ["True"]."""
     query = UserPermissionsQuery.model_validate({"user": {"key": "u"}, "tenants": [True, "t1"]})
     assert query.tenants == ["True", "t1"]
 
@@ -123,7 +151,12 @@ def test_bools_in_a_list_of_str_become_strings():
 def test_allowed_url_is_documented_as_a_uri():
     """OpenAPI kept pydantic 1's description of the field, so generated SDKs still see a URI."""
     schema = UrlAuthorizationQuery.model_json_schema()["properties"]["url"]
-    assert (schema["type"], schema["format"], schema["minLength"], schema["maxLength"]) == ("string", "uri", 1, 65536)
+    assert (schema["type"], schema["format"], schema["minLength"], schema["maxLength"]) == (
+        "string",
+        "uri",
+        1,
+        65536,
+    )
 
 
 def test_a_dict_field_still_rejects_what_dict_refuses():
@@ -135,8 +168,18 @@ def test_a_dict_field_still_rejects_what_dict_refuses():
 
 def test_kong_flag_query_parameters_are_accepted():
     """Kong sends `true` for a query parameter with no value (?verbose); pydantic 1 read "True"."""
-    http = {"host": "h", "port": 80, "tls": {}, "method": "GET", "scheme": "http", "path": "/", "headers": {}}
-    kong = KongAuthorizationInput.model_validate({"request": {"http": {**http, "querystring": {"verbose": True}}}})
+    http = {
+        "host": "h",
+        "port": 80,
+        "tls": {},
+        "method": "GET",
+        "scheme": "http",
+        "path": "/",
+        "headers": {},
+    }
+    kong = KongAuthorizationInput.model_validate(
+        {"request": {"http": {**http, "querystring": {"verbose": True}}}}
+    )
     assert kong.request.http.querystring == {"verbose": "True"}
 
 
@@ -179,9 +222,10 @@ def test_kong_flag_query_parameters_are_accepted():
     ],
 )
 def test_allowed_url_keeps_the_callers_url_string(given, kept):
-    """pydantic 2's AnyHttpUrl returns a Url object and rewrites the string ("https://h" ->
+    """Pydantic 2's AnyHttpUrl returns a Url object and rewrites the string ("https://h" ->
     "https://h/"), which would change which mapping rule a URL matches. The PDP keeps the string,
-    stripped of surrounding whitespace as pydantic 1 did."""
+    stripped of surrounding whitespace as pydantic 1 did.
+    """
     query = UrlAuthorizationQuery.model_validate(
         {"user": {"key": "u"}, "http_method": "get", "url": given, "tenant": "default"}
     )
@@ -213,7 +257,9 @@ def test_allowed_url_keeps_the_callers_url_string(given, kept):
 )
 def test_allowed_url_still_rejects_what_is_not_an_http_url(bad):
     with pytest.raises(ValidationError):
-        UrlAuthorizationQuery.model_validate({"user": {"key": "u"}, "http_method": "get", "url": bad, "tenant": "t"})
+        UrlAuthorizationQuery.model_validate(
+            {"user": {"key": "u"}, "http_method": "get", "url": bad, "tenant": "t"}
+        )
 
 
 # --------------------------------------------------------------------------- OPA results
@@ -221,14 +267,17 @@ def test_allowed_url_still_rejects_what_is_not_an_http_url(bad):
 
 def test_user_permissions_result_parses_without_tenant_or_resource():
     """OPA can leave either out. Required on pydantic 2 without a default: /user-permissions would
-    fall into its fallback and answer {} for a user who has permissions."""
+    fall into its fallback and answer {} for a user who has permissions.
+    """
     result = _UserPermissionsResult.model_validate({"permissions": ["document:read"]})
     assert result.tenant is None
     assert result.resource is None
 
 
 def test_user_permissions_pattern_applies_per_item():
-    assert _UserPermissionsResult.model_validate({"permissions": ["document:read", "a:b:c"]}).permissions
+    assert _UserPermissionsResult.model_validate(
+        {"permissions": ["document:read", "a:b:c"]}
+    ).permissions
     assert _UserPermissionsResult.model_validate({"permissions": []}).permissions == []
     with pytest.raises(ValidationError):
         _UserPermissionsResult.model_validate({"permissions": ["document:read", "no-colon"]})
@@ -240,19 +289,33 @@ def test_authorization_result_debug_is_optional():
 
 def test_malformed_opa_debug_and_priority_parse_as_on_pydantic1():
     """A list for the debug dict, a fractional priority: pydantic 1 coerced both; pydantic 2 would
-    500 /allowed (response validation) and /allowed_url."""
+    500 /allowed (response validation) and /allowed_url.
+    """
     assert AuthorizationResult.model_validate({"allow": True, "debug": []}).debug == {}
     rule = MappingRuleData.model_validate(
-        {"url": "https://h/x", "http_method": "get", "resource": "r", "action": "a", "priority": 1.5}
+        {
+            "url": "https://h/x",
+            "http_method": "get",
+            "resource": "r",
+            "action": "a",
+            "priority": 1.5,
+        }
     )
     assert rule.priority == 1
 
 
 def test_exclude_none_drops_nulls_inside_dict_fields():
     """FastAPI encoded pydantic 1 responses with jsonable_encoder, which dropped None-valued keys
-    at any depth under response_model_exclude_none. pydantic 2 drops only None model fields."""
+    at any depth under response_model_exclude_none. pydantic 2 drops only None model fields.
+    """
     result = AuthorizationResult.model_validate(
-        {"allow": True, "debug": {"rbac": {"allow": [{"role": "admin", "tenant": None}], "code": None}, "abac": None}}
+        {
+            "allow": True,
+            "debug": {
+                "rbac": {"allow": [{"role": "admin", "tenant": None}], "code": None},
+                "abac": None,
+            },
+        }
     )
     assert result.model_dump(mode="json", exclude_none=True) == {
         "allow": True,
@@ -291,12 +354,16 @@ def test_synced_user_and_role_parse_with_only_the_required_fields():
 
 def test_role_assignment_filters_leave_unset_filters_out_of_the_opa_input():
     """The policy reads an absent filter as "no filter"; pydantic 1's code dropped the None ones
-    with .dict(exclude_none=True). OPAL 0.10 dumps the input with model_dump(mode="json")."""
+    with .dict(exclude_none=True). OPAL 0.10 dumps the input with model_dump(mode="json").
+    """
     body = ListRoleAssignmentsPDPBody(
         filters=ListRoleAssignmentsFilters(user="u", tenant=None),
         pagination=ListRoleAssignmentsPagination(page=2, per_page=30),
     )
-    assert body.model_dump(mode="json") == {"filters": {"user": "u"}, "pagination": {"page": 2, "per_page": 30}}
+    assert body.model_dump(mode="json") == {
+        "filters": {"user": "u"},
+        "pagination": {"page": 2, "per_page": 30},
+    }
 
 
 # --------------------------------------------------------------------------- config
@@ -320,7 +387,8 @@ def test_opa_plugin_settings_keep_their_json_types(raw, parsed):
     """JSON bools stay bools (pydantic 1 read them as 0/1 and OPA refused to start); numeric
     strings still become ints, as they did on pydantic 1. Two cases differ from pydantic 1 on
     purpose: "false" stays a string (OPA reads it unquoted, as YAML false; see #402) and a
-    fractional number stays a float (pydantic 1 truncated it)."""
+    fractional number stays a float (pydantic 1 truncated it).
+    """
     result = SidecarConfig.parse_plugins(raw)
     assert result == parsed
     for settings in result.values():
@@ -328,12 +396,13 @@ def test_opa_plugin_settings_keep_their_json_types(raw, parsed):
             assert type(value) is type(parsed[next(iter(parsed))][key])
 
 
-# --------------------------------------------------------------------------- files an older PDP wrote
+# ----------------------------------------------------------------- files an older PDP wrote
 
 
 def test_offline_mode_restores_a_backup_written_by_the_pydantic1_pdp(tmp_path):
     """An upgraded PDP must read the remote-config backup the previous version left on its volume,
-    or offline mode has nothing to start from."""
+    or offline mode has nothing to start from.
+    """
     backup = tmp_path / "backup.json"
     backup.write_bytes((FIXTURES / "remote_config_backup_pydantic1.json").read_bytes())
     restored = OfflineModeManager(backup, FIXTURE_API_KEY).restore_config()
@@ -345,7 +414,9 @@ def test_offline_mode_restores_a_backup_written_by_the_pydantic1_pdp(tmp_path):
 def test_offline_mode_backup_round_trips(tmp_path):
     backup = tmp_path / "backup.json"
     original = OfflineModeManager(backup, FIXTURE_API_KEY)
-    source = OfflineModeManager(FIXTURES / "remote_config_backup_pydantic1.json", FIXTURE_API_KEY).restore_config()
+    source = OfflineModeManager(
+        FIXTURES / "remote_config_backup_pydantic1.json", FIXTURE_API_KEY
+    ).restore_config()
     assert source is not None
     original.backup_config(source)
     assert OfflineModeManager(backup, FIXTURE_API_KEY).restore_config() == source
@@ -354,7 +425,11 @@ def test_offline_mode_backup_round_trips(tmp_path):
 
 
 def test_persistent_state_written_by_the_pydantic1_pdp_loads():
-    state = PersistentState.model_validate_json((FIXTURES / "persistent_state_pydantic1.json").read_bytes())
+    state = PersistentState.model_validate_json(
+        (FIXTURES / "persistent_state_pydantic1.json").read_bytes()
+    )
     assert state.pdp_instance_id == uuid.UUID("00000000-0000-4000-8000-0000000000aa")
     assert state.seen_sdks == ["python", None]
-    assert json.loads(state.model_dump_json()) == json.loads((FIXTURES / "persistent_state_pydantic1.json").read_text())
+    assert json.loads(state.model_dump_json()) == json.loads(
+        (FIXTURES / "persistent_state_pydantic1.json").read_text()
+    )

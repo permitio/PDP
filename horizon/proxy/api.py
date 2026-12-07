@@ -31,21 +31,22 @@ REQUIRED_HTTP_HEADERS = {"authorization", "content-type"}
 
 
 class JSONPatchAction(BaseModel):
-    """
-    Abstract base class for JSON patch actions (RFC 6902)
-    """
+    """Abstract base class for JSON patch actions (RFC 6902)."""
 
     op: str = Field(..., description="patch action to perform")
     path: str = Field(..., description="target location in modified json")
-    value: dict[str, Any] | None = Field(None, description="json document, the operand of the action")
+    value: dict[str, Any] | None = Field(
+        None, description="json document, the operand of the action"
+    )
 
 
 router = APIRouter()
 
 
 async def patch_handler(response: Response) -> Response:
-    """
-    Handle write APIs (from the SDK) where OpalClient will have to be manually updated from sidecar.
+    """Handle write APIs (from the SDK).
+
+    For these, OpalClient will have to be manually updated from sidecar.
     """
     if not status.HTTP_200_OK <= response.status_code < status.HTTP_400_BAD_REQUEST:
         return response
@@ -67,7 +68,9 @@ async def patch_handler(response: Response) -> Response:
 
     del response_json["patch"]
     del response.headers["Content-Length"]
-    return JSONResponse(response_json, status_code=response.status_code, headers=dict(response.headers))
+    return JSONResponse(
+        response_json, status_code=response.status_code, headers=dict(response.headers)
+    )
 
 
 write_routes = {
@@ -85,11 +88,13 @@ write_routes = {
     include_in_schema=False,
 )
 async def cloud_proxy(request: Request, path: str):
-    """
-    Proxies the request to the cloud API. Actual API docs are located here: https://api.permit.io/redoc
+    """Proxies the request to the cloud API.
+
+    Actual API docs are located here: https://api.permit.io/redoc
     """
     write_route = any(
-        request.method == route[0] and route[1].match(request.path_params["path"]) for route in write_routes
+        request.method == route[0] and route[1].match(request.path_params["path"])
+        for route in write_routes
     )
 
     headers = {}
@@ -200,7 +205,9 @@ async def proxy_request_to_cloud_service(
 
     logger.info(f"Proxying request: {request.method} {path}")
 
-    async with aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=timeout)) as session:
+    async with aiohttp.ClientSession(
+        trust_env=True, timeout=aiohttp.ClientTimeout(total=timeout)
+    ) as session:
         if request.method == HTTP_GET:
             async with session.get(path, headers=headers, params=params) as backend_response:
                 return await proxy_response(backend_response)
@@ -213,15 +220,21 @@ async def proxy_request_to_cloud_service(
         data = await request.body()
 
         if request.method == HTTP_POST:
-            async with session.post(path, headers=headers, data=data, params=params) as backend_response:
+            async with session.post(
+                path, headers=headers, data=data, params=params
+            ) as backend_response:
                 return await proxy_response(backend_response)
 
         if request.method == HTTP_PUT:
-            async with session.put(path, headers=headers, data=data, params=params) as backend_response:
+            async with session.put(
+                path, headers=headers, data=data, params=params
+            ) as backend_response:
                 return await proxy_response(backend_response)
 
         if request.method == HTTP_PATCH:
-            async with session.patch(path, headers=headers, data=data, params=params) as backend_response:
+            async with session.patch(
+                path, headers=headers, data=data, params=params
+            ) as backend_response:
                 return await proxy_response(backend_response)
 
     raise HTTPException(

@@ -308,7 +308,9 @@ def test_cli_suppresses_an_alert_waived_in_the_repo_trivyignore(tmp_path):
     scripts = tmp_path / ".github" / "scripts"
     scripts.mkdir(parents=True)
     for name in ("check_dependabot_alerts.py", "check_waiver_parity.py"):
-        (scripts / name).write_text((SCRIPT.parent / name).read_text(encoding="utf-8"), encoding="utf-8")
+        (scripts / name).write_text(
+            (SCRIPT.parent / name).read_text(encoding="utf-8"), encoding="utf-8"
+        )
     waived_id = "CVE-2026-0078"
     (tmp_path / ".trivyignore.yaml").write_text(
         f"vulnerabilities:\n  - id: {waived_id}\n    expired_at: 2099-01-01\n", encoding="utf-8"
@@ -316,7 +318,13 @@ def test_cli_suppresses_an_alert_waived_in_the_repo_trivyignore(tmp_path):
     feed = tmp_path / "alerts.json"
     feed.write_text(json.dumps([_raw(number=78, cve=waived_id)]), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(scripts / "check_dependabot_alerts.py"), "--alerts", str(feed), "--all"],
+        [
+            sys.executable,
+            str(scripts / "check_dependabot_alerts.py"),
+            "--alerts",
+            str(feed),
+            "--all",
+        ],
         capture_output=True,
         text=True,
         check=False,

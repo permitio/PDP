@@ -68,9 +68,7 @@ class KongAuthorizationInput(BaseSchema):
 
 
 class KongAuthorizationQuery(BaseSchema):
-    """
-    the format of is_allowed_kong() input
-    """
+    """the format of is_allowed_kong() input"""
 
     input: KongAuthorizationInput
 

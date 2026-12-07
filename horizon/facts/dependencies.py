@@ -36,7 +36,9 @@ def get_data_update_subscriber(
     return _data_update_subscriber
 
 
-DataUpdateSubscriberDependency = Annotated[DataUpdateSubscriber | None, Depends(get_data_update_subscriber)]
+DataUpdateSubscriberDependency = Annotated[
+    DataUpdateSubscriber | None, Depends(get_data_update_subscriber)
+]
 
 
 def get_wait_timeout(request: Request) -> float | None:
@@ -64,12 +66,15 @@ def get_timeout_policy(request: Request) -> TimeoutPolicy:
     try:
         return TimeoutPolicy(policy_str.lower())
     except ValueError as e:
-        logger.error(f"Invalid X-Timeout-Policy header, expected one of {list(TimeoutPolicy)}, got {policy_str!r}")
+        logger.error(
+            f"Invalid X-Timeout-Policy header, expected one of {list(TimeoutPolicy)}, "
+            f"got {policy_str!r}"
+        )
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Invalid X-Timeout-Policy header, expected one of {[p.value for p in TimeoutPolicy]}, "
-                f"got {policy_str!r}"
+                "Invalid X-Timeout-Policy header, expected one of "
+                f"{[p.value for p in TimeoutPolicy]}, got {policy_str!r}"
             ),
         ) from e
 

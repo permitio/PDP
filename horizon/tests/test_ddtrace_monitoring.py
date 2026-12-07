@@ -1,9 +1,9 @@
 """The PDP's ddtrace paths against the installed ddtrace (PER-17853).
 
-opal-common 0.10.0rc2 requires ddtrace>=4.8.2 (the CVE-2026-50271 fix); 0.9.6 and 0.10.0rc1 capped it
-below 4. These tests check that the PDP and the OPAL code it runs work on 4.x. Nothing else exercises these paths:
-monitoring is off by default (``PDP_ENABLE_MONITORING``), so a ddtrace major that broke them
-would pass every other test.
+opal-common 0.10.0rc2 requires ddtrace>=4.8.2 (the CVE-2026-50271 fix); 0.9.6 and 0.10.0rc1 capped
+it below 4. These tests check that the PDP and the OPAL code it runs work on 4.x. Nothing else
+exercises these paths: monitoring is off by default (``PDP_ENABLE_MONITORING``), so a ddtrace major
+that broke them would pass every other test.
 
 Each check runs in a child interpreter. ``patch()`` instruments FastAPI process-wide, and importing
 ddtrace has side effects of its own (see ``_configure_monitoring``), so neither may leak into the
@@ -42,7 +42,9 @@ def _run(code: str) -> subprocess.CompletedProcess:
 
 
 def test_monitoring_setup_runs_without_ddtrace_warnings():
-    """The ddtrace code the PDP runs works on the installed ddtrace:
+    """The ddtrace code the PDP runs works on the installed ddtrace.
+
+    That code is:
 
     - OPAL's: opal_common.logger imports opal_common.monitoring.apm in every process (``patch``,
       ``tracer``, ``TraceFilter``), configure_logs calls ``fix_ddtrace_logging``, and the topic
@@ -52,7 +54,8 @@ def test_monitoring_setup_runs_without_ddtrace_warnings():
       when monitoring is on. A FastAPI app built after it must be patched and serve a request.
 
     A removal is announced as a deprecation one major ahead, so any DDTraceDeprecationWarning fails
-    too. Filtered by category: ddtrace warns with a stacklevel, so the filename is the caller's."""
+    too. Filtered by category: ddtrace warns with a stacklevel, so the filename is the caller's.
+    """
     result = _run(
         """
         import warnings
@@ -70,8 +73,11 @@ def test_monitoring_setup_runs_without_ddtrace_warnings():
             app = fastapi.FastAPI()
             app.get("/probe")(lambda: {"ok": True})
             assert TestClient(app).get("/probe").json() == {"ok": True}
-        assert getattr(fastapi, "_datadog_patch", False), "patch(fastapi=True) did not patch FastAPI"
-        from ddtrace import DDTraceDeprecationWarning  # after the capture, so its import-time warnings count
+        assert getattr(fastapi, "_datadog_patch", False), (
+            "patch(fastapi=True) did not patch FastAPI"
+        )
+        # after the capture, so its import-time warnings count
+        from ddtrace import DDTraceDeprecationWarning
         ours = [str(w.message) for w in caught if issubclass(w.category, DDTraceDeprecationWarning)]
         assert not ours, ours
         """
@@ -82,7 +88,8 @@ def test_monitoring_setup_runs_without_ddtrace_warnings():
 def test_baggage_extraction_is_bounded():
     """CVE-2026-50271 itself: ddtrace < 4.8.2 extracts every item of an inbound W3C ``baggage``
     header, ignoring DD_TRACE_BAGGAGE_MAX_ITEMS. 3.19.8 returns all 5000 items here; a fixed
-    ddtrace returns at most the limit (default 64)."""
+    ddtrace returns at most the limit (default 64).
+    """
     result = _run(
         """
         from ddtrace.propagation.http import HTTPPropagator

@@ -54,7 +54,9 @@ DISTRUSTED_KEYS = {
 # Every label OpenSSL loads from a CA file or directory. TRUSTED CERTIFICATE is the certificate's
 # DER followed by OpenSSL's trust settings; X509 CERTIFICATE is a legacy name for CERTIFICATE.
 PEM_BLOCK = re.compile(
-    r"-----BEGIN (?:TRUSTED |X509 )?CERTIFICATE-----(.+?)-----END (?:TRUSTED |X509 )?CERTIFICATE-----", re.DOTALL
+    r"-----BEGIN (?:TRUSTED |X509 )?CERTIFICATE-----(.+?)"
+    r"-----END (?:TRUSTED |X509 )?CERTIFICATE-----",
+    re.DOTALL,
 )
 LONG_FORM = 0x80
 MAX_LENGTH_OCTETS = 4  # 4 GiB; no certificate comes near it
@@ -66,9 +68,9 @@ CONTEXT_TAG_0 = 0xA0  # TBSCertificate's optional [0] version
 TBS_FIELDS_BEFORE_SPKI = 5  # serialNumber, signature, issuer, validity, subject
 CERTIFI_FIX = "certifi must be >= 2026.10.19: check uv.lock against the pyproject.toml floor"
 SYSTEM_FIX = (
-    "ca-certificates >= 20261020-r0 is installed (the apk layer requires it), so the key comes from "
-    "elsewhere: `apk info --who-owns <path>` names the package that installed the file; check that its "
-    "release drops the eMudhra CAs, or remove what added the file"
+    "ca-certificates >= 20261020-r0 is installed (the apk layer requires it), so the key comes "
+    "from elsewhere: `apk info --who-owns <path>` names the package that installed the file; "
+    "check that its release drops the eMudhra CAs, or remove what added the file"
 )
 
 
@@ -85,27 +87,34 @@ def _element(der: bytes, pos: int) -> tuple[int, int]:
             needed (a leading zero octet, or the long form for a length below 128).
     """
     if der[pos] & HIGH_TAG_NUMBER == HIGH_TAG_NUMBER:
-        raise ValueError("not DER: high-tag-number form")
+        msg = "not DER: high-tag-number form"
+        raise ValueError(msg)
     length = der[pos + 1]
     start = pos + 2
     if length & LONG_FORM:
         size = length & ~LONG_FORM
         if not 0 < size <= MAX_LENGTH_OCTETS or der[start] == 0:
-            raise ValueError("not DER: indefinite, oversized or non-minimal length")
+            msg = "not DER: indefinite, oversized or non-minimal length"
+            raise ValueError(msg)
         length = int.from_bytes(der[start : start + size], "big")
         if length < LONG_FORM:
-            raise ValueError("not DER: long form for a short length")
+            msg = "not DER: long form for a short length"
+            raise ValueError(msg)
         start += size
     if start + length > len(der):
-        raise ValueError("truncated DER")
+        msg = "truncated DER"
+        raise ValueError(msg)
     return start, start + length
 
 
 def _is_spki(der: bytes, pos: int) -> bool:
-    """Whether the element at pos has SubjectPublicKeyInfo's shape: a SEQUENCE whose content is an
-    AlgorithmIdentifier (a SEQUENCE starting with an OID) and then a BIT STRING that ends exactly
-    where the SEQUENCE does. No other TBSCertificate field looks like that: a Name's children are
-    SETs, Validity's are times, and an AlgorithmIdentifier starts with the OID itself."""
+    """Whether the element at pos has SubjectPublicKeyInfo's shape.
+
+    That shape is a SEQUENCE whose content is an AlgorithmIdentifier (a SEQUENCE starting with an
+    OID) and then a BIT STRING that ends exactly where the SEQUENCE does. No other TBSCertificate
+    field looks like that: a Name's children are SETs, Validity's are times, and an
+    AlgorithmIdentifier starts with the OID itself.
+    """
     if der[pos] != SEQUENCE:
         return False
     content, end = _element(der, pos)
@@ -136,7 +145,8 @@ def spki(der: bytes) -> bytes:
     for _ in range(TBS_FIELDS_BEFORE_SPKI):
         pos = _element(der, pos)[1]
     if not _is_spki(der, pos):
-        raise ValueError("no SubjectPublicKeyInfo where the TBSCertificate walk ends")
+        msg = "no SubjectPublicKeyInfo where the TBSCertificate walk ends"
+        raise ValueError(msg)
     return der[pos : _element(der, pos)[1]]
 
 
@@ -151,12 +161,13 @@ def key_hashes(text: str) -> set[str]:
         try:
             hashes.add(hashlib.sha256(spki(base64.b64decode(body))).hexdigest())
         except (binascii.Error, IndexError, ValueError) as e:
-            raise ValueError(f"unparseable certificate (block {number}): {e!r}") from e
+            msg = f"unparseable certificate (block {number}): {e!r}"
+            raise ValueError(msg) from e
     return hashes
 
 
 def trust_stores() -> tuple[list[Path], list[Path]]:
-    """certifi's bundle and the system bundle, then the files of the certificate directory.
+    """The certifi bundle and the system bundle, then the files of the certificate directory.
 
     Resolved, so /etc/ssl/cert.pem and the /etc/ssl/certs/ca-certificates.crt it links to are
     read once. Of the directory, only top-level files are kept: subdirectories and dangling

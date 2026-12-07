@@ -24,11 +24,15 @@ USER_PROVIDED_SECRET = {
 SCHEDULING_KEYS = {"nodeSelector", "tolerations", "affinity"}
 SCHEDULING = {
     "nodeSelector": {"pool": "pdp"},
-    "tolerations": [{"key": "dedicated", "operator": "Equal", "value": "pdp", "effect": "NoSchedule"}],
+    "tolerations": [
+        {"key": "dedicated", "operator": "Equal", "value": "pdp", "effect": "NoSchedule"}
+    ],
     "affinity": {
         "nodeAffinity": {
             "requiredDuringSchedulingIgnoredDuringExecution": {
-                "nodeSelectorTerms": [{"matchExpressions": [{"key": "pool", "operator": "In", "values": ["pdp"]}]}]
+                "nodeSelectorTerms": [
+                    {"matchExpressions": [{"key": "pool", "operator": "In", "values": ["pdp"]}]}
+                ]
             }
         }
     },
@@ -45,7 +49,9 @@ def _helm() -> str:
     return helm
 
 
-def _helm_run(tmp_path: Path, command: list[str], values: dict[str, Any] | None) -> subprocess.CompletedProcess[str]:
+def _helm_run(
+    tmp_path: Path, command: list[str], values: dict[str, Any] | None
+) -> subprocess.CompletedProcess[str]:
     args = [_helm(), *command]
     if values is not None:
         values_file = tmp_path / "values.yaml"
@@ -110,9 +116,13 @@ def test_each_scheduling_value_renders_on_its_own(tmp_path, key):
     ("values", "volumes"),
     [
         pytest.param(
-            {"pdp": {"logs_forwarder": {"enabled": True}}}, ["fluent-bit-config", "logs"], id="logs-forwarder"
+            {"pdp": {"logs_forwarder": {"enabled": True}}},
+            ["fluent-bit-config", "logs"],
+            id="logs-forwarder",
         ),
-        pytest.param({"openshift": {"enabled": True}}, ["tmp-volume", "opa-volume"], id="openshift"),
+        pytest.param(
+            {"openshift": {"enabled": True}}, ["tmp-volume", "opa-volume"], id="openshift"
+        ),
     ],
 )
 def test_scheduling_values_sit_beside_the_optional_volumes(tmp_path, values, volumes):
@@ -136,7 +146,10 @@ def test_api_key_comes_from_the_chart_secret_by_default(tmp_path, values):
     assert secret["metadata"]["name"] == "permitio-pdp-secret"
     assert set(secret["data"]) == {"ApiKey"}
     assert _pdp_env(docs, "PDP_API_KEY") == [
-        {"name": "PDP_API_KEY", "valueFrom": {"secretKeyRef": {"name": "permitio-pdp-secret", "key": "ApiKey"}}}
+        {
+            "name": "PDP_API_KEY",
+            "valueFrom": {"secretKeyRef": {"name": "permitio-pdp-secret", "key": "ApiKey"}},
+        }
     ]
 
 
@@ -144,14 +157,19 @@ def test_existing_secret_replaces_the_chart_secret(tmp_path):
     docs = _render(tmp_path, {"pdp": EXISTING_SECRET})
     assert not _of_kind(docs, "Secret")
     assert _pdp_env(docs, "PDP_API_KEY") == [
-        {"name": "PDP_API_KEY", "valueFrom": {"secretKeyRef": {"name": "pdp-api-key", "key": "api-key"}}}
+        {
+            "name": "PDP_API_KEY",
+            "valueFrom": {"secretKeyRef": {"name": "pdp-api-key", "key": "api-key"}},
+        }
     ]
 
 
 def test_user_provided_secret_leaves_the_api_key_to_pdp_envs(tmp_path):
     docs = _render(tmp_path, {"pdp": USER_PROVIDED_SECRET})
     assert not _of_kind(docs, "Secret")
-    assert _pdp_env(docs, "PDP_API_KEY") == [{"name": "PDP_API_KEY", "value": "vault:secret/data/pdp#api-key"}]
+    assert _pdp_env(docs, "PDP_API_KEY") == [
+        {"name": "PDP_API_KEY", "value": "vault:secret/data/pdp#api-key"}
+    ]
 
 
 def test_user_provided_secret_without_pdp_envs_sets_no_api_key(tmp_path):
@@ -171,4 +189,6 @@ def test_user_provided_secret_given_as_a_string_fails_to_render(tmp_path, value)
     # A quoted "false" is truthy in a template, so without this check it would drop PDP_API_KEY.
     result = _helm_run(tmp_path, TEMPLATE, {"pdp": {"userProvidedSecret": value}})
     assert result.returncode != 0
-    assert f'pdp.userProvidedSecret must be true or false, got the string "{value}"' in result.stderr
+    assert (
+        f'pdp.userProvidedSecret must be true or false, got the string "{value}"' in result.stderr
+    )

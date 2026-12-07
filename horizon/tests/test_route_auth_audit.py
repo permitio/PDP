@@ -90,7 +90,9 @@ def _find_unprotected_routes(app: FastAPI) -> list[str]:
         else:
             # Mounts / sub-apps can't be gated by a route-level dependency at all - a new
             # one must be reviewed explicitly rather than pass through unnoticed.
-            unprotected.append(f"{type(route).__name__} {getattr(route, 'path', '?')} (un-gateable mount)")
+            unprotected.append(
+                f"{type(route).__name__} {getattr(route, 'path', '?')} (un-gateable mount)"
+            )
     return unprotected
 
 
@@ -106,11 +108,18 @@ def test_no_route_is_unprotected():
 
 @pytest.mark.parametrize("path", sorted(OPAL_TRIGGER_ROUTE_PATHS))
 def test_opal_trigger_route_is_pdp_gated(path: str):
-    """Regression guard for the actual fix: the OPAL-mounted trigger routes require the PDP token."""
+    """Regression guard for the actual fix.
+
+    The OPAL-mounted trigger routes require the PDP token.
+    """
     # Collect ALL routes at this path rather than a dict keyed by path: a dict is last-wins and
     # would happily hide a surviving OPAL duplicate behind the PDP replacement, which is the one
     # failure mode this test exists to catch.
-    matches = [route for route in _sidecar._app.routes if isinstance(route, APIRoute) and route.path == path]
+    matches = [
+        route
+        for route in _sidecar._app.routes
+        if isinstance(route, APIRoute) and route.path == path
+    ]
     assert matches, (
         f"{path} is no longer mounted (OPAL rename?) - _remove_opal_trigger_routes / "
         "_configure_trigger_routes must be updated"
@@ -118,14 +127,18 @@ def test_opal_trigger_route_is_pdp_gated(path: str):
     # Exactly one, because Starlette matches first-wins: a leftover OPAL route at the same path
     # would SHADOW the replacement and stay ungated and un-debounced - the removal silently
     # failing open is indistinguishable from success by any per-route assertion.
-    assert len(matches) == 1, f"{len(matches)} routes mounted at {path}; _remove_opal_trigger_routes missed one"
+    assert len(matches) == 1, (
+        f"{len(matches)} routes mounted at {path}; _remove_opal_trigger_routes missed one"
+    )
 
     route = matches[0]
     # ...and the survivor is the PDP's handler, not OPAL's (opal_client.policy.api /
     # opal_client.data.api), so "gated" cannot be satisfied by an OPAL route that merely
     # happens to carry a dependency.
     assert route.endpoint.__module__ == "horizon.pdp", (
-        f"{path} is served by {route.endpoint.__module__}.{route.endpoint.__name__}, not horizon.pdp"  # ty: ignore[unresolved-attribute]  # endpoints are functions
+        f"{path} is served by {route.endpoint.__module__}."
+        # endpoints are functions
+        f"{route.endpoint.__name__}, not horizon.pdp"  # ty: ignore[unresolved-attribute]
     )
     assert "enforce_pdp_token" in _route_auth_gates(route)
 

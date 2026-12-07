@@ -20,7 +20,13 @@ from pathlib import Path
 MARKER = "<!-- pdp-cargo-audit -->"
 TITLE = "Cargo Security Audit"
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unscored": 4}
-SEVERITY_COLOURS = {"critical": "red", "high": "orange", "medium": "yellow", "low": "blue", "unscored": "lightgrey"}
+SEVERITY_COLOURS = {
+    "critical": "red",
+    "high": "orange",
+    "medium": "yellow",
+    "low": "blue",
+    "unscored": "lightgrey",
+}
 
 _RUSTSEC_ID = re.compile(r"^RUSTSEC-\d{4}-\d{4}$")
 _WHITESPACE = re.compile(r"\s+")
@@ -93,14 +99,16 @@ def advisory_url(advisory: dict) -> str:
 
 
 def load_report(path: Path) -> dict | None:
-    """The parsed report, or None when it is missing, empty, not JSON or has no vulnerability list."""
+    """The parsed report; None when missing, empty, not JSON or without a vulnerability list."""
     if not path.is_file():
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
     except json.JSONDecodeError:
         return None
-    if not isinstance(data, dict) or not isinstance((data.get("vulnerabilities") or {}).get("list"), list):
+    if not isinstance(data, dict) or not isinstance(
+        (data.get("vulnerabilities") or {}).get("list"), list
+    ):
         return None
     return data
 
@@ -127,7 +135,8 @@ def _rows(data: dict) -> list[dict]:
                 "title": str(advisory.get("title") or ""),
                 "crate": str(package.get("name") or "?"),
                 "installed": str(package.get("version") or "?"),
-                "patched": ", ".join((entry.get("versions") or {}).get("patched") or []) or "no fix released",
+                "patched": ", ".join((entry.get("versions") or {}).get("patched") or [])
+                or "no fix released",
                 "severity": severity_from_score(score),
                 "score": score or None,
             }
@@ -136,13 +145,16 @@ def _rows(data: dict) -> list[dict]:
 
 
 def _table(rows: list[dict]) -> list[str]:
-    lines = ["| Severity | Crate | Installed | Fixed | Title | Advisory |", "| --- | --- | --- | --- | --- | --- |"]
+    lines = [
+        "| Severity | Crate | Installed | Fixed | Title | Advisory |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
     for row in rows:
         label = row["severity"] if row["score"] is None else f"{row['severity']} {row['score']:.1f}"
         advisory = f"[{_cell(row['id'])}]({row['url']})" if row["url"] else _cell(row["id"])
         lines.append(
-            f"| {label} | `{_cell(row['crate'])}` | {_cell(row['installed'])} | {_cell(row['patched'])} "
-            f"| {_cell(row['title'])} | {advisory} |"
+            f"| {label} | `{_cell(row['crate'])}` | {_cell(row['installed'])} "
+            f"| {_cell(row['patched'])} | {_cell(row['title'])} | {advisory} |"
         )
     return lines
 
@@ -156,7 +168,11 @@ def _warnings(data: dict) -> list[str]:
             advisory = (entry or {}).get("advisory") or {}
             name = f"`{_cell(package.get('name') or '?')}@{_cell(package.get('version') or '?')}`"
             reference = advisory.get("id")
-            link = f" ([{_cell(reference)}]({advisory_url(advisory)}))" if reference and advisory_url(advisory) else ""
+            link = (
+                f" ([{_cell(reference)}]({advisory_url(advisory)}))"
+                if reference and advisory_url(advisory)
+                else ""
+            )
             items.append(f"- {_cell(kind)}: {name}{link}")
     if not items:
         return []
@@ -170,9 +186,16 @@ def render(data: dict | None) -> str:
         return PARSE_FAILURE
     rows = _rows(data)
     if not rows:
-        clean = [MARKER, f"## :white_check_mark: {TITLE}", "", "No vulnerable crates in `Cargo.lock`."]
+        clean = [
+            MARKER,
+            f"## :white_check_mark: {TITLE}",
+            "",
+            "No vulnerable crates in `Cargo.lock`.",
+        ]
         return "\n".join([*clean, *_warnings(data)])
-    counts = {severity: sum(1 for r in rows if r["severity"] == severity) for severity in SEVERITY_ORDER}
+    counts = {
+        severity: sum(1 for r in rows if r["severity"] == severity) for severity in SEVERITY_ORDER
+    }
     badges = " ".join(
         f"![{severity}: {count}](https://img.shields.io/badge/{severity}-{count}-"
         f"{SEVERITY_COLOURS[severity] if count else 'lightgrey'})"
@@ -184,20 +207,35 @@ def render(data: dict | None) -> str:
     body = [MARKER, f"## :x: {TITLE}", "", badges, ""]
     body += [
         (
-            f"**{len(rows)} vulnerable crate(s) in `Cargo.lock`.** Any vulnerable crate fails this check and blocks "
-            "a release. Upgrade it (`cargo update -p NAME`), or - only with a written reachability argument - "
-            "ignore the advisory in `.cargo/audit.toml`."
+            f"**{len(rows)} vulnerable crate(s) in `Cargo.lock`.** Any vulnerable crate fails this "
+            "check and blocks a release. Upgrade it (`cargo update -p NAME`), or - only with a "
+            "written reachability argument - ignore the advisory in `.cargo/audit.toml`."
         ),
         "",
     ]
     body += [*_table(severe), ""] if severe else ["No critical or high vulnerabilities.", ""]
     if rest:
         summary = ", ".join(f"{counts[s]} {s}" for s in ("medium", "low", "unscored") if counts[s])
-        body += ["<details>", f"<summary>{summary} - click to expand</summary>", "", *_table(rest), "", "</details>"]
+        body += [
+            "<details>",
+            f"<summary>{summary} - click to expand</summary>",
+            "",
+            *_table(rest),
+            "",
+            "</details>",
+        ]
     return "\n".join([*body, *_warnings(data)])
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Render the cargo audit report as the PR comment and record whether it parsed.
+
+    Args:
+        argv: The command-line arguments; None reads sys.argv.
+
+    Returns:
+        Always 0: the workflow fails the check from the `parse_ok` and `vulnerable` outputs.
+    """
     ap = argparse.ArgumentParser(description="Render cargo audit JSON as the sticky PR comment.")
     ap.add_argument("--report", type=Path, required=True, help="`cargo audit --json` output.")
     ap.add_argument("--out", type=Path, required=True, help="Write the comment body here.")
@@ -209,7 +247,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.github_output:
         vulnerable = len(_rows(data)) if data is not None else 0
         with args.github_output.open("a", encoding="utf-8") as fh:
-            fh.write(f"parse_ok={'true' if data is not None else 'false'}\nvulnerable={vulnerable}\n")
+            fh.write(
+                f"parse_ok={'true' if data is not None else 'false'}\nvulnerable={vulnerable}\n"
+            )
     print(body)
     return 0
 

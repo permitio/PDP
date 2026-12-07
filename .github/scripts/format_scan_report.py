@@ -30,7 +30,10 @@ import os
 import re
 import traceback
 from pathlib import Path
-from types import ModuleType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from types import ModuleType
 
 MARKER = "<!-- pdp-image-scan -->"
 SEVERITY_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
@@ -65,14 +68,15 @@ def load_classifier() -> ModuleType:
     """
     spec = importlib.util.spec_from_file_location("classify_image_cves", CLASSIFIER)
     if spec is None or spec.loader is None:
-        raise ImportError(f"{CLASSIFIER} cannot be loaded as a module")
+        msg = f"{CLASSIFIER} cannot be loaded as a module"
+        raise ImportError(msg)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
 def escape_cell(text: object) -> str:
-    """Make untrusted scanner text safe to drop into a Markdown table cell.
+    r"""Make untrusted scanner text safe to drop into a Markdown table cell.
 
     CVE titles come from advisory feeds, not from this repo. A literal ``|`` ends the
     cell and shears the rest of the row off the table; a newline ends the row entirely;
@@ -81,7 +85,7 @@ def escape_cell(text: object) -> str:
     carries this repo's bot identity. All four are neutralised here.
 
     This makes scanner text inert, but it does NOT make it safe to interpolate into a
-    Markdown link TARGET - ``\\|`` is not an escape inside ``(...)`` and a bare ``)``
+    Markdown link TARGET - ``\|`` is not an escape inside ``(...)`` and a bare ``)``
     still closes the link. Targets go through :func:`cve_link` instead.
 
     Args:
@@ -98,12 +102,12 @@ def escape_cell(text: object) -> str:
 
 
 def cve_link(cve: str) -> str:
-    """Render an advisory id as a Markdown link, but only when it is safe to link.
+    r"""Render an advisory id as a Markdown link, but only when it is safe to link.
 
     ``escape_cell`` protects the link TEXT and nothing else. A hostile advisory id such
     as ``CVE-9999-1|EXTRA) [x](http://evil`` would still shear the table cell and close
     the link early through the *target*, because a Markdown target is not escaped the
-    same way a cell is: ``\\|`` is not an escape inside ``(...)``, and the first ``)``
+    same way a cell is: ``\|`` is not an escape inside ``(...)``, and the first ``)``
     ends the target whatever precedes it. Rather than invent an escaping scheme for a
     field that has exactly one legitimate shape, this allows the shape and prints
     everything else as inert text.
@@ -194,9 +198,14 @@ def read_trivy(path: Path) -> tuple[dict | None, str]:
         return None, error
     try:
         classifier = load_classifier()
-    except Exception as exc:  # noqa: BLE001 - any load failure has to become parse_ok=false, never a crash
+    except Exception as exc:  # noqa: BLE001
+        # Any load failure has to become parse_ok=false, never a crash.
         traceback.print_exception(exc)
-        return None, f"{CLASSIFIER.name}, which checks the report's layout, did not load: {type(exc).__name__}: {exc}"
+        reason = (
+            f"{CLASSIFIER.name}, which checks the report's layout, did not load: "
+            f"{type(exc).__name__}: {exc}"
+        )
+        return None, reason
     try:
         list(classifier.vulnerabilities(data, path))
     except classifier.ReportUnreadableError as exc:
@@ -358,7 +367,10 @@ def _trivy_rows(findings: list[dict], cap: int | None = None) -> list[str]:
 def _scout_rows(findings: list[dict], cap: int | None = None) -> list[str]:
     rows = ["| Severity | CVE | Detail |", "| --- | --- | --- |"]
     shown, dropped = _cap_rows(findings, cap)
-    rows += [f"| {escape_cell(f['severity'])} | {cve_link(f['cve'])} | {escape_cell(f['detail'])} |" for f in shown]
+    rows += [
+        f"| {escape_cell(f['severity'])} | {cve_link(f['cve'])} | {escape_cell(f['detail'])} |"
+        for f in shown
+    ]
     return rows + _omitted_note(dropped)
 
 
@@ -382,7 +394,9 @@ def _trivy_section(findings: list[dict], error: str, cap: int | None = None) -> 
     return [*lines, ""]
 
 
-def _scout_section(findings: list[dict], error: str, *, requested: bool, cap: int | None = None) -> list[str]:
+def _scout_section(
+    findings: list[dict], error: str, *, requested: bool, cap: int | None = None
+) -> list[str]:
     lines = ["### Docker Scout", ""]
     if not requested:
         return [*lines, "_Docker Scout did not run for this image._", ""]
@@ -399,9 +413,15 @@ def _headline(counts: dict[str, int], trivy_error: str, scout_error: str) -> str
     if trivy_error:
         return ":x: **Scan report could not be parsed - treat this as a FAILURE, not as clean.**"
     if scout_error:
-        return ":x: **Docker Scout results could not be parsed - treat this as a FAILURE, not as clean.**"
+        return (
+            ":x: **Docker Scout results could not be parsed - treat this as a FAILURE, "
+            "not as clean.**"
+        )
     if counts["critical"] or counts["high"]:
-        return f":x: **{counts['critical']} CRITICAL / {counts['high']} HIGH** finding(s) after waivers."
+        return (
+            f":x: **{counts['critical']} CRITICAL / {counts['high']} HIGH** finding(s) "
+            "after waivers."
+        )
     return ":white_check_mark: **No CRITICAL or HIGH findings** after waivers."
 
 
@@ -478,6 +498,7 @@ def format_report(
 
 
 def parse_args() -> argparse.Namespace:
+    """Parse the command line."""
     ap = argparse.ArgumentParser(description="Render the unified image-scan PR comment.")
     ap.add_argument("--trivy", required=True, type=Path, help="Trivy JSON report")
     ap.add_argument("--scout-sarif", type=Path, help="Docker Scout SARIF report (optional)")
@@ -488,6 +509,11 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
+    """Render the image-scan PR comment and write its counts for the workflow.
+
+    Returns:
+        Always 0; the workflow's fail step gates on the counts it reads from the output.
+    """
     args = parse_args()
     trivy, trivy_error = read_trivy(args.trivy)
     scout, scout_error = (None, "")

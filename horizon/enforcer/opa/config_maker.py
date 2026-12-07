@@ -25,8 +25,9 @@ def get_opa_config_file_path(
     sidecar_config: SidecarConfig,
     template_path="config.yaml.template",
 ) -> str:
-    """
-    renders a template that implements the OPA config file, according to the official spec:
+    """Renders a template that implements the OPA config file.
+
+    The template follows the official spec:
     https://www.openpolicyagent.org/docs/latest/configuration/
 
     puts the rendered contents in a file and returns the path to that file.
@@ -43,8 +44,10 @@ def get_opa_config_file_path(
         sidecar_config.OPA_DECISION_LOG_INGRESS_BACKEND_TIER_URL or sidecar_config.CONTROL_PLANE
     )
     logger.info(
-        "Writing the OPA config file: decision log upload {upload}; console decision logs {console}; "
-        "plugins: {plugins}",
+        (
+            "Writing the OPA config file: decision log upload {upload}; console decision "
+            "logs {console}; plugins: {plugins}"
+        ),
         upload=f"to {decision_logs_backend_tier}" if decision_logs_enabled else "disabled",
         console="enabled" if sidecar_config.OPA_DECISION_LOG_CONSOLE else "disabled",
         plugins=", ".join(sidecar_config.OPA_PLUGINS) or "none",
@@ -77,8 +80,9 @@ def get_opa_authz_policy_file_path(
     sidecar_config: SidecarConfig,
     template_path="authz.rego.template",
 ) -> str:
-    """
-    renders a template that implements a rego policy for OPA authz, as demonstrated here:
+    """Renders a template that implements a rego policy for OPA authz.
+
+    The policy is the one demonstrated here:
     https://www.openpolicyagent.org/docs/latest/security/#token-based-authentication-example
 
     puts the rendered contents in a file and returns the path to that file.
