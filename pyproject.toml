@@ -94,7 +94,8 @@ dependencies = [
 dev = [
     "pytest==9.2.0",
     "pytest-asyncio==1.4.0",
-    # Provides @pytest.mark.timeout, which --strict-markers below would otherwise reject.
+    # Provides @pytest.mark.timeout and the `timeout` setting below; strict = true rejects both
+    # without it.
     "pytest-timeout==2.4.0",
     "aioresponses==0.7.9",
     # Imported by .github/scripts/check_waiver_parity.py, which horizon/tests/test_ci_scripts.py
@@ -134,16 +135,34 @@ override-dependencies = [
 ]
 
 [tool.pytest.ini_options]
+# Every strictness option pytest has: an unknown setting or mark, an xfail test that passes and a
+# duplicate parametrize id each fail the run. pytest is pinned exactly in the dev group, so a new
+# strictness option arrives only with a deliberate bump; fix what that bump reports.
+strict = true
+# Later entries win: "error" fails the test that raised any warning, and each ignore after it
+# exempts one known warning and says when to drop it.
 filterwarnings = [
-    # starlette 1.x prefers httpx2 for TestClient and warns on the httpx fallback. Drop this once the
-    # dev group installs httpx2. (StarletteDeprecationWarning is a UserWarning, not a DeprecationWarning.)
+    "error",
+    # starlette 1.x prefers httpx2 for TestClient and warns on the httpx fallback. Drop this once
+    # the dev group installs httpx2. (StarletteDeprecationWarning is a UserWarning, not a
+    # DeprecationWarning.)
     "ignore:Using `httpx` with `starlette.testclient` is deprecated:UserWarning",
+    # opal_client builds the FastAPI app with on_event startup and shutdown handlers, and
+    # horizon/pdp.py adds its own to that app the same way (FastAPI's on_event warns again as it
+    # hands each one to the router). Only these three modules are exempt; drop them once
+    # opal-client builds its app with a lifespan handler and pdp.py moves to it.
+    'ignore:\s*on_event is deprecated:DeprecationWarning:opal_client\.client$',
+    'ignore:\s*on_event is deprecated:DeprecationWarning:fastapi\.applications$',
+    'ignore:\s*on_event is deprecated:DeprecationWarning:horizon\.pdp$',
 ]
+# pytest-timeout: a test still running after 60 s fails instead of holding the job.
+timeout = 60
+# The loop scope every async fixture here already gets (they are all function-scoped), set so
+# pytest-asyncio stops warning that the option is unset.
+asyncio_default_fixture_loop_scope = "function"
 # horizon is not installed (package = false above) - the tests import it from the repo root,
 # the way the image runs it from /app.
 pythonpath = ["."]
-# A mark no plugin registers does nothing; fail on it instead of warning.
-addopts = "--strict-markers"
 
 [tool.ruff]
 line-length = 100

@@ -207,7 +207,7 @@ def test_clamp_window(configured: object, expected: float):
         # The regression this reporting exists for: comparing the coerced float against the raw
         # attribute made a VALID override delivered as the JSON string "30" look like a clamp,
         # and logged "out of range; clamped to 30s" - false on both counts.
-        ("30", 30.0, None),
+        pytest.param("30", 30.0, None, id="'30'-30.0-None"),
         (600_000.0, MAX_DEBOUNCE_SECONDS, "clamped"),
         (MAX_DEBOUNCE_SECONDS + 1, MAX_DEBOUNCE_SECONDS, "clamped"),
         (-1.0, DEFAULT_DEBOUNCE_SECONDS, "unparseable"),

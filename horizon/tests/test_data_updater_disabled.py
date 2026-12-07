@@ -33,11 +33,6 @@ from horizon.state import PersistentStateHandler
 if TYPE_CHECKING:
     from loguru import Record
 
-# Every PermitPDP() registers handlers on OPAL's app with on_event, as OPAL itself does (pdp.py
-# suppresses the deprecation on each call), and FastAPI warns on each one. The module builds a PDP
-# per test, so without this filter it would add about 170 copies of that known warning.
-pytestmark = pytest.mark.filterwarnings(r"ignore:\s*on_event is deprecated:DeprecationWarning")
-
 PDP_TOKEN = "data-updater-disabled-test-token"
 AUTH = {"Authorization": f"Bearer {PDP_TOKEN}"}
 CREATED_USER = {"id": "4f1d2a60-0000-4000-8000-000000000001", "key": "user-1"}
