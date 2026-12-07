@@ -2700,3 +2700,19 @@ def test_release_yml_builds_only_after_the_gate_and_publishes_only_on_a_release(
         assert "github.event_name == 'release'" in jobs[job]["if"], job
     assert "verify-pdp-release" in jobs["update-pdp-api-ecs-service"]["needs"]
     assert jobs["update-pdp-api-ecs-service"]["environment"] == "production"
+
+
+def test_release_yml_jobs_that_run_on_a_pull_request_have_explicit_conditions() -> None:
+    """A PR run reaches the scan, the Dependabot build and the notices through explicit gates."""
+    jobs = _workflow_jobs("release.yml")
+    build_if = jobs["build-pdp-release"]["if"]
+    assert "github.actor != 'dependabot[bot]'" in build_if
+    scan_if = jobs["scan-pdp-release"]["if"]
+    assert "!cancelled()" in scan_if
+    assert "needs.build-pdp-release.result == 'success'" in scan_if
+    deploy_if = jobs["notify-deploy"]["if"]
+    assert "github.event_name == 'release'" in deploy_if
+    assert "!github.event.release.prerelease" in deploy_if
+    failure_needs = jobs["notify-release-failure"]["needs"]
+    assert "check-release" in failure_needs
+    assert "needs.check-release.result == 'failure'" in jobs["notify-release-failure"]["if"]
