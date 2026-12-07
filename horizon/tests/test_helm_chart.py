@@ -6,6 +6,7 @@ PATH they skip locally and fail in CI, so a runner that lost Helm cannot pass th
 """
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,6 +16,7 @@ import pytest
 import yaml
 
 CHART = Path(__file__).resolve().parents[2] / "charts" / "pdp"
+APP_VERSION = yaml.safe_load((CHART / "Chart.yaml").read_text(encoding="utf-8"))["appVersion"]
 TEMPLATE = ["template", "pdp", str(CHART), "--namespace", "pdp"]
 EXISTING_SECRET = {"existingApiKeySecret": {"name": "pdp-api-key", "key": "api-key"}}
 USER_PROVIDED_SECRET = {
@@ -75,9 +77,14 @@ def _pod_spec(docs: list[dict[str, Any]]) -> dict[str, Any]:
     return deployment["spec"]["template"]["spec"]
 
 
+def _container(docs: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    [container] = [c for c in _pod_spec(docs)["containers"] if c["name"] == name]
+    return container
+
+
 def _pdp_env(docs: list[dict[str, Any]], *names: str) -> list[dict[str, Any]]:
     """The PDP container's env entries with the given names, in render order."""
-    [container] = [c for c in _pod_spec(docs)["containers"] if c["name"] == "permitio-pdp"]
+    container = _container(docs, "permitio-pdp")
     return [entry for entry in container.get("env") or [] if entry["name"] in names]
 
 
@@ -192,3 +199,40 @@ def test_user_provided_secret_given_as_a_string_fails_to_render(tmp_path, value)
     assert (
         f'pdp.userProvidedSecret must be true or false, got the string "{value}"' in result.stderr
     )
+
+
+def test_app_version_is_a_stable_pdp_release() -> None:
+    """The default image is a fixed stable release, never a floating tag such as latest."""
+    assert isinstance(APP_VERSION, str)
+    assert re.fullmatch(r"\d+\.\d+\.\d+", APP_VERSION), APP_VERSION
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param(None, id="defaults"),
+        pytest.param({"pdp": {"image": {"tag": ""}}}, id="empty-tag"),
+        # A null in a values file removes the key, which must fall back like an empty tag.
+        pytest.param({"pdp": {"image": {"tag": None}}}, id="null-tag"),
+    ],
+)
+def test_pdp_image_defaults_to_the_app_version(
+    tmp_path: Path, values: dict[str, Any] | None
+) -> None:
+    """Without a tag the PDP runs the chart's appVersion, not latest."""
+    image = _container(_render(tmp_path, values), "permitio-pdp")["image"]
+    assert image == f"permitio/pdp-v2:{APP_VERSION}"
+
+
+@pytest.mark.parametrize("tag", ["0.9.16", "latest"])
+def test_an_explicit_pdp_image_tag_wins(tmp_path: Path, tag: str) -> None:
+    """A tag set in values replaces the appVersion, latest included."""
+    image = _container(_render(tmp_path, {"pdp": {"image": {"tag": tag}}}), "permitio-pdp")["image"]
+    assert image == f"permitio/pdp-v2:{tag}"
+
+
+def test_logs_forwarder_image_is_pinned_by_digest(tmp_path: Path) -> None:
+    """The fluent-bit sidecar runs the exact image the chart was released with."""
+    docs = _render(tmp_path, {"pdp": {"logs_forwarder": {"enabled": True}}})
+    image = _container(docs, "fluentbit")["image"]
+    assert re.fullmatch(r"fluent/fluent-bit:[\w.]+@sha256:[0-9a-f]{64}", image), image

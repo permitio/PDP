@@ -15,10 +15,12 @@ defaults:
 jobs:
   helm-release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    # Read-only: the checkout does not persist GITHUB_TOKEN, and chart-releaser makes its
-    # release API calls and builds its gh-pages push URL from CR_TOKEN (secrets.PAGES).
+    # Protected publish environment: R&D approval, main only, no admin bypass.
+    environment: helm-release
+    # chart-releaser builds its gh-pages push URL from CR_TOKEN, this job's own token, and its
+    # gh-pages pulls read this public repo anonymously. The checkout does not persist the token.
     permissions:
-      contents: read
+      contents: write # create the pdp-<version> release and push index.yaml to gh-pages
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -30,16 +32,50 @@ jobs:
 
       - name: Configure Git
         run: |
-          git config user.name "elimoshkovich"
-          git config user.email "eli@permit.io"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Install Helm
         uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v4.3.2
+
+      # The chart deploys permitio/pdp-v2:<appVersion> by default, so a chart released before
+      # its image would leave default installs unable to pull it.
+      - name: Check the appVersion image is on Docker Hub
+        run: |
+          image="permitio/pdp-v2:$(yq '.appVersion' charts/pdp/Chart.yaml)"
+          if ! docker buildx imagetools inspect "$image" >/dev/null; then
+            echo "::error file=charts/pdp/Chart.yaml::Cannot read ${image} on Docker Hub (above)."
+            echo "::error::Publish that PDP release first, or set appVersion to a published one."
+            exit 1
+          fi
+
+      # chart-releaser-action downloads cr unchecked, and skips that download when install_dir
+      # already exists. So install the pinned cr there first, checked against the sha256 that
+      # the chart-releaser release publishes in checksums.txt. cr 1.9 and later upload the
+      # chart to a draft release before publishing it, which immutable releases require.
+      - name: Install chart-releaser
+        id: cr
+        env:
+          CR_VERSION: "1.10.1"
+          CR_SHA256: ce46baf9975d10193b7070b2b7406750c3f664181e36df3f3bbb4a00be40dc1b
+        run: |
+          release="https://github.com/helm/chart-releaser/releases/download/v${CR_VERSION}"
+          archive="$RUNNER_TEMP/cr.tar.gz"
+          curl -fsSLo "$archive" "${release}/chart-releaser_${CR_VERSION}_linux_amd64.tar.gz"
+          echo "${CR_SHA256}  ${archive}" | sha256sum -c -
+          install_dir="$RUNNER_TOOL_CACHE/cr/v${CR_VERSION}/x86_64"
+          mkdir -p "$install_dir"
+          tar -xzf "$archive" -C "$install_dir" cr
+          echo "install_dir=${install_dir}" >> "$GITHUB_OUTPUT"
 
       - name: Run chart-releaser
-        uses: helm/chart-releaser-action@cae68fefc6b5f367a0275617c9f83181ba54714f # v1.7.0
+        uses: helm/chart-releaser-action@92c6b97fa9f664492a2592e0d1d80bc6bf378957 # v1.9.0
         env:
-          CR_TOKEN: "${{ secrets.PAGES }}"
+          CR_TOKEN: ${{ github.token }}
         with:
+          version: v1.10.1
+          install_dir: ${{ steps.cr.outputs.install_dir }}
           skip_existing: true
           mark_as_latest: false
