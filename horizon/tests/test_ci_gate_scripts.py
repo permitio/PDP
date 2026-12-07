@@ -251,6 +251,8 @@ def test_scan_reports_each_finding_and_fails(
     assert result.returncode == 1
     assert "generic-api-key\tapp.env:3" in result.stdout
     assert "::error title=Secret in a new commit::" in result.stdout
+    # The scan reads .gitleaks.toml from the base, so an entry added in this range does nothing.
+    assert "merge the entry in its own pull request first" in result.stdout
 
 
 def test_scan_fails_when_a_range_end_is_missing_from_the_checkout(

@@ -72,7 +72,9 @@ if [ "$findings" -gt 0 ]; then
     "listed above with the value redacted. A pushed secret is public: revoke it" \
     "first, then remove it from every commit in the range (the scan reads each" \
     "commit, not the final diff). A false positive gets a narrow allowlist entry" \
-    "in .gitleaks.toml, with a comment saying why."
+    "in .gitleaks.toml, with a comment saying why. The scan reads that file from" \
+    "the base branch, so merge the entry in its own pull request first, then" \
+    "update this branch."
   exit 1
 fi
 if [ "$status" -ne 0 ]; then
