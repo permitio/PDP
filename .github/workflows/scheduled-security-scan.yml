@@ -185,8 +185,9 @@ jobs:
           category: published-image-${{ matrix.tag }}
 
       # Writes the REBUILD/SOURCE triage to this job's summary. Exits 2 when the report is
-      # missing, empty or unparseable - the one case that turns this job red, because then
-      # the scan did not complete. Findings exit 0.
+      # missing, empty or unparseable, or has no os-pkgs result (the scan read no OS
+      # packages). Those cases turn this job red, because the scan did not complete.
+      # Findings exit 0.
       - name: Classify findings (REBUILD vs SOURCE)
         if: ${{ !cancelled() }}
         env:
