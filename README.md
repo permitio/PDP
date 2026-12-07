@@ -35,8 +35,8 @@ uv run --locked pytest horizon/tests/
 ```bash
 uv run --locked ty check
 ```
-6. Install the git hooks (ruff, rustfmt, clippy, the ty type check, the waiver and lock checks), or
-run them on demand
+6. Install the git hooks (ruff, rustfmt, clippy, the ty type check, shfmt, shellcheck, typos,
+actionlint, zizmor, gitleaks, the waiver and lock checks), or run them on demand
 ```bash
 uv run --locked prek install
 uv run --locked prek run --all-files

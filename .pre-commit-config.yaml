@@ -79,8 +79,10 @@ repos:
       - id: waiver-parity
         name: Trivy/OpenVEX waiver parity
         description: >-
-          .trivyignore.yaml and .docker/scout/pdp-v2.vex.json must waive the same CVEs,
-          and every Trivy waiver must carry an unexpired expired_at.
+          .trivyignore.yaml and .docker/scout/pdp-v2.vex.json must waive the same CVEs, the
+          GHSA ids allowed in tests.yml's dependency review must match .trivyignore.yaml, and
+          every .trivyignore.yaml and .cargo/audit.toml waiver must carry a reason and an
+          unexpired expiry.
         entry: python .github/scripts/check_waiver_parity.py
         # `language: python` (not `system`): the script needs PyYAML, which a developer's
         # system interpreter is not guaranteed to have. pre-commit builds an isolated env
@@ -93,8 +95,8 @@ repos:
       - id: uv-lock-check
         name: uv.lock matches pyproject.toml
         description: >-
-          Fails when pyproject.toml changed without `uv lock`. The image and CI install
-          uv.lock with --frozen, so a stale lock would silently ship the old dependencies.
+          Fails when pyproject.toml changed without `uv lock`. The image installs uv.lock
+          with --frozen, so a stale lock would silently ship the old dependencies.
         entry: uv lock --check
         language: python
         additional_dependencies: ["uv==0.12.19"]

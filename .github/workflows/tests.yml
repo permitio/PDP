@@ -1345,9 +1345,9 @@ jobs:
   # One check for every PR gate, for branch rules to require in place of the separate ones. It
   # fails when a gate failed, was cancelled, or was skipped although it should have run.
   # dependency-review runs on pull requests only, and helm_test only on pull requests that
-  # change charts/pdp, so their skips are expected elsewhere. The only job that runs even when
-  # the run is cancelled: a cancelled run must report CI as failed, never leave it skipped (a
-  # skipped required check passes).
+  # change charts/pdp, so their skips are expected elsewhere. Like failed-gates, it runs even
+  # when the run is cancelled: a cancelled run must report CI as failed, never leave it skipped
+  # (a skipped required check passes).
   CI:
     name: CI
     if: always()
