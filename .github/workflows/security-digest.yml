@@ -231,6 +231,29 @@ jobs:
     # Named rather than `secrets: inherit`, which hands the notifier every secret this
     # repo has (zizmor flags it as `secrets-inherit`). Passing a secret that does not
     # exist is legal - it arrives as the empty string and the notifier becomes a green
-    # no-op that prints a ::notice::.
+    # no-op that prints a ::warning::.
     secrets:
-      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
+
+  # The notifier's send step carries continue-on-error, so `needs.notify.result` reads
+  # 'success' even when the POST failed. Only the step's outcome, exported as `delivered`,
+  # tells the two apart. A digest whose post failed must not stay green: it is the one
+  # heartbeat this repo has, and a silent digest looks like a quiet week.
+  verify-delivery:
+    needs: notify
+    if: >-
+      ${{ !cancelled() && needs.notify.result == 'success'
+          && needs.notify.outputs.delivered != 'success'
+          && needs.notify.outputs.delivered != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Fail because the digest never reached Slack
+        env:
+          DELIVERED: ${{ needs.notify.outputs.delivered }}
+        run: |
+          set -euo pipefail
+          echo "::error::The weekly security digest could not be posted to Slack (delivery outcome: ${DELIVERED}). Check that SECURITY_SLACK_WEBHOOK_URL is still valid - an incoming webhook returns 410 Gone once it is revoked or its channel is archived."
+          exit 1

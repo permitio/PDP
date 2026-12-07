@@ -1,17 +1,20 @@
-# Reusable workflow that posts a PDP security-scan notification to Slack.
+# Reusable workflow that posts a PDP notification to Slack.
 #
 # Called by the security scanning workflows (scheduled-security-scan.yml, weekly
-# digest, release verification) to report a scan outcome. The caller formats
-# the body; this workflow only escapes it, colours it and sends it.
+# digest), the release and CI workflows to report an outcome. The caller formats
+# the text; this workflow escapes it and sends it.
 #
 # A caller that renders a complete Slack message itself passes it as `message`
 # instead, already escaped (scheduled-security-scan.yml does, through
-# .github/scripts/format_security_report.py). It is sent as-is, with no header or
-# colour bar: escaping it again here would turn `&gt;` into a literal `&gt;`.
+# .github/scripts/format_security_report.py). It is sent as-is: escaping it again
+# here would turn `&gt;` into a literal `&gt;`.
 #
-# It is a GREEN NO-OP whenever the SLACK_WEBHOOK_URL secret is unset: the send
-# is skipped and the skip is announced as a ::notice:: annotation. The secret
-# exists in this repository, so callers post as soon as they run.
+# Otherwise the notice is one line: `permitio/PDP <subject>: <label>. <summary>. <run URL>`.
+#
+# It is a GREEN NO-OP whenever the webhook secret is unset: the send is skipped and
+# the skip is announced as a ::warning:: annotation. Each caller passes the webhook
+# it means by name (SECURITY_SLACK_WEBHOOK_URL for security reports, SLACK_WEBHOOK_URL
+# for release and CI notices).
 name: Slack notification
 
 on:
@@ -22,7 +25,7 @@ on:
         required: true
         type: string
       status:
-        description: 'Scan outcome: "ok", "warn" or "fail". Drives the emoji and colour.'
+        description: 'Outcome: "ok", "warn" or "fail". Sets the label of the one-line notice.'
         required: true
         type: string
       summary:
@@ -117,9 +120,9 @@ jobs:
           }
 
           case "$STATUS" in
-            ok) emoji=":white_check_mark:"; colour="#2eb886"; label="clean" ;;
-            warn) emoji=":warning:"; colour="#daa038"; label="needs attention" ;;
-            fail) emoji=":red_circle:"; colour="#d63a3a"; label="failed" ;;
+            ok) label="clean" ;;
+            warn) label="needs attention" ;;
+            fail) label="failed" ;;
             *)
               echo "::error::notify-slack: status must be one of ok|warn|fail, got '$STATUS'." >&2
               exit 1
@@ -145,20 +148,13 @@ jobs:
           url=${url//|/%7C}
           url=${url//&/&amp;}
 
-          header="$emoji PDP security — *$(slack_escape "$SUBJECT")* — $label"
-          body=$(printf '%s\n<%s|View details>' "$(slack_escape "$SUMMARY")" "$url")
+          summary_text=$(slack_escape "$SUMMARY")
+          # A summary that already ends in a full stop must not produce "..".
+          summary_text=${summary_text%.}
+          line="permitio/PDP $(slack_escape "$SUBJECT"): $label. ${summary_text}. $url"
 
-          # jq guarantees valid JSON regardless of the characters in the body.
-          jq -n \
-            --arg header "$header" \
-            --arg body "$body" \
-            --arg colour "$colour" \
-            '{
-               text: $header,
-               attachments: [
-                 {color: $colour, mrkdwn_in: ["text"], text: $body}
-               ]
-             }' > "$RUNNER_TEMP/slack-payload.json"
+          # jq guarantees valid JSON regardless of the characters in the text.
+          jq -n --arg text "$line" '{text: $text}' > "$RUNNER_TEMP/slack-payload.json"
 
       - name: Send Slack notification
         id: send
@@ -189,4 +185,4 @@ jobs:
 
       - name: Report that Slack is not configured
         if: ${{ env.SLACK_WEBHOOK_URL == '' }}
-        run: echo "::notice::SLACK_WEBHOOK_URL is not set; skipping Slack notification."
+        run: echo "::warning::SLACK_WEBHOOK_URL is not set; skipping Slack notification."

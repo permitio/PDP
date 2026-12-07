@@ -589,7 +589,7 @@ jobs:
       # Named rather than `inherit`: the notifier needs exactly this one secret, and
       # `inherit` hands a called workflow every secret the repo has. If the secret is ever
       # unset it arrives as the empty string and the notifier is a green no-op.
-      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
 
   # A swallowed delivery failure is invisible here in a way it is not elsewhere. The
   # notifier's send step carries `continue-on-error: true`, which forces that step's
@@ -615,5 +615,5 @@ jobs:
           DELIVERED: ${{ needs.notify.outputs.delivered }}
         run: |
           set -euo pipefail
-          echo "::error::The scheduled security scan had something to report but the Slack notification failed to send (delivery outcome: ${DELIVERED}). Nobody was told. Check that SLACK_WEBHOOK_URL is still valid - an incoming webhook returns 410 Gone once it is revoked or its channel is archived."
+          echo "::error::The scheduled security scan had something to report but the Slack notification failed to send (delivery outcome: ${DELIVERED}). Nobody was told. Check that SECURITY_SLACK_WEBHOOK_URL is still valid - an incoming webhook returns 410 Gone once it is revoked or its channel is archived."
           exit 1

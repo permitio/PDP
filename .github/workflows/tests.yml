@@ -21,15 +21,20 @@ on:
         required: true
       CLONE_APP_PRIVATE_KEY:
         required: true
-      # Consumed by the `notify-gate-failure` job at the bottom of this file, which hands
+      # Consumed by the `notify-ci-failure` job at the bottom of this file, which hands
       # it to ./.github/workflows/notify-slack.yml. `required: false` on purpose: if the
-      # secret is ever unset, the notifier is a green no-op that says so in a ::notice::
+      # secret is ever unset, the notifier is a green no-op that says so in a ::warning::
       # rather than failing the caller. Declaring it is not cosmetic - on the
       # workflow_call path an UNdeclared secret only arrives when the caller says
       # `secrets: inherit`, so without this line a caller that passes secrets by name
       # would silently stop alerting. It is also what keeps `secrets.SLACK_WEBHOOK_URL`
       # out of actionlint's "not defined in object type" list.
       SLACK_WEBHOOK_URL:
+        required: false
+      # Consumed by the `notify-gate-failure` job, the image-gate alert, which is a
+      # security report and goes to the security channel. Declared for the same reason as
+      # SLACK_WEBHOOK_URL above.
+      SECURITY_SLACK_WEBHOOK_URL:
         required: false
       # No Docker Hub secret is declared: the docker-scout job logs in through OIDC, so a
       # caller must instead grant `id-token: write` to the job that calls this workflow - a
@@ -1041,7 +1046,60 @@ jobs:
       # workflow whose only job is to POST to an external webhook has no business being
       # handed either, and `inherit` hands over both.
       # If the secret is ever unset it resolves to the empty string and the notifier
-      # becomes a green no-op that says so in a ::notice::.
+      # becomes a green no-op that says so in a ::warning::.
+      SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
+
+  # Every required gate except docker-scout, which notify-gate-failure reports with the
+  # CVE counts. A failure on a push to main means a gate that should have held did not,
+  # so it posts one line naming the failed jobs. On a release the release notice in
+  # release.yml covers the same failure, so this job does not run there.
+  failed-gates:
+    needs:
+      - changes
+      - pre-commit
+      - gitleaks
+      - pytests
+      - build-pdp-image
+      - pdp-tester
+      - dependency-review
+      - python-audit
+      - rust-ci
+      - cargo-audit
+      - cargo-deny
+      - helm_test
+    if: ${{ always() && github.event_name == 'push' && contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      failed: ${{ steps.list.outputs.failed }}
+    steps:
+      - name: List the failed gates
+        id: list
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          failed=$(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(", ")' <<<"$NEEDS")
+          echo "Failed gates: ${failed}"
+          echo "failed=${failed}" >> "$GITHUB_OUTPUT"
+
+  notify-ci-failure:
+    needs: failed-gates
+    if: ${{ !cancelled() && needs.failed-gates.result == 'success' }}
+    # `contents: read` mirrors what notify-slack.yml declares for itself, as the other
+    # notifier callers in this file do.
+    permissions:
+      contents: read
+    # `./`, not the `$/` zizmor's self-repository audit suggests: see the note on
+    # notify-gate-failure above.
+    uses: ./.github/workflows/notify-slack.yml  # zizmor: ignore[self-repository]
+    with:
+      subject: CI on ${{ github.ref_name }}
+      status: fail
+      summary: ${{ needs.failed-gates.outputs.failed }} failed on commit ${{ github.sha }}. Open the run to see the failed job logs.
+    secrets:
+      # Named rather than `secrets: inherit`, matching the other notifier callers.
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 
   dependency-review:

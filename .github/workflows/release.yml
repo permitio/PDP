@@ -90,6 +90,7 @@ jobs:
       CLONE_APP_CLIENT_ID: ${{ secrets.CLONE_APP_CLIENT_ID }}
       CLONE_APP_PRIVATE_KEY: ${{ secrets.CLONE_APP_PRIVATE_KEY }}
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
     permissions:
       contents: read
       pull-requests: write
@@ -733,15 +734,17 @@ jobs:
               --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
           done
 
-  # Any genuine failure on the release path - build, scan, push or attestation verify.
-  # `skipped` and `cancelled` are not failures and must not say so.
+  # Any genuine failure on the release path - the release tests, build, scan, push, attestation
+  # verify or production redeploy. `skipped` and `cancelled` are not failures and must not say so.
   notify-release-failure:
-    needs: [build-pdp-release, scan-pdp-release, publish-pdp-release, verify-pdp-release]
+    needs: [pdp-tests, build-pdp-release, scan-pdp-release, publish-pdp-release, verify-pdp-release, update-pdp-api-ecs-service]
     if: >-
-      ${{ github.event_name == 'release' && !cancelled() && (needs.build-pdp-release.result == 'failure'
+      ${{ github.event_name == 'release' && !cancelled() && (needs.pdp-tests.result == 'failure'
+          || needs.build-pdp-release.result == 'failure'
           || needs.scan-pdp-release.result == 'failure'
           || needs.publish-pdp-release.result == 'failure'
-          || needs.verify-pdp-release.result == 'failure') }}
+          || needs.verify-pdp-release.result == 'failure'
+          || needs.update-pdp-api-ecs-service.result == 'failure') }}
     # `./`, not `$/`: see the note on pdp-tests above.
     uses: ./.github/workflows/notify-slack.yml  # zizmor: ignore[self-repository]
     secrets:
@@ -749,7 +752,7 @@ jobs:
       # PDP_TESTER_API_KEY and PDP_CICD_AWS_ROLE; a workflow whose only job is to POST to
       # an external webhook has no business being handed any of them. Naming a secret
       # that does not exist is legal - it resolves to the empty string and the notifier
-      # becomes a green no-op that says so in a ::notice::.
+      # becomes a green no-op that says so in a ::warning::.
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
     with:
       subject: release image
@@ -757,12 +760,16 @@ jobs:
       # No `|` anywhere in this text: the notifier swaps it for U+2502 to keep caller text
       # out of Slack's link syntax. The run link is appended by the notifier itself.
       summary: >-
-        ${{ needs.scan-pdp-release.result == 'failure'
+        ${{ needs.pdp-tests.result == 'failure'
+            && format('*permitio/pdp-v2:{0}* was NOT built - the release tests failed (job pdp-tests). Nothing was scanned or published, and ECS was not touched.', github.event.release.tag_name)
+            || needs.scan-pdp-release.result == 'failure'
             && format('*permitio/pdp-v2:{0}* was NOT published - its pre-publish scan did not pass. Nothing reached Docker Hub and ECS was not touched. Open the run to see which platform failed and why.', github.event.release.tag_name)
             || needs.publish-pdp-release.result == 'failure'
             && format('*permitio/pdp-v2:{0}* passed its scan but the Docker Hub push FAILED. Check the OIDC exchange under Docker Home - OIDC connections - Failures. ECS was not touched.', github.event.release.tag_name)
             || needs.verify-pdp-release.result == 'failure'
             && format('*permitio/pdp-v2:{0}* was pushed, but its attestations did NOT verify against Docker Hub. ECS was not touched. Open the run to see which check failed.', github.event.release.tag_name)
+            || needs.update-pdp-api-ecs-service.result == 'failure'
+            && format('*permitio/pdp-v2:{0}* was published and verified, but the production ECS redeploy FAILED. Open the run to see which step failed.', github.event.release.tag_name)
             || format('*permitio/pdp-v2:{0}* failed to BUILD. Nothing was scanned or published, and ECS was not touched.', github.event.release.tag_name) }}
 
   update-pdp-api-ecs-service:
@@ -791,3 +798,49 @@ jobs:
             --cluster "$ECS_CLUSTER" \
             --service "$ECS_SERVICE" \
             --force-new-deployment
+
+  # A published release posts one line, so a release is seen the day it ships. A stable release
+  # also carries the reminder to bump the chart's appVersion (charts/pdp) in a PR.
+  # Posts only once the attestations verified, so the line means published and verified.
+  notify-release:
+    needs: [publish-pdp-release, verify-pdp-release]
+    if: ${{ needs.publish-pdp-release.result == 'success' && needs.verify-pdp-release.result == 'success' }}
+    permissions:
+      contents: read
+    # `./`, not `$/`: see the note on pdp-tests above.
+    uses: ./.github/workflows/notify-slack.yml  # zizmor: ignore[self-repository]
+    with:
+      subject: release
+      status: ok
+      summary: published permitio/pdp-v2:${{ github.event.release.tag_name }}
+      message: >-
+        ${{ format('permitio/PDP release: published permitio/pdp-v2:{0} (index {1}; latest moved: {2}).{3} {4}',
+            github.event.release.tag_name,
+            needs.publish-pdp-release.outputs.index_digest,
+            github.event.release.prerelease && 'no' || 'yes',
+            !github.event.release.prerelease && format(' Next: bump charts/pdp appVersion to {0} in a PR.', github.event.release.tag_name) || '',
+            format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id)) }}
+    secrets:
+      # Named rather than `secrets: inherit`, matching the other release notices.
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  # The production redeploy posts one line whether it passed or failed. It is skipped on a
+  # prerelease, which never redeploys.
+  notify-deploy:
+    needs: update-pdp-api-ecs-service
+    if: ${{ always() && needs.update-pdp-api-ecs-service.result != 'skipped' }}
+    permissions:
+      contents: read
+    # `./`, not `$/`: see the note on pdp-tests above.
+    uses: ./.github/workflows/notify-slack.yml  # zizmor: ignore[self-repository]
+    with:
+      subject: deploy
+      status: ${{ needs.update-pdp-api-ecs-service.result == 'success' && 'ok' || 'fail' }}
+      summary: production ECS redeploy of permitio/pdp-v2:${{ github.event.release.tag_name }}
+      message: >-
+        ${{ format('permitio/PDP deploy: {0}. {1}',
+            needs.update-pdp-api-ecs-service.result == 'success' && 'success' || 'failure',
+            format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id)) }}
+    secrets:
+      # Named rather than `secrets: inherit`, matching the other release notices.
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
