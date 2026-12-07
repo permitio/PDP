@@ -72,7 +72,6 @@ jobs:
       PDP_TESTER_API_KEY: ${{ secrets.PDP_TESTER_API_KEY }}
       CLONE_APP_CLIENT_ID: ${{ secrets.CLONE_APP_CLIENT_ID }}
       CLONE_APP_PRIVATE_KEY: ${{ secrets.CLONE_APP_PRIVATE_KEY }}
-      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
       SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
     permissions:
       contents: read

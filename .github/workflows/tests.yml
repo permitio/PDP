@@ -21,14 +21,12 @@ on:
         required: true
       CLONE_APP_PRIVATE_KEY:
         required: true
-      # Consumed by the `notify-ci-failure` job at the bottom of this file, which hands
-      # it to ./.github/workflows/notify-slack.yml. `required: false` on purpose: if the
+      # Consumed by the `notify-ci-failure` job at the bottom of this file, which runs on push
+      # only and hands it to ./.github/workflows/notify-slack.yml. Nothing on the workflow_call
+      # path reads it, so release.yml does not pass it. `required: false` on purpose: if the
       # secret is ever unset, the notifier is a green no-op that says so in a ::warning::
-      # rather than failing the caller. Declaring it is not cosmetic - on the
-      # workflow_call path an UNdeclared secret only arrives when the caller says
-      # `secrets: inherit`, so without this line a caller that passes secrets by name
-      # would silently stop alerting. It is also what keeps `secrets.SLACK_WEBHOOK_URL`
-      # out of actionlint's "not defined in object type" list.
+      # rather than failing the caller. The declaration keeps actionlint from rejecting
+      # `secrets.SLACK_WEBHOOK_URL` in that push-only job.
       SLACK_WEBHOOK_URL:
         required: false
       # Consumed by the `notify-gate-failure` job, the image-gate alert, which is a
