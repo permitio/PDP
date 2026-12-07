@@ -92,8 +92,9 @@ PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload --port=7000
 - **Waiver parity.** `.trivyignore.yaml` and `.docker/scout/pdp-v2.vex.json` waive the same CVEs,
   and the GHSA ids allowed in `tests.yml`'s dependency-review step match them. Every waiver,
   including the Rust ones in `.cargo/audit.toml` and `deny.toml`, carries a reason and an
-  unexpired date. Change them together; the `waiver-parity` hook checks all but `deny.toml`,
-  whose expiry dates cargo deny enforces.
+  unexpired date, except a yanked-crate waiver in `deny.toml` (`crate = ...`), which cargo deny
+  cannot expire. Change them together; the `waiver-parity` hook checks all but `deny.toml`, whose
+  advisory expiry dates cargo deny enforces.
 - **Zero warnings.** ruff runs with every rule on, 100 columns, Google docstrings and absolute
   imports only. clippy runs with `pedantic` and denies `unwrap_used`. ty reports every rule as an
   error. Fix a finding rather than ignore it. The ruff per-file ignores and Rust exemptions marked

@@ -99,8 +99,9 @@ A vulnerability waiver needs a reason and an expiry date. `.trivyignore.yaml` an
 the `allow-ghsas` of the dependency-review step in `tests.yml`. Rust advisories are waived in
 `.cargo/audit.toml` (cargo audit) and `deny.toml` (cargo deny). The `waiver-parity` hook
 (`uv run --locked prek run waiver-parity --all-files`) checks the parity and the reason and expiry
-of each `.trivyignore.yaml` and `.cargo/audit.toml` entry; cargo deny enforces the expiry dates in
-`deny.toml` itself.
+of each `.trivyignore.yaml` and `.cargo/audit.toml` entry; cargo deny enforces the expiry of each
+advisory waiver in `deny.toml` itself. It cannot expire a yanked-crate waiver (`crate = ...`),
+which holds until `Cargo.lock` moves off that version.
 [docs/image-vulnerability-management.md](docs/image-vulnerability-management.md) explains how
 CVEs are found, triaged and cleared.
 

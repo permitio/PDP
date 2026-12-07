@@ -20,8 +20,9 @@ unmaintained = "workspace"
 unsound = "all"
 yanked = "deny"
 
-# Waivers. Each needs a reason and an expiry: once the expiry passes, the finding fails the
-# check again, and a waiver that no longer matches anything is reported as unused.
+# Waivers. Each advisory waiver (`id = ...`) needs a reason and an expiry: once the expiry
+# passes, the finding fails the check again. A waiver that no longer matches anything is
+# reported as unused.
 [[advisories.ignore]]
 id = "RUSTSEC-2026-0386"
 expiry = "2027-01-07"
@@ -36,9 +37,10 @@ reason = """
 rustix's xattr functions, reached only through tempfile, which does not call them. \
 rustix 1.1.6 fixes it: update Cargo.lock and drop this waiver (PER-20484)."""
 
+# A yanked-crate waiver (`crate = ...`) cannot expire: cargo deny reads only its `crate` and
+# `reason` and silently ignores an `expiry`. It holds until Cargo.lock moves off the version.
 [[advisories.ignore]]
 crate = "pin-project-lite@0.2.17"
-expiry = "2027-01-07"
 reason = "Yanked. `cargo update -p pin-project-lite` clears it (PER-20484)."
 
 [[advisories.ignore]]
