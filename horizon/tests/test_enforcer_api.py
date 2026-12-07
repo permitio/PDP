@@ -1,9 +1,9 @@
 import asyncio
 import json
 import random
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 import httpx
@@ -56,7 +56,7 @@ sidecar = MockPermitPDP()
 
 
 @asynccontextmanager
-async def pdp_api_client() -> AsyncIterator[TestClient]:
+async def pdp_api_client() -> AsyncGenerator[TestClient]:
     _client = TestClient(sidecar._app)
     await stats_manager.run()
     yield _client
@@ -442,8 +442,8 @@ DOC_7_RULE_OVER_CATCH_ALL = [
 
 
 def _post_allowed_url(
-    monkeypatch, url: str, mapping_rules: list[dict]
-) -> tuple[httpx.Response, list[dict]]:
+    monkeypatch, url: str, mapping_rules: list[dict[str, Any]]
+) -> tuple[httpx.Response, list[dict[str, Any]]]:
     """POST /allowed_url for ``url`` with OPA holding ``mapping_rules`` and allowing every check.
 
     Returns the response and the input of each check the PDP asked OPA to decide.
@@ -495,7 +495,7 @@ def test_allowed_url_checks_the_value_of_the_query_parameter_the_rule_reads(
     ids=["attribute-rule", "literal-rule-over-catch-all"],
 )
 def test_allowed_url_with_conflicting_values_for_a_rule_query_parameter_is_not_allowed(
-    monkeypatch, query_string: str, mapping_rules: list[dict]
+    monkeypatch, query_string: str, mapping_rules: list[dict[str, Any]]
 ):
     """The app behind the URL may read either value, so no single check covers the request."""
     response, checks = _post_allowed_url(monkeypatch, DOCUMENTS_URL + query_string, mapping_rules)
@@ -1243,8 +1243,8 @@ async def test_enforce_endpoint_statistics(
     endpoint: str,
     opa_endpoint: str,
     query: AuthorizationQuery | list[AuthorizationQuery],
-    opa_response: dict,
-    expected_response: dict,
+    opa_response: dict[str, Any],
+    expected_response: dict[str, Any] | list[dict[str, Any]],
 ) -> None:
     async with pdp_api_client() as client:
 

@@ -7,6 +7,7 @@ import subprocess
 import sys
 from itertools import pairwise
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -444,6 +445,7 @@ def test_trivy_remediation_names_who_acts(run, monkeypatch, pkg, result_type, hi
 
 def _in_mains_lock(pkg: str) -> str:
     [version] = report.classifier.locked_versions()[pkg]
+    assert isinstance(version, str)
     return version
 
 
@@ -674,7 +676,7 @@ def _owner_id(owner: tuple[str, bool]) -> str:
     return f"{action or 'other'}{'-held' if held else ''}"
 
 
-def _merge_one(findings: list):
+def _merge_one(findings: list[Any]):
     """merge() over one source per finding, all for the same advisory."""
     [merged] = report.merge(
         [report.Source(name=f"source {n}", scope="", findings=[f]) for n, f in enumerate(findings)]

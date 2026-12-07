@@ -3,7 +3,7 @@ import math
 import os
 import sys
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -161,7 +161,7 @@ def _report_unmatched_ignored_callback_urls(
             )
 
 
-def apply_config(overrides_dict: dict, config_object: Confi):
+def apply_config(overrides_dict: dict[str, Any], config_object: Confi):
     """Apply config values from dict into a confi object."""
     for key, value in overrides_dict.items():
         prefixed_key = config_object._prefix_key(key)
@@ -186,7 +186,7 @@ def apply_config(overrides_dict: dict, config_object: Confi):
 DECISION_LOG_ENABLED_KEY = "OPA_DECISION_LOG_ENABLED"
 
 
-def apply_pdp_overrides(overrides_dict: dict) -> None:
+def apply_pdp_overrides(overrides_dict: dict[str, Any]) -> None:
     """Apply the control plane's PDP config overrides to ``sidecar_config``.
 
     The control plane sends the same ``OPA_DECISION_LOG_ENABLED`` to every PDP. When
@@ -461,7 +461,7 @@ class PermitPDP:
         config.fastapi["service_name"] = "permit-pdp"
         config.fastapi["request_span_name"] = "permit-pdp"
 
-    def _configure_cloud_logging(self, remote_context: dict | None = None):
+    def _configure_cloud_logging(self, remote_context: dict[str, Any] | None = None):
         if not sidecar_config.CENTRAL_LOG_ENABLED:
             return
 
@@ -559,7 +559,8 @@ class PermitPDP:
         # override OPAL client default config to show OPA logs
         if sidecar_config.OPA_DECISION_LOG_CONSOLE:
             opal_client_config.INLINE_OPA_LOG_FORMAT = EngineLogFormat.FULL
-            exclude_list: list[str] = opal_common_config.LOG_MODULE_EXCLUDE_LIST.copy()
+            # confi.list() is typed as returning a bare list.
+            exclude_list = cast("list[str]", opal_common_config.LOG_MODULE_EXCLUDE_LIST).copy()
             if OPA_LOGGER_MODULE in exclude_list:
                 exclude_list.remove(OPA_LOGGER_MODULE)
                 opal_common_config.LOG_MODULE_EXCLUDE_LIST = exclude_list
@@ -628,14 +629,16 @@ class PermitPDP:
         and reported subscribed topics are expected to match the topics used in publish.
             (relay ignores the hierarchical structure of topics - this could be fixed in the future)
         """
+        # confi.list() is typed as returning a bare list.
+        data_topics = cast("list[str]", opal_client_config.DATA_TOPICS)
         if opal_client_config.SCOPE_ID == "default":
-            return opal_client_config.DATA_TOPICS
+            return data_topics
 
         return [
             topic.removesuffix(
                 f"/{opal_client_config.SCOPE_ID}"
             )  # Only remove suffix if it's of the expected form
-            for topic in opal_client_config.DATA_TOPICS
+            for topic in data_topics
         ]
 
     def _override_app_metadata(self, app: FastAPI):

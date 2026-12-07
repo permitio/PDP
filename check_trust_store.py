@@ -186,7 +186,7 @@ def trust_stores() -> tuple[list[Path], list[Path]]:
         sys.exit("check_trust_store: OpenSSL has no default CA file")
     bundles = [Path(certifi.where()).resolve(), Path(paths.cafile).resolve()]
     # get_default_verify_paths() reports capath as None when the directory does not exist.
-    certs_dir = Path(paths.capath).iterdir() if paths.capath else []
+    certs_dir = Path(paths.capath).iterdir() if paths.capath else ()
     dir_files = sorted({path.resolve() for path in certs_dir if path.is_file()} - set(bundles))
     return bundles, dir_files
 

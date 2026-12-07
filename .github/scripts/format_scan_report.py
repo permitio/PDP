@@ -30,7 +30,7 @@ import os
 import re
 import traceback
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -125,7 +125,7 @@ def cve_link(cve: str) -> str:
     return f"[{text}]({NVD_URL}{cve.lower()})"
 
 
-def _cap_rows(findings: list[dict], cap: int | None) -> tuple[list[dict], int]:
+def _cap_rows(findings: list[dict[str, Any]], cap: int | None) -> tuple[list[dict[str, Any]], int]:
     """Split findings into the ones to render and a count of the ones dropped."""
     if cap is None or len(findings) <= cap:
         return findings, 0
@@ -151,7 +151,7 @@ def _omitted_note(dropped: int) -> list[str]:
     ]
 
 
-def read_json(path: Path | None) -> tuple[dict | None, str]:
+def read_json(path: Path | None) -> tuple[dict[str, Any] | None, str]:
     """Load a scanner report, reporting *why* it is unusable instead of guessing.
 
     Args:
@@ -177,7 +177,7 @@ def read_json(path: Path | None) -> tuple[dict | None, str]:
     return data, ""
 
 
-def read_trivy(path: Path) -> tuple[dict | None, str]:
+def read_trivy(path: Path) -> tuple[dict[str, Any] | None, str]:
     """Load a Trivy JSON report, treating one not laid out as Trivy's as unusable.
 
     :func:`read_json`'s checks, then classify_image_cves.vulnerabilities()'s over the whole
@@ -213,7 +213,7 @@ def read_trivy(path: Path) -> tuple[dict | None, str]:
     return data, ""
 
 
-def collect_trivy(data: dict) -> list[dict]:
+def collect_trivy(data: dict[str, Any]) -> list[dict[str, Any]]:
     """Flatten ``Results[].Vulnerabilities[]``, de-duplicating on (package, CVE).
 
     The traversal is classify_image_cves.vulnerabilities(), shape-anchored on purpose. A
@@ -231,7 +231,7 @@ def collect_trivy(data: dict) -> list[dict]:
         classify_image_cves.ReportUnreadableError: ``data`` is not laid out as a Trivy JSON
             report. :func:`read_trivy` refuses such a report before it gets here.
     """
-    findings: dict[tuple[str, str], dict] = {}
+    findings: dict[tuple[str, str], dict[str, Any]] = {}
     for result, vuln in load_classifier().vulnerabilities(data, "the Trivy report"):
         pkg = str(vuln.get("PkgName") or "?")
         cve = str(vuln.get("VulnerabilityID") or "?")
@@ -253,12 +253,12 @@ def collect_trivy(data: dict) -> list[dict]:
     )
 
 
-def _scout_rules(run: dict) -> dict[str, dict]:
+def _scout_rules(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
     driver = (run.get("tool") or {}).get("driver") or {}
     return {r["id"]: r for r in driver.get("rules") or [] if isinstance(r, dict) and r.get("id")}
 
 
-def _scout_severity(rule: dict, result: dict) -> str:
+def _scout_severity(rule: dict[str, Any], result: dict[str, Any]) -> str:
     """Recover a severity name from a SARIF rule, falling back to the result level.
 
     ``security-severity`` is an OPTIONAL SARIF rule property, so absent is a normal case
@@ -292,7 +292,7 @@ def _scout_severity(rule: dict, result: dict) -> str:
     return levels.get(result.get("level") or "", "UNKNOWN")
 
 
-def collect_scout(data: dict) -> list[dict]:
+def collect_scout(data: dict[str, Any]) -> list[dict[str, Any]]:
     """Flatten a Docker Scout SARIF document into one row per rule id (CVE).
 
     Args:
@@ -301,7 +301,7 @@ def collect_scout(data: dict) -> list[dict]:
     Returns:
         Findings sorted by severity, then CVE id.
     """
-    findings: dict[str, dict] = {}
+    findings: dict[str, dict[str, Any]] = {}
     for run in data.get("runs") or []:
         if not isinstance(run, dict):
             continue
@@ -321,7 +321,9 @@ def collect_scout(data: dict) -> list[dict]:
     return sorted(findings.values(), key=lambda f: (SEVERITY_RANK.get(f["severity"], 9), f["cve"]))
 
 
-def tally(trivy_findings: list[dict], scout_findings: list[dict]) -> dict[str, int]:
+def tally(
+    trivy_findings: list[dict[str, Any]], scout_findings: list[dict[str, Any]]
+) -> dict[str, int]:
     """Count findings across both scanners, de-duplicated on CVE id.
 
     The same CVE reported by Trivy and Scout is one problem, not two, and the worse of
@@ -348,7 +350,7 @@ def tally(trivy_findings: list[dict], scout_findings: list[dict]) -> dict[str, i
     }
 
 
-def _trivy_rows(findings: list[dict], cap: int | None = None) -> list[str]:
+def _trivy_rows(findings: list[dict[str, Any]], cap: int | None = None) -> list[str]:
     rows = [
         "| Severity | Package | Installed | CVE | Fixed in | Type |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -364,7 +366,7 @@ def _trivy_rows(findings: list[dict], cap: int | None = None) -> list[str]:
     return rows + _omitted_note(dropped)
 
 
-def _scout_rows(findings: list[dict], cap: int | None = None) -> list[str]:
+def _scout_rows(findings: list[dict[str, Any]], cap: int | None = None) -> list[str]:
     rows = ["| Severity | CVE | Detail |", "| --- | --- | --- |"]
     shown, dropped = _cap_rows(findings, cap)
     rows += [
@@ -378,12 +380,12 @@ def _fold(title: str, rows: list[str]) -> list[str]:
     return ["<details>", f"<summary>{title}</summary>", "", *rows, "", "</details>"]
 
 
-def _split(findings: list[dict]) -> tuple[list[dict], list[dict]]:
+def _split(findings: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     top = [f for f in findings if f["severity"] in BLOCKING_SEVERITIES]
     return top, [f for f in findings if f["severity"] not in BLOCKING_SEVERITIES]
 
 
-def _trivy_section(findings: list[dict], error: str, cap: int | None = None) -> list[str]:
+def _trivy_section(findings: list[dict[str, Any]], error: str, cap: int | None = None) -> list[str]:
     lines = ["### Trivy", ""]
     if error:
         return [*lines, f":x: **Trivy report unavailable.** {error}", ""]
@@ -395,7 +397,7 @@ def _trivy_section(findings: list[dict], error: str, cap: int | None = None) -> 
 
 
 def _scout_section(
-    findings: list[dict], error: str, *, requested: bool, cap: int | None = None
+    findings: list[dict[str, Any]], error: str, *, requested: bool, cap: int | None = None
 ) -> list[str]:
     lines = ["### Docker Scout", ""]
     if not requested:
@@ -428,22 +430,22 @@ def _headline(counts: dict[str, int], trivy_error: str, scout_error: str) -> str
 def _footer(scanners: list[str]) -> list[str]:
     ran = ", ".join(scanners) if scanners else "no scanner"
     line = f"_Scanned by {ran}. Waivers: `.trivyignore.yaml` + `.docker/scout/pdp-v2.vex.json`._"
-    server = os.environ.get("GITHUB_SERVER_URL")
-    repo = os.environ.get("GITHUB_REPOSITORY")
-    run_id = os.environ.get("GITHUB_RUN_ID")
+    server = os.environ.get("GITHUB_SERVER_URL", "")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
     if server and repo and run_id:
         line += f" [View run]({server}/{repo}/actions/runs/{run_id})"
     return ["---", "", line]
 
 
 def format_report(
-    trivy: dict | None,
-    scout: dict | None,
+    trivy: dict[str, Any] | None,
+    scout: dict[str, Any] | None,
     image: str,
     *,
     trivy_error: str = "",
     scout_error: str = "",
-) -> tuple[str, dict]:
+) -> tuple[str, dict[str, Any]]:
     """Render the sticky-comment body and the counts the workflow gates on.
 
     Args:

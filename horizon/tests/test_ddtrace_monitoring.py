@@ -29,7 +29,7 @@ DD_ENV = {
 _PROPAGATION_ENV = re.compile(r"^(DD|OTEL)_.*PROPAGAT")
 
 
-def _run(code: str) -> subprocess.CompletedProcess:
+def _run(code: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)],
         cwd=REPO_ROOT,

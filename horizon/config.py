@@ -371,7 +371,8 @@ class SidecarConfig(Confi):
         ),
     )
 
-    IS_DEBUG_MODE = confi.bool("DEBUG", None)
+    # None when DEBUG is unset; confi.bool() is typed as returning bool regardless.
+    IS_DEBUG_MODE: bool | None = confi.bool("DEBUG", None)
 
     # enables the Kong integration endpoint. This shouldn't be enabled unless needed, as it's
     # unauthenticated

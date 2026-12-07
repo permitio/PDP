@@ -1396,7 +1396,7 @@ def test_a_finding_a_rebuild_cannot_clear_outranks_the_python_maybe(
     )
 
 
-def _classify_cli(report: Path, summary: Path) -> subprocess.CompletedProcess:
+def _classify_cli(report: Path, summary: Path) -> subprocess.CompletedProcess[str]:
     """Run the classifier the way the scheduled scan does, from a directory outside the repo."""
     return subprocess.run(
         [

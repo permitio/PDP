@@ -143,9 +143,13 @@ def logged_debug() -> Iterator[list["Record"]]:
 
 
 def _create_user(started: StartedPDP, headers: dict[str, str]) -> httpx.Response:
-    return started.client.post(
+    response = started.client.post(
         "/facts/users", headers={**AUTH, **headers}, json={"key": CREATED_USER["key"]}
     )
+    # starlette types TestClient against httpx2, which is not installed, so ty reads its
+    # responses as Unknown.
+    assert isinstance(response, httpx.Response)
+    return response
 
 
 def _disabled_updater_warnings(records: list["Record"]) -> list[str]:

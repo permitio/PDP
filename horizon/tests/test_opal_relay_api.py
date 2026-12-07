@@ -12,7 +12,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -102,7 +102,9 @@ def _relay_jwt(expires_at: float, subject: str = "pdp") -> str:
     return _jwt_with_payload(json.dumps({"exp": int(expires_at), "sub": subject}).encode())
 
 
-def _use_pdp_state(monkeypatch: pytest.MonkeyPatch, runtime_states: Iterator[dict]) -> None:
+def _use_pdp_state(
+    monkeypatch: pytest.MonkeyPatch, runtime_states: Iterator[dict[str, Any]]
+) -> None:
     """Give pings a PDP instance id and take their runtime states from ``runtime_states``. Once it
     runs out, every runtime state is ``{}``, which PDPPingPlatformState does not validate.
     """
@@ -258,7 +260,7 @@ async def test_ping_loop_logs_an_error_body_as_a_short_escaped_excerpt(
     ids=["no-token", "not-an-object", "empty", "not-json", "not-utf8", "html"],
 )
 async def test_a_token_response_without_a_relay_jwt_raises_relay_api_error(
-    relay_client: OpalRelayAPIClient, token_response: dict
+    relay_client: OpalRelayAPIClient, token_response: dict[str, Any]
 ):
     """A 200 token response the PDP cannot use is a RelayAPIError.
 

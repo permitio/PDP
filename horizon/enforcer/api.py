@@ -2,7 +2,7 @@ import asyncio
 import json
 import re
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated, Any, cast
 
 import aiohttp
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
@@ -81,7 +81,9 @@ def extract_pdp_api_key(request: Request) -> str:
     return token
 
 
-def _url_not_allowed(query: UrlAuthorizationQuery, error: ConflictingQueryParameterError) -> dict:
+def _url_not_allowed(
+    query: UrlAuthorizationQuery, error: ConflictingQueryParameterError
+) -> dict[str, Any]:
     """The /allowed_url answer for a URL whose mapping rule cannot be applied unambiguously.
 
     The response carries a fixed reason; the parameter name goes only to the debug log.
@@ -99,7 +101,7 @@ def _url_not_allowed(query: UrlAuthorizationQuery, error: ConflictingQueryParame
     }
 
 
-def transform_headers(request: Request) -> dict:
+def transform_headers(request: Request) -> dict[str, str]:
     token = extract_pdp_api_key(request)
     return {
         AUTHZ_HEADER: f"Bearer {token}",
@@ -107,7 +109,7 @@ def transform_headers(request: Request) -> dict:
     }
 
 
-def _opa_result(response: Response) -> dict | None:
+def _opa_result(response: Response) -> dict[str, Any] | None:
     """The ``result`` object of an OPA response.
 
     None if the body is not a JSON object holding one.
@@ -121,7 +123,7 @@ def _opa_result(response: Response) -> dict | None:
     return result if isinstance(result, dict) else None
 
 
-def _log_raw_query_result(params: str, query: dict, response: Response) -> None:
+def _log_raw_query_result(params: str, query: dict[str, Any], response: Response) -> None:
     """Log a decision with the OPA response body as it came.
 
     Used for a result with no decision to show.
@@ -151,7 +153,7 @@ def log_query_result(query: BaseSchema, response: Response):
         _log_raw_query_result(params, query.model_dump(), response)
         return
     try:
-        allowed: bool | list[dict] | None = result.get("allow")
+        allowed: bool | list[dict[str, Any]] | None = result.get("allow")
         color = "<red>"
         allow_output = False
         if isinstance(allowed, bool):
@@ -224,7 +226,7 @@ def log_query_result_kong(kong_input: KongAuthorizationInput, response: Response
         _log_raw_query_result(params, kong_input.model_dump(), response)
 
 
-def get_v1_processed_query(result: dict) -> dict | None:
+def get_v1_processed_query(result: dict[str, Any]) -> dict[str, Any] | None:
     if "authorization_query" not in result:
         return None  # not a v1 query result
 
@@ -236,7 +238,7 @@ def get_v1_processed_query(result: dict) -> dict | None:
     }
 
 
-def get_v2_processed_query(result: dict) -> dict | None:
+def get_v2_processed_query(result: dict[str, Any]) -> dict[str, Any] | None:
     return (result.get("debug") or {}).get("input", None)
 
 
@@ -248,7 +250,7 @@ async def notify_seen_sdk(
     return x_permit_sdk_language
 
 
-async def post_to_opa(request: Request, path: str, data: dict | None):
+async def post_to_opa(request: Request, path: str, data: dict[str, Any] | None):
     headers = transform_headers(request)
     url = f"{opal_client_config.POLICY_STORE_URL}/v1/data/{path}"
     exc = None
@@ -290,7 +292,7 @@ async def post_to_opa(request: Request, path: str, data: dict | None):
     raise exc
 
 
-def _set_use_debugger(data: dict | None) -> None:
+def _set_use_debugger(data: dict[str, Any] | None) -> None:
     if (
         data is not None
         and data.get("input") is not None

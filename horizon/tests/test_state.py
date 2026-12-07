@@ -6,6 +6,7 @@ and record the SDK rather than fail every request that names one.
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -22,7 +23,9 @@ INSTANCE_ID = str(uuid4())
     [{"pdp_instance_id": INSTANCE_ID}, {"pdp_instance_id": INSTANCE_ID, "seen_sdks": None}],
     ids=["seen-sdks-absent", "seen-sdks-null"],
 )
-async def test_the_first_sdk_seen_is_reported_and_saved(tmp_path: Path, monkeypatch, stored: dict):
+async def test_the_first_sdk_seen_is_reported_and_saved(
+    tmp_path: Path, monkeypatch, stored: dict[str, Any]
+):
     state_file = tmp_path / "persistent_state.json"
     state_file.write_text(json.dumps(stored))
     handler = PersistentStateHandler(str(state_file), "env-api-key")

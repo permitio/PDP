@@ -284,7 +284,7 @@ HANDED_OFF_KEY = "Qx7Lm2Vp-handed-off-env-key"
 
 
 @pytest.fixture
-def handoff_file(tmp_path, monkeypatch) -> Path:
+def handoff_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """PDP_API_KEY_HANDOFF_FILE in an owner-only directory, as the front server sets it."""
     directory = tmp_path / "handoff"
     directory.mkdir(mode=0o700)

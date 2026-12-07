@@ -87,7 +87,7 @@ class MappingRulesUtils:
         return True
 
     @staticmethod
-    def extract_attributes_from_url(rule_url: str, request_url: str) -> dict:
+    def extract_attributes_from_url(rule_url: str, request_url: str) -> dict[str, str]:
         rule_url_parts = rule_url.split("/")
         request_url_parts = request_url.split("/")
         attributes = {}
@@ -99,7 +99,7 @@ class MappingRulesUtils:
         return attributes
 
     @staticmethod
-    def extract_attributes_from_query_params(rule_url: str, request_url: str) -> dict:
+    def extract_attributes_from_query_params(rule_url: str, request_url: str) -> dict[str, str]:
         """The attributes a mapping rule's query reads from the request URL, e.g. ``{"id": "7"}``
         for a rule with ``?id={id}`` and a request with ``?id=7``.
 
@@ -169,7 +169,8 @@ class MappingRulesUtils:
         None if the pattern does not match there.
         """
         match = pattern.match(url)
-        return match.groupdict() if match else None
+        # None for a group that took no part, as with no argument; passing it types the values.
+        return match.groupdict(None) if match else None
 
     @staticmethod
     def _first_and_last_value_readings(request_url: str) -> tuple[str, tuple[str, str]] | None:

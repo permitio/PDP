@@ -16,6 +16,7 @@ import argparse
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 MARKER = "<!-- pdp-cargo-audit -->"
 TITLE = "Cargo Security Audit"
@@ -89,7 +90,7 @@ def severity_from_score(score: float | None) -> str:
     return "low"
 
 
-def advisory_url(advisory: dict) -> str:
+def advisory_url(advisory: dict[str, Any]) -> str:
     """The RustSec page for a well-formed RUSTSEC id; otherwise the advisory's own https URL."""
     advisory_id = str(advisory.get("id") or "")
     if _RUSTSEC_ID.match(advisory_id):
@@ -98,7 +99,7 @@ def advisory_url(advisory: dict) -> str:
     return url if url.startswith("https://") and not re.search(r"[\s()<>\[\]]", url) else ""
 
 
-def load_report(path: Path) -> dict | None:
+def load_report(path: Path) -> dict[str, Any] | None:
     """The parsed report; None when missing, empty, not JSON or without a vulnerability list."""
     if not path.is_file():
         return None
@@ -120,7 +121,7 @@ def _cell(text: object) -> str:
     return flat.replace("[", "\\[").replace("]", "\\]").replace("|", "\\|") or "-"
 
 
-def _rows(data: dict) -> list[dict]:
+def _rows(data: dict[str, Any]) -> list[dict[str, Any]]:
     rows = []
     for entry in data["vulnerabilities"]["list"]:
         if not isinstance(entry, dict):
@@ -144,7 +145,7 @@ def _rows(data: dict) -> list[dict]:
     return sorted(rows, key=lambda r: (SEVERITY_ORDER[r["severity"]], -(r["score"] or 0), r["id"]))
 
 
-def _table(rows: list[dict]) -> list[str]:
+def _table(rows: list[dict[str, Any]]) -> list[str]:
     lines = [
         "| Severity | Crate | Installed | Fixed | Title | Advisory |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -159,7 +160,7 @@ def _table(rows: list[dict]) -> list[str]:
     return lines
 
 
-def _warnings(data: dict) -> list[str]:
+def _warnings(data: dict[str, Any]) -> list[str]:
     """Unmaintained / yanked / unsound crates: reported in a fold, never failing the check."""
     items = []
     for kind, entries in (data.get("warnings") or {}).items():
@@ -180,7 +181,7 @@ def _warnings(data: dict) -> list[str]:
     return ["", "<details>", summary, "", *items, "", "</details>"]
 
 
-def render(data: dict | None) -> str:
+def render(data: dict[str, Any] | None) -> str:
     """The full comment body for a parsed report, or the parse-failure body for None."""
     if data is None:
         return PARSE_FAILURE

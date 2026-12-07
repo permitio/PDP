@@ -62,8 +62,9 @@ class MockPermitPDP(PermitPDP):
 _sidecar = MockPermitPDP()
 
 
-def _callable_name(call) -> str:
-    return getattr(call, "__name__", None) or type(call).__name__
+def _callable_name(call: object) -> str:
+    name = getattr(call, "__name__", None)
+    return name if isinstance(name, str) and name else type(call).__name__
 
 
 def _route_auth_gates(route: APIRoute) -> set[str]:
@@ -137,8 +138,7 @@ def test_opal_trigger_route_is_pdp_gated(path: str):
     # happens to carry a dependency.
     assert route.endpoint.__module__ == "horizon.pdp", (
         f"{path} is served by {route.endpoint.__module__}."
-        # endpoints are functions
-        f"{route.endpoint.__name__}, not horizon.pdp"  # ty: ignore[unresolved-attribute]
+        f"{_callable_name(route.endpoint)}, not horizon.pdp"
     )
     assert "enforce_pdp_token" in _route_auth_gates(route)
 
@@ -154,7 +154,7 @@ def test_remove_opal_trigger_routes_exits_when_a_path_is_missing(present: tuple[
     "don't restart me" code, so the container fails rather than crash-loops silently).
     """
 
-    async def _stub() -> dict:
+    async def _stub() -> dict[str, str]:
         return {}
 
     app = FastAPI()

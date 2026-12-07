@@ -8,7 +8,10 @@ from horizon.startup.exceptions import InvalidPDPTokenError
 
 class BlockingRequest:
     def __init__(
-        self, token: str | None, extra_headers: dict[str, Any] | None = None, timeout: float = 60
+        self,
+        token: str | None,
+        extra_headers: dict[str, str | None] | None = None,
+        timeout: float = 60,
     ):
         self._token = token
         self._extra_headers = {k: v for k, v in (extra_headers or {}).items() if v is not None}
@@ -22,7 +25,7 @@ class BlockingRequest:
         headers.update(self._extra_headers)
         return headers
 
-    def get(self, url: str, params=None) -> dict:
+    def get(self, url: str, params=None) -> dict[str, Any]:
         """Utility method to send a *blocking* HTTP GET request and get the response back."""
         response = requests.get(url, headers=self._headers(), params=params, timeout=self._timeout)
 
@@ -32,7 +35,7 @@ class BlockingRequest:
 
         return response.json()
 
-    def post(self, url: str, payload: dict | None = None, params=None) -> dict:
+    def post(self, url: str, payload: dict[str, Any] | None = None, params=None) -> dict[str, Any]:
         """Utility method to send a *blocking* HTTP POST request with a JSON payload.
 
         Gets the response back.

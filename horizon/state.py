@@ -43,7 +43,6 @@ class PersistentStateHandler:
         self._seen_sdk_update_lock = asyncio.Lock()
         self._state_update_lock = asyncio.Lock()
         self._env_api_key = env_api_key
-        self._tasks: list[asyncio.Task] = []
         self._write_lock = asyncio.Lock()
         if not self._load():
             self._new()
@@ -124,7 +123,7 @@ class PersistentStateHandler:
         return path.read_text().strip()
 
     @classmethod
-    def _get_pdp_runtime(cls) -> dict:
+    def _get_pdp_runtime(cls) -> dict[str, str | None]:
         return {
             "version": cls._get_pdp_version(),
             "os_name": platform.system(),
@@ -137,7 +136,7 @@ class PersistentStateHandler:
         }
 
     @classmethod
-    def _get_opa_version_vars(cls) -> dict:
+    def _get_opa_version_vars(cls) -> dict[str, str]:
         # `opa` is resolved from PATH, which is where the image installs it.
         opa_proc = subprocess.run(["opa", "version"], capture_output=True, check=False)  # noqa: S607
         if opa_proc.returncode != 0:
@@ -155,7 +154,7 @@ class PersistentStateHandler:
         return result
 
     @classmethod
-    def get_runtime_state(cls) -> dict:
+    def get_runtime_state(cls) -> dict[str, Any]:
         # This is sync and called with run_in_executor because it has to be also
         # called from a sync context without using asyncio.run
         result = {}
@@ -170,7 +169,7 @@ class PersistentStateHandler:
         return result
 
     @classmethod
-    def _build_state_payload(cls, state: PersistentState | None = None) -> dict:
+    def _build_state_payload(cls, state: PersistentState | None = None) -> dict[str, Any]:
         if state is None:
             state = cls.get()
         return {
@@ -187,7 +186,7 @@ class PersistentStateHandler:
         }
 
     @classmethod
-    async def build_state_payload(cls) -> dict:
+    async def build_state_payload(cls) -> dict[str, Any]:
         payload = cls._build_state_payload()
         payload["state"].update(
             await asyncio.get_event_loop().run_in_executor(None, cls.get_runtime_state)
@@ -195,7 +194,7 @@ class PersistentStateHandler:
         return payload
 
     @classmethod
-    def build_state_payload_sync(cls) -> dict:
+    def build_state_payload_sync(cls) -> dict[str, Any]:
         payload = cls._build_state_payload()
         payload["state"].update(cls.get_runtime_state())
         return payload

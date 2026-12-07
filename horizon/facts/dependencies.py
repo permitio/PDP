@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import Depends, HTTPException, Request
 from loguru import logger
@@ -10,7 +10,8 @@ from horizon.facts.update_subscriber import DataUpdateSubscriber
 
 
 def get_opal_client(request: Request) -> OpalClient:
-    return request.app.state.opal_client
+    # Starlette's State holds untyped attributes; horizon/pdp.py sets this one at startup.
+    return cast("OpalClient", request.app.state.opal_client)
 
 
 OpalClientDependency = Annotated[OpalClient, Depends(get_opal_client)]

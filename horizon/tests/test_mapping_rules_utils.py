@@ -336,7 +336,7 @@ def test_a_regex_rule_with_conflicting_values_matters_only_when_it_comes_first(
     ],
 )
 def test_query_attributes_come_from_the_parameters_value(
-    rule_url: str, request_url: str, expected: dict
+    rule_url: str, request_url: str, expected: dict[str, str]
 ):
     assert MappingRulesUtils.extract_attributes_from_query_params(rule_url, request_url) == expected
 
@@ -346,7 +346,9 @@ def test_query_attributes_come_from_the_parameters_value(
     [("?z=1?id=5&id=7", {"doc_id": "7"}), ("?id=1?id=2", {"doc_id": "1?id=2"})],
     ids=["question-mark-in-another-value", "question-mark-in-the-value"],
 )
-def test_query_attributes_come_from_the_query_the_rule_matched(request_query: str, expected: dict):
+def test_query_attributes_come_from_the_query_the_rule_matched(
+    request_query: str, expected: dict[str, str]
+):
     """Everything after the first "?" is the query.
 
     That holds both for matching a rule and for reading its attributes.

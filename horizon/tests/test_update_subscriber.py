@@ -3,6 +3,7 @@
 import asyncio
 import re
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -55,7 +56,7 @@ async def test_publish_before_the_updater_has_a_client_raises_a_publish_error():
         await subscriber.publish(_update("u-1"))
 
 
-async def _pending_waits() -> list[asyncio.Task]:
+async def _pending_waits() -> list[asyncio.Task[Any]]:
     """The tasks besides this test's own that are still running.
 
     They are read after one turn of the event loop.

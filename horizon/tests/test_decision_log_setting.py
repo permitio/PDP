@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -20,7 +21,9 @@ ENV_NAME = "PDP_OPA_DECISION_LOG_ENABLED"
 ROUTE = "/v1/decision_logs/custom-ingress"
 
 
-def _apply_overrides(env_value: str | None, overrides: dict) -> tuple[dict, str]:
+def _apply_overrides(
+    env_value: str | None, overrides: dict[str, Any]
+) -> tuple[dict[str, Any], str]:
     """Start with ENV_NAME set to env_value (unset for None), apply the overrides as the PDP does.
 
     Returns the resulting decision log settings and everything the interpreter logged.

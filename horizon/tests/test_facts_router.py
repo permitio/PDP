@@ -161,9 +161,13 @@ def facts(monkeypatch) -> Iterator[FactsHarness]:
 
 
 def _create_user(facts: FactsHarness, headers: dict[str, str]) -> httpx.Response:
-    return facts.client.post(
+    response = facts.client.post(
         "/facts/users", headers={**AUTH, **headers}, json={"key": CREATED_USER["key"]}
     )
+    # starlette types TestClient against httpx2, which is not installed, so ty reads its
+    # responses as Unknown.
+    assert isinstance(response, httpx.Response)
+    return response
 
 
 @pytest.mark.parametrize(

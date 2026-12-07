@@ -1,3 +1,4 @@
+from typing import Any
 from uuid import UUID
 
 from horizon.enforcer.schemas import BaseSchema
@@ -6,7 +7,8 @@ from horizon.enforcer.schemas import BaseSchema
 class KongAuthorizationInputRequestHttp(BaseSchema):
     host: str
     port: int
-    tls: dict
+    # Any key type, as a bare dict allowed (see AuthorizationResult in schemas.py).
+    tls: dict[Any, Any]
     method: str
     scheme: str
     path: str
@@ -74,8 +76,8 @@ class KongAuthorizationQuery(BaseSchema):
 
 
 class KongWrappedAuthorizationQuery(BaseSchema):
-    user: dict
-    resource: dict
+    user: dict[Any, Any]
+    resource: dict[Any, Any]
     action: str
 
 

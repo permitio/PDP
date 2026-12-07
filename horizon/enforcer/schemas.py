@@ -4,7 +4,7 @@ import functools
 import types
 import typing
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, override
 
 from pydantic import (
     AfterValidator,
@@ -101,12 +101,12 @@ def _fractional_float_in_int_field(value: float, plan: tuple[bool, ...]) -> Any:
     return int(value) if plan[1] and not value.is_integer() else value
 
 
-def _bools_in_str_list(value: list, plan: tuple[bool, ...]) -> list:
+def _bools_in_str_list(value: list[Any], plan: tuple[bool, ...]) -> list[Any]:
     # A list[str] field: pydantic 1 coerced each item like a str field ([true] -> ["True"]).
     return [str(v) if isinstance(v, bool) else v for v in value] if plan[4] else value
 
 
-def _list_in_dict_field(value: list, plan: tuple[bool, ...]) -> Any:
+def _list_in_dict_field(value: list[Any], plan: tuple[bool, ...]) -> Any:
     # pydantic 1 ran dict(value): [] -> {} (an empty map some JSON encoders write as an array) and
     # a list of pairs -> a dict. Anything dict() refuses is left to fail. A list that is already a
     # valid list[str] for a `list[str] | dict` field stays a list: pydantic 1 tried list[str] first,
@@ -121,12 +121,12 @@ def _list_in_dict_field(value: list, plan: tuple[bool, ...]) -> Any:
         return value
 
 
-def _list_value(value: list, plan: tuple[bool, ...]) -> Any:
+def _list_value(value: list[Any], plan: tuple[bool, ...]) -> Any:
     # Both steps, in pydantic 1's order; neither short-circuits the other.
     return _list_in_dict_field(_bools_in_str_list(value, plan), plan)
 
 
-def _bools_in_str_dict(value: dict, plan: tuple[bool, ...]) -> Any:
+def _bools_in_str_dict(value: dict[Any, Any], plan: tuple[bool, ...]) -> Any:
     # dict[..., str]: pydantic 1 coerced each value like a str field (Kong's querystring holds
     # `true` for a flag parameter with no value).
     return {k: str(v) if isinstance(v, bool) else v for k, v in value.items()} if plan[3] else value
@@ -215,6 +215,7 @@ class AuthorizationQuery(BaseSchema):
     context: dict[str, Any] | None = Field(default_factory=dict)
     sdk: str | None = None
 
+    @override
     def __repr__(self) -> str:
         return f"({self.user.key}, {self.action}, {self.resource.type})"
 
@@ -222,6 +223,7 @@ class AuthorizationQuery(BaseSchema):
 class BulkAuthorizationQuery(BaseSchema):
     checks: list[AuthorizationQuery]
 
+    @override
     def __repr__(self) -> str:
         return " | ".join([repr(query) for query in self.checks])
 
@@ -259,8 +261,10 @@ class UserPermissionsQuery(BaseSchema):
 
 class AuthorizationResult(BaseSchema):
     allow: bool = False
-    query: dict | None = None
-    debug: dict | None = None
+    # dict[Any, Any] is what a bare dict means to pydantic: a key of any type validates. Not
+    # dict[str, Any], which would answer 422 for the bool keys _list_in_dict_field can produce.
+    query: dict[Any, Any] | None = None
+    debug: dict[Any, Any] | None = None
     result: bool = False  # fallback for older sdks (TODO: remove)
 
 
@@ -270,7 +274,7 @@ class BulkAuthorizationResult(BaseSchema):
 
 class _TenantDetails(BaseSchema):
     key: str
-    attributes: dict = {}
+    attributes: dict[Any, Any] = {}
 
 
 class _ResourceDetails(_TenantDetails):
@@ -400,5 +404,6 @@ class AuthorizedUsersAuthorizationQuery(BaseSchema):
     context: dict[str, Any] | None = Field(default_factory=dict)
     sdk: str | None = None
 
+    @override
     def __repr__(self) -> str:
         return f"({self.action}, {self.resource.type})"

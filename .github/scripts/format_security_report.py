@@ -28,6 +28,7 @@ import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING, Any, cast
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -76,10 +77,17 @@ def _sibling(name: str) -> ModuleType:
     return module
 
 
-scan_report = _sibling("format_scan_report")
-classifier = _sibling("classify_image_cves")
-dependabot = _sibling("check_dependabot_alerts")
-cargo_audit = _sibling("format_cargo_audit")
+if TYPE_CHECKING:
+    # The same modules, imported by name so their functions keep their declared types.
+    import check_dependabot_alerts as dependabot
+    import classify_image_cves as classifier
+    import format_cargo_audit as cargo_audit
+    import format_scan_report as scan_report
+else:
+    scan_report = _sibling("format_scan_report")
+    classifier = _sibling("classify_image_cves")
+    dependabot = _sibling("check_dependabot_alerts")
+    cargo_audit = _sibling("format_cargo_audit")
 
 
 @dataclass
@@ -163,7 +171,7 @@ def _remediation(fixed: str, hint: str = "") -> str:
 # --- Trivy -------------------------------------------------------------------------
 
 
-def _trivy_score(vuln: dict) -> float | None:
+def _trivy_score(vuln: dict[str, Any]) -> float | None:
     """The CVSS base score Trivy carries, preferring the source its severity came from."""
     cvss = vuln.get("CVSS") or {}
     if not isinstance(cvss, dict):
@@ -261,11 +269,13 @@ def _purl_display(purl: str) -> str:
     match = _PURL.match(purl)
     if not match:
         return purl or "?"
+    # `name` takes part in every match; typeshed types any named group as `str | Any`.
+    name = cast("str", match.group("name"))
     version = match.group("version")
-    return f"{match.group('name')}@{version}" if version else match.group("name")
+    return f"{name}@{version}" if version else name
 
 
-def _scout_title(rule: dict) -> str:
+def _scout_title(rule: dict[str, Any]) -> str:
     """First prose line of the rule's help text; Scout's shortDescription is just the id."""
     help_text = (rule.get("help") or {}).get("text") or ""
     for line in help_text.splitlines():
@@ -328,7 +338,7 @@ def scout_source(tag: str, sarif: Path) -> Source:
 # --- Dependabot ------------------------------------------------------------------------
 
 
-def _alert_score(advisory: dict) -> float | None:
+def _alert_score(advisory: dict[str, Any]) -> float | None:
     severities = advisory.get("cvss_severities") or {}
     for key in ("cvss_v4", "cvss_v3"):
         score = _float((severities.get(key) or {}).get("score"))
@@ -372,7 +382,7 @@ def dependabot_source(alerts: Path | None, waived: set[str]) -> tuple[Source, in
                 remediation=_remediation(str(patched or "")),
                 packages=[f"{package.get('name') or '?'} ({package.get('ecosystem') or '?'})"],
                 sources=["Dependabot"],
-                aliases={i for i in (alert.cve_id, alert.ghsa_id) if i},
+                aliases={i for i in (alert.cve_id, alert.ghsa_id) if i is not None},
             )
         )
     return source, waived_count

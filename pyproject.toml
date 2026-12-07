@@ -110,7 +110,7 @@ dev = [
     # lock refresh must not turn the required `pre-commit` check red on its own. Dependabot
     # still proposes each bump, in its own `ty` group (.github/dependabot.yml) so a release
     # that reports new diagnostics fails only that PR; fix what it reports there.
-    "ty==0.0.84",
+    "ty==0.0.113",
 ]
 
 [tool.uv]
@@ -212,7 +212,7 @@ ignore = [
 "horizon/enforcer/schemas.py" = ["ANN202", "ANN401", "D101", "D102", "D205", "D415"]  # PER-20489
 "horizon/enforcer/schemas_kong.py" = ["D101", "D415"]  # PER-20489
 "horizon/enforcer/schemas_v1.py" = ["D101", "D415"]  # PER-20489
-"horizon/enforcer/utils/headers_utils.py" = ["ANN001", "D103"]  # PER-20489
+"horizon/enforcer/utils/headers_utils.py" = ["D103"]  # PER-20489
 "horizon/enforcer/utils/mapping_rules_utils.py" = [  # PER-20489
     "ANN204", "D101", "D102", "D205", "FIX002", "TD002", "TD003",
 ]
@@ -305,7 +305,7 @@ ignore = [
     "ANN001", "ANN201", "D103", "SLF001",
 ]
 "horizon/tests/test_route_auth_audit.py" = [  # PER-20489
-    "ANN001", "ANN201", "ANN202", "ANN204", "D103", "SLF001",
+    "ANN201", "ANN202", "ANN204", "D103", "SLF001",
 ]
 "horizon/tests/test_security_report.py" = [  # PER-20489
     "ANN001", "ANN002", "ANN201", "ANN202", "D103", "SLF001",
@@ -332,18 +332,15 @@ ban-relative-imports = "all"
 python-version = "3.13"
 # "." resolves `horizon` (not installed, see [tool.uv] package = false). horizon/tests has no
 # __init__.py and its modules import each other by basename (from test_enforcer_api import ...),
-# as pytest's prepend import mode allows.
-root = [".", "horizon/tests"]
+# as pytest's prepend import mode allows. .github/scripts is not a package either: its scripts load
+# each other by path, and format_security_report.py imports them by name for ty under
+# TYPE_CHECKING, so their functions keep their types.
+root = [".", "horizon/tests", ".github/scripts"]
 
 [tool.ty.rules]
-# Off by default, and they report nothing here: a name or attribute bound on only some paths, or
-# a `ty: ignore` without a rule, fails instead of slipping in later.
-possibly-unresolved-reference = "error"
-possibly-missing-attribute = "error"
-possibly-missing-import = "error"
-blanket-ignore-comment = "error"
-# A suppression that outlives the error it hid must go.
-unused-ignore-comment = "error"
+# Every rule is an error, including those ty leaves off or at warn by default. A rule set lower
+# than error goes below with its reason.
+all = "error"
 
 [[tool.ty.overrides]]
 # The offline-mode checker runs in its own image (test_offline_mode/Dockerfile), which installs

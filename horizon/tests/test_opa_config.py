@@ -9,7 +9,7 @@ import itertools
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import pytest
 import yaml
@@ -114,8 +114,8 @@ def _configure(monkeypatch, settings: OpaSettings) -> None:
     monkeypatch.setattr(sidecar_config, "OPA_DECISION_LOG_CONSOLE", settings.console)
 
 
-def _expected_config(settings: OpaSettings) -> dict:
-    expected: dict = {}
+def _expected_config(settings: OpaSettings) -> dict[str, Any]:
+    expected: dict[str, Any] = {}
     if settings.decision_logs:
         expected["services"] = {
             "permit_io": {"url": BACKEND_TIER, "credentials": {"bearer": {"token": API_KEY}}},
@@ -145,7 +145,9 @@ def _expected_config(settings: OpaSettings) -> dict:
 
 def _configure_inline_opa_config() -> OpaServerOptions:
     PermitPDP._configure_inline_opa_config()
-    return opal_client_config.INLINE_OPA_CONFIG
+    config = opal_client_config.INLINE_OPA_CONFIG
+    assert isinstance(config, OpaServerOptions)
+    return config
 
 
 @pytest.mark.parametrize("settings", ALL_SETTINGS, ids=lambda settings: settings.id)

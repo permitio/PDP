@@ -32,7 +32,9 @@ def _shipped_value() -> str:
         rf"^ENV PDP_{SETTING}='(.*)'$", (REPO_ROOT / "Dockerfile").read_text(), re.MULTILINE
     )
     assert match is not None, f"Dockerfile no longer sets PDP_{SETTING} as ENV PDP_{SETTING}='...'"
-    return match.group(1)
+    value = match.group(1)
+    assert isinstance(value, str)
+    return value
 
 
 def _load_in_fresh_interpreter(env_value: str) -> subprocess.CompletedProcess[str]:

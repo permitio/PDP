@@ -45,7 +45,7 @@ def _helm() -> str:
     helm = shutil.which("helm")
     if helm is None:
         message = "helm is not on PATH: install Helm to run the chart tests"
-        if os.environ.get("CI"):
+        if os.environ.get("CI", ""):
             pytest.fail(message)
         pytest.skip(message)
     return helm

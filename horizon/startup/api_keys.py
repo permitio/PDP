@@ -1,7 +1,7 @@
 import os
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import requests
 from opal_common.logger import logger
@@ -89,7 +89,7 @@ class EnvApiKeyFetcher:
             # scope, so PDP_ACTIVE_PROJECT and PDP_ORG_API_KEY play no part here.
             api_key = sidecar_config.PROJECT_API_KEY
             scope = self.fetch_scope(api_key)
-            active_project_id = scope.get("project_id") if scope else None
+            active_project_id = scope.get("project_id") if scope is not None else None
             if not active_project_id:
                 msg = (
                     f"PDP_PROJECT_API_KEY is set, but {self.scope_url} returned no "
@@ -113,7 +113,8 @@ class EnvApiKeyFetcher:
             ).get(url=api_key_url)
         )
         try:
-            secret = fetch_with_retry().get("secret")
+            # retry(**config) is typed Any, and so is the JSON it returns.
+            secret = cast("str | None", fetch_with_retry().get("secret"))
         except requests.RequestException as e:
             logger.warning(f"Failed to get Environment API Key: {e}")
             raise
@@ -126,7 +127,7 @@ class EnvApiKeyFetcher:
     def scope_url(self) -> str:
         return f"{self._backend_url}/v2/api-key/scope"
 
-    def fetch_scope(self, api_key: str) -> dict | None:
+    def fetch_scope(self, api_key: str) -> dict[str, Any] | None:
         """Fetches the provided Project/Organization Scope."""
         logger.info("Fetching Scope from control plane: {url}", url=self.scope_url)
         fetch_with_retry = retry(**self._retry_config)(
@@ -147,7 +148,7 @@ _env_api_key: str | None = None
 
 def get_env_api_key() -> str:
     global _env_api_key  # noqa: PLW0603 - fetched from the control plane once per process
-    if not _env_api_key:
+    if _env_api_key is None or _env_api_key == "":
         try:
             _env_api_key = EnvApiKeyFetcher().get_env_api_key_by_level()
         except Exception as e:

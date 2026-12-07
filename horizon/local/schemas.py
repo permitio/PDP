@@ -47,7 +47,7 @@ class ListRoleAssignmentsPDPBody(BaseSchema):
     pagination: ListRoleAssignmentsPagination = Field(..., description="The pagination settings")
 
     @field_serializer("filters")
-    def _omit_unset_filters(self, filters: ListRoleAssignmentsFilters) -> dict:
+    def _omit_unset_filters(self, filters: ListRoleAssignmentsFilters) -> dict[str, Any]:
         # The policy reads an absent filter as "no filter"; a null one is not the same thing.
         return filters.model_dump(exclude_none=True)
 

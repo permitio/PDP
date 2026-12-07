@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import requests
 from opal_common.logger import logger
@@ -78,7 +78,8 @@ class RemoteConfigFetcher:
         logger.info("Fetching PDP config from control plane: {url}", url=self._url)
         fetch_with_retry = retry(**self._retry_config)(self._fetch_config)
         try:
-            return fetch_with_retry()
+            # retry(**config) is typed Any: the config could hold the function to wrap.
+            return cast("RemoteConfig", fetch_with_retry())
         except requests.RequestException:
             logger.warning("Failed to get PDP config from control plane")
             return None

@@ -74,7 +74,7 @@ import sys
 import tomllib
 from collections import Counter
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -178,7 +178,7 @@ ACTION_ORDER = {
 }
 
 
-def classify(finding: dict, pins: AbstractSet[str] = frozenset()) -> str:
+def classify(finding: dict[str, Any], pins: AbstractSet[str] = frozenset()) -> str:
     """Who has to act on this finding.
 
     A Python package with a fix is 'lock' or 'pinned', never 'rebuild', whatever main's uv.lock
@@ -298,7 +298,7 @@ def lock_note(
     )
 
 
-def load_report(report: Path) -> dict:
+def load_report(report: Path) -> dict[str, Any]:
     """Read the Trivy JSON report, refusing to invent an empty one.
 
     Args:
@@ -341,7 +341,7 @@ def load_report(report: Path) -> dict:
     return data
 
 
-def _require_trivy_schema(data: dict, report: Path | str) -> None:
+def _require_trivy_schema(data: dict[str, Any], report: Path | str) -> None:
     """Raise :class:`ReportUnreadableError` unless the report has Trivy's `SchemaVersion`."""
     version = data.get("SchemaVersion")
     if version is None:
@@ -365,7 +365,9 @@ def _require_trivy_schema(data: dict, report: Path | str) -> None:
         raise ReportUnreadableError(msg)
 
 
-def vulnerabilities(data: dict, report: Path | str) -> Iterator[tuple[dict, dict]]:
+def vulnerabilities(
+    data: dict[str, Any], report: Path | str
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
     """Walk `Results[].Vulnerabilities[]`, refusing any other layout.
 
     Trivy's JSON format always writes `"SchemaVersion": 2`, so a report without it - `{}`, a
@@ -421,7 +423,7 @@ def collect(
     report: Path,
     pins: AbstractSet[str] | None = None,
     locked: Mapping[str, AbstractSet[str]] | None = None,
-) -> list[dict]:
+) -> list[dict[str, Any]]:
     """Flatten Trivy's per-target results, de-duplicating on (package, CVE).
 
     Trivy reports one row per affected package, so a single OpenSSL CVE shows up twice
@@ -454,7 +456,7 @@ def collect(
         pins = exact_pins()
     if locked is None:
         locked = locked_versions()
-    findings: dict[tuple[str, str], dict] = {}
+    findings: dict[tuple[str, str], dict[str, Any]] = {}
     for result, vuln in vulnerabilities(data, report):
         pkg = str(vuln.get("PkgName") or "?")
         cve = str(vuln.get("VulnerabilityID") or "?")
@@ -488,7 +490,7 @@ def collect(
     )
 
 
-def severity_counts(findings: list[dict]) -> Counter[str]:
+def severity_counts(findings: list[dict[str, Any]]) -> Counter[str]:
     """Count findings by their actual Trivy severity.
 
     The scan asks Trivy for CRITICAL,HIGH only, but the severity filter is a workflow
@@ -505,7 +507,7 @@ def severity_counts(findings: list[dict]) -> Counter[str]:
     return Counter(f["severity"] for f in findings)
 
 
-def severity_breakdown(findings: list[dict]) -> str:
+def severity_breakdown(findings: list[dict[str, Any]]) -> str:
     """Render the severity counts as `3 CRITICAL, 9 HIGH`, worst first."""
     counts = severity_counts(findings)
     order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
@@ -525,7 +527,7 @@ def _cell(text: str) -> str:
     return " ".join(str(text).split()).replace("|", "\\|").replace("`", "'")
 
 
-def _next_steps(by_action: dict[str, list[dict]]) -> list[str]:
+def _next_steps(by_action: dict[str, list[dict[str, Any]]]) -> list[str]:
     """One line per kind of action the findings need, in the order a human acts on them."""
     rebuildable = by_action["rebuild"]
     opa = by_action["permit-opa"]
@@ -577,17 +579,17 @@ def _next_steps(by_action: dict[str, list[dict]]) -> list[str]:
     return steps
 
 
-def _lock_notes(findings: list[dict]) -> list[str]:
+def _lock_notes(findings: list[dict[str, Any]]) -> list[str]:
     """One step per package main's uv.lock holds, naming its locked version."""
     return [f"- {note}." for note in sorted({f["lock_note"] for f in findings if f["lock_note"]})]
 
 
-def _without_lock_note(findings: list[dict]) -> str:
+def _without_lock_note(findings: list[dict[str, Any]]) -> str:
     """The packages main's uv.lock does not hold, comma-separated; '' when there are none."""
     return ", ".join(sorted({_cell(f["pkg"]) for f in findings if not f["lock_note"]}))
 
 
-def render(tag: str, findings: list[dict], verdict: str) -> str:
+def render(tag: str, findings: list[dict[str, Any]], verdict: str) -> str:
     """Render the verdict as Markdown: headline, counts per owner, findings table, next steps.
 
     Args:
@@ -604,7 +606,7 @@ def render(tag: str, findings: list[dict], verdict: str) -> str:
             "No CRITICAL/HIGH findings after applying `.trivyignore.yaml`.\n"
         )
 
-    by_action: dict[str, list[dict]] = {
+    by_action: dict[str, list[dict[str, Any]]] = {
         a: [f for f in findings if f["action"] == a]
         for a in ("rebuild", "permit-opa", "base-digest", "lock", "pinned", "no-fix")
     }

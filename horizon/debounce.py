@@ -346,7 +346,9 @@ class DebouncedTrigger:
                     self._name,
                 )
             finally:
-                if not cancelled:
+                # ty reads `cancelled` here as always False: it misses the CancelledError
+                # handler above, which sets it and re-raises into this finally.
+                if not cancelled:  # ty: ignore[redundant-condition-strict]
                     self._last_dispatched = time.monotonic()
                 self._in_flight = False
                 self._in_flight_since = None

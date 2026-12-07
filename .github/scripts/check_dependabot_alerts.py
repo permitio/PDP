@@ -48,6 +48,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
+from typing import Any, cast
 
 # Exit code for "the alert feed itself is unusable", distinct from "no new alerts".
 EXIT_UNREADABLE_FEED = 2
@@ -182,7 +183,8 @@ def read_feed(source: Path | None) -> str:
         AlertFeedError: The file does not exist, is empty, or nothing was piped in.
     """
     if source is None:
-        raw = sys.stdin.read()
+        # typeshed types sys.stdin as `TextIO | Any`: it is None when no stdin is attached.
+        raw = cast("str", sys.stdin.read())
         if not raw.strip():
             msg = (
                 "No alert JSON on stdin. Pass --alerts PATH, or pipe the output of "
@@ -206,7 +208,7 @@ def read_feed(source: Path | None) -> str:
     return raw
 
 
-def parse_feed(raw: str, origin: str) -> list[dict]:
+def parse_feed(raw: str, origin: str) -> list[dict[str, Any]]:
     """Parse the alerts JSON into a list of alert objects.
 
     Args:
@@ -264,7 +266,7 @@ def _optional_id(value: object) -> str | None:
     return text or None
 
 
-def normalize(entry: dict) -> Alert:
+def normalize(entry: dict[str, Any]) -> Alert:
     """Reduce one raw API alert to an :class:`Alert`.
 
     Args:

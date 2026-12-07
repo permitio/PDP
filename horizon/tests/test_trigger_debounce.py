@@ -22,6 +22,7 @@ tests in ``test_debounce_unit.py`` cover the same state machine directly, with a
 import asyncio
 import time
 from dataclasses import dataclass
+from typing import Any
 from unittest.mock import AsyncMock
 
 import aiohttp
@@ -395,7 +396,7 @@ class UpdaterRoute:
     path: str
     updater: str
     reload: str
-    reload_kwargs: dict
+    reload_kwargs: dict[str, Any]
     disabled_detail: str
 
 
