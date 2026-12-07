@@ -612,7 +612,7 @@ class PermitPDP:
         )
 
     def _fix_data_topics(self) -> list[str]:
-        """This is a worksaround for the following issue.
+        """This is a workaround for the following issue.
 
         Permit backend services use the topic 'policy_data/{client_id}' to configure PDPs and to
         publish data updates. However, opal-server is configured to return DataSourceConfig with the
