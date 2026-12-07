@@ -163,6 +163,10 @@ asyncio_default_fixture_loop_scope = "function"
 # horizon is not installed (package = false above) - the tests import it from the repo root,
 # the way the image runs it from /app.
 pythonpath = ["."]
+# A bare `pytest` collects only the suite. watchdog/tests/test_server.py is the HTTP server the
+# Rust watchdog tests start, not a test module; collecting it warns, and "error" above makes that
+# warning fail the run.
+testpaths = ["horizon/tests"]
 
 [tool.ruff]
 line-length = 100
