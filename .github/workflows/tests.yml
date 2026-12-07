@@ -136,67 +136,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           SHA: ${{ github.sha }}
-        run: |
-          if [ "$EVENT_NAME" = pull_request ]; then
-            BASE=$PR_BASE
-            HEAD=$PR_HEAD
-          else
-            BASE=${PUSH_BEFORE:-}
-            HEAD=$SHA
-          fi
-          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
-            BASE=
-          fi
-          for commit in "$HEAD" ${BASE:+"$BASE"}; do
-            if ! git cat-file -e "${commit}^{commit}" 2>/dev/null; then
-              echo "::error title=Secret scan did not run::Commit ${commit} is not in the" \
-                   "checkout, so there is no range to scan."
-              exit 2
-            fi
-          done
-          if [ -n "$BASE" ]; then
-            LOG_OPTS="${BASE}..${HEAD}"
-            echo "Scanning $(git rev-list --count "$LOG_OPTS") commit(s): ${LOG_OPTS}"
-          else
-            LOG_OPTS="-1 ${HEAD}"
-            echo "No earlier commit to compare with; scanning ${HEAD} alone."
-          fi
-          # The rules come from the base commit, so a pull request cannot add an allowlist entry
-          # for its own secret. A run with no base, or a base that predates the file, reads the
-          # checked-out copy.
-          CONFIG=.gitleaks.toml
-          if [ -n "$BASE" ] && git cat-file -e "${BASE}:.gitleaks.toml" 2>/dev/null; then
-            CONFIG="${RUNNER_TEMP}/gitleaks.toml"
-            git show "${BASE}:.gitleaks.toml" > "$CONFIG"
-          fi
-          rm -f gitleaks-report.json
-          status=0
-          ./gitleaks git --redact --no-banner --log-opts="${LOG_OPTS}" --exit-code 1 \
-            --config "$CONFIG" --report-format json --report-path gitleaks-report.json . || status=$?
-          if ! findings=$(jq -e 'arrays | length' gitleaks-report.json 2>/dev/null); then
-            echo "::error title=Secret scan did not complete::gitleaks exited ${status} without" \
-                 "a readable report. See the log above."
-            exit 2
-          fi
-          if [ "$findings" -gt 0 ]; then
-            # File names come from the pull request, so workflow commands are off while they print.
-            STOP_TOKEN="gitleaks-${GITHUB_RUN_ID}-${RANDOM}"
-            echo "::stop-commands::${STOP_TOKEN}"
-            jq -r '.[] | "\(.RuleID)\t\(.File):\(.StartLine)"' gitleaks-report.json
-            echo "::${STOP_TOKEN}::"
-            echo "::error title=Secret in a new commit::gitleaks found ${findings} secret(s)," \
-                 "listed above with the value redacted. A pushed secret is public: revoke it" \
-                 "first, then remove it from every commit in the range (the scan reads each" \
-                 "commit, not the final diff). A false positive gets a narrow allowlist entry" \
-                 "in .gitleaks.toml, with a comment saying why."
-            exit 1
-          fi
-          if [ "$status" -ne 0 ]; then
-            echo "::error title=Secret scan did not complete::gitleaks exited ${status} but" \
-                 "reported no findings."
-            exit 2
-          fi
-          echo "gitleaks: no secrets in the new commits."
+        run: bash .github/scripts/scan_new_commits.sh
 
   pytests:
     runs-on: ubuntu-24.04
@@ -350,20 +290,7 @@ jobs:
           cache-binary: ${{ github.event_name != 'release' }}
 
       - name: Pre build PDP tests
-        run: |
-          # The permit-opa pin must be the same full SHA in both workflows. Select the step
-          # by repository, not by line shape, so another SHA-pinned checkout can't match.
-          pin() { yq '.jobs[].steps[] | select(.with.repository == "permitio/permit-opa") | .with.ref' "$1"; }
-          t=$(pin .github/workflows/tests.yml); r=$(pin .github/workflows/release.yml)
-          [[ $t =~ ^[0-9a-f]{40}$ && $t == "$r" ]] || {
-            echo "::error::permit-opa must be pinned to the same full SHA in tests.yml ($t) and release.yml ($r)"; exit 1; }
-          echo "next" > permit_pdp_version
-          rm -rf custom
-          mkdir custom
-          build_root="$PWD"
-          cd ./permit-opa
-          # shellcheck disable=SC2035 # find * is intentional: top-level entries have no '-' prefix
-          find * \( -name '*go*' -o -name 'LICENSE.md' \) -print0 | xargs -0 tar -czf "$build_root"/custom/custom_opa.tar.gz --exclude '.*'
+        run: bash .github/scripts/prepare_pdp_build.sh
 
       # The only stage cached across runs. rust_chef reads nothing from the build
       # context (base image, `apk add`, `cargo install`, `rustup`), so it is safe to
@@ -557,16 +484,7 @@ jobs:
 
       - name: Capture PDP container state and logs
         if: ${{ !cancelled() }}
-        run: |
-          filter="label=pdp-tester.permit.io/managed-by=pdp-tester"
-          echo "=== PDP containers (all states) ==="
-          docker ps -a --filter "$filter" --format '{{.Names}}\t{{.Status}}' || true
-          echo ""
-          echo "=== PDP container logs ==="
-          for name in $(docker ps -a --filter "$filter" --format '{{.Names}}'); do
-            echo "--- ${name} ---"
-            docker logs --tail 200 "$name" 2>&1 || true
-          done
+        run: bash .github/scripts/capture_pdp_containers.sh
 
   docker-scout:
     runs-on: ubuntu-24.04
@@ -796,25 +714,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           SCOUT_GATE_OUTCOME: ${{ steps.scout-gate.outcome }}
-        run: |
-          set -euo pipefail
-          # An absent scout-gate.sarif normally means Scout never produced a verdict, and
-          # the formatter is right to call that "unavailable" and set parse_ok=false so the
-          # fail step blocks. The one exception is a gate step that SUCCEEDED and wrote
-          # nothing, which can only mean it found nothing: Scout has already asserted the
-          # image is clean of unwaived critical/high, so an empty SARIF is the honest
-          # stand-in. Every other outcome - failure, skipped, cancelled - leaves the file
-          # absent and the build fails closed.
-          if [ ! -s scout-gate.sarif ] && [ "${SCOUT_GATE_OUTCOME}" = "success" ]; then
-            echo '{"version":"2.1.0","runs":[]}' > scout-gate.sarif
-            echo "::notice title=Docker Scout wrote no SARIF::The Scout gate passed without producing scout-gate.sarif; reporting it as zero findings."
-          fi
-          python3 .github/scripts/format_scan_report.py \
-            --trivy trivy-pr.json \
-            --scout-sarif scout-gate.sarif \
-            --image "${IMAGE}:next" \
-            --out scan-comment.md \
-            --github-output "$GITHUB_OUTPUT" > /dev/null
+        run: bash .github/scripts/format_image_report.sh
 
       # Update-or-create against the marker, so a PR collects one comment that is rewritten
       # on every push rather than a wall of them.
@@ -894,72 +794,7 @@ jobs:
           TOTAL: ${{ steps.report.outputs.total }}
           PARSE_OK: ${{ steps.report.outputs.parse_ok }}
           REPORT_OUTCOME: ${{ steps.report.outcome }}
-        run: |
-          set -uo pipefail
-
-          # FAIL CLOSED. A scanner that crashed, or a report the formatter could not
-          # parse, must never read as clean - a zero-byte report silently classified as
-          # CLEAN is the exact bug this replaces.
-          if [ "${REPORT_OUTCOME}" != "success" ] || [ "${PARSE_OK:-}" != "true" ]; then
-            {
-              echo "## PDP image vulnerability report - the scan did not complete"
-              echo ""
-              echo "Report step outcome: \`${REPORT_OUTCOME}\`. parse_ok: \`${PARSE_OK:-unset}\`."
-              echo ""
-              echo "Failing closed. Check the Trivy scan and Docker Scout steps above:"
-              echo "a missing or unparseable report is not a clean image."
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error title=Image scan did not complete::The vulnerability report could not be produced or parsed, or shows Trivy read no OS packages (outcome=${REPORT_OUTCOME}, parse_ok=${PARSE_OK:-unset}). Failing closed - a scan that did not run is not a clean scan."
-            exit 1
-          fi
-
-          # Same markdown as the PR comment. The formatter already escapes every
-          # scanner-supplied cell, so this is safe to append verbatim.
-          cat scan-comment.md >> "$GITHUB_STEP_SUMMARY"
-
-          # The log copy is not: a CVE title containing `::error::` or `::endgroup::`
-          # would hijack the workflow-command stream and could forge a passing
-          # annotation next to the real failure. ::stop-commands:: with a per-run token
-          # disarms the whole block.
-          STOP_TOKEN="pdp-image-scan-${GITHUB_RUN_ID}-${RANDOM}"
-          echo "::group::PDP image vulnerability report"
-          echo "::stop-commands::${STOP_TOKEN}"
-          cat scan-comment.md
-          echo "::${STOP_TOKEN}::"
-          echo "::endgroup::"
-
-          if [ "${CRITICAL:-0}" -eq 0 ] && [ "${HIGH:-0}" -eq 0 ]; then
-            echo "No unwaived CRITICAL or HIGH findings (${TOTAL:-0} finding(s) reported in total)."
-            exit 0
-          fi
-
-          # One annotation per finding, from both scanners. GitHub caps the annotations
-          # panel near 10, which is why the full table went to the job summary above -
-          # but on a fork PR these annotations and that summary are the ONLY surface.
-          #
-          # `%`, CR and LF are the workflow-command escapes; `,` and `:` are structural
-          # inside a `title=` property, so they get encoded there too. Titles are cut at
-          # 200 characters to stay legible in the checks UI.
-          ESCAPES='
-            def escmsg: tostring | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
-            def escprop: escmsg | gsub(","; "%2C") | gsub(":"; "%3A");
-          '
-          if ! jq -r "${ESCAPES}"'
-            .Results[]? | .Vulnerabilities[]?
-            | select((.Severity // "") | ascii_upcase | . == "CRITICAL" or . == "HIGH")
-            | "::error title=Trivy \((.Severity // "?") | escprop) - \((.PkgName // "?") | escprop)::\((.VulnerabilityID // "?") | escmsg) in \((.PkgName // "?") | escmsg) \((.InstalledVersion // "?") | escmsg) - fixed in \((.FixedVersion // "") | if . == "" then "no fix available" else . end | escmsg) - \((.Title // "") | .[0:200] | escmsg)"
-          ' trivy-pr.json; then
-            echo "::warning title=Trivy annotations unavailable::Could not render per-finding annotations from trivy-pr.json. The full table is in the job summary."
-          fi
-          if [ -s scout-gate.sarif ] && ! jq -r "${ESCAPES}"'
-            .runs[]?.results[]?
-            | "::error title=Docker Scout - \((.ruleId // "?") | escprop)::\((.message.text // "see the report in the job summary") | .[0:200] | escmsg)"
-          ' scout-gate.sarif; then
-            echo "::warning title=Docker Scout annotations unavailable::Could not render per-finding annotations from scout-gate.sarif. The full table is in the job summary."
-          fi
-
-          echo "::error title=Image vulnerability gate::${CRITICAL} CRITICAL and ${HIGH} HIGH unwaived finding(s) in ${IMAGE}:next. Fix by upgrading the package, or - only with a written reachability argument - waive the CVE in BOTH .trivyignore.yaml and .docker/scout/pdp-v2.vex.json. See docs/image-vulnerability-management.md."
-          exit 1
+        run: bash .github/scripts/fail_on_image_findings.sh
 
       - name: Upload SARIF report
         if: ${{ !cancelled() }}
@@ -1215,37 +1050,7 @@ jobs:
           HIGH: ${{ steps.report.outputs.high }}
           PARSE_OK: ${{ steps.report.outputs.parse_ok }}
           REPORT_OUTCOME: ${{ steps.report.outcome }}
-        run: |
-          if [ "${REPORT_OUTCOME}" != success ] || [ "${PARSE_OK:-}" != true ]; then
-            echo "::error title=python audit did not complete::The Trivy report could not be" \
-                 "produced or parsed (outcome=${REPORT_OUTCOME}, parse_ok=${PARSE_OK:-unset})." \
-                 "A scan that did not run is not a clean scan."
-            exit 2
-          fi
-          if ! jq -e 'any(.Results[]? | select(.Type == "uv") | .Packages[]?; .Dev == true)' \
-            trivy-fs.json > /dev/null; then
-            echo "::error title=python audit did not complete::The report has no uv.lock dev" \
-                 "dependencies, so Trivy did not read the whole lockfile."
-            exit 2
-          fi
-          cat python-audit.md >> "$GITHUB_STEP_SUMMARY"
-          # Advisory text is third-party, so workflow commands are off while the report prints.
-          STOP_TOKEN="python-audit-${GITHUB_RUN_ID}-${RANDOM}"
-          echo "::group::python audit report"
-          echo "::stop-commands::${STOP_TOKEN}"
-          cat python-audit.md
-          echo "::${STOP_TOKEN}::"
-          echo "::endgroup::"
-          if [ "${CRITICAL:-0}" -eq 0 ] && [ "${HIGH:-0}" -eq 0 ]; then
-            echo "python audit: no unwaived HIGH or CRITICAL advisories."
-            exit 0
-          fi
-          echo "::error title=python audit::${CRITICAL} CRITICAL and ${HIGH} HIGH unwaived" \
-               "advisories in the Python dependencies; the table is in the job summary." \
-               "Upgrade the package (for uv.lock: uv lock --upgrade-package NAME), or, only" \
-               "with a written reachability argument, waive the CVE in both .trivyignore.yaml" \
-               "and .docker/scout/pdp-v2.vex.json, which the waiver-parity hook keeps in step."
-          exit 1
+        run: bash .github/scripts/fail_on_python_audit.sh
 
   rust-ci:
     name: Rust CI
@@ -1417,17 +1222,7 @@ jobs:
         env:
           PARSE_OK: ${{ steps.report.outputs.parse_ok }}
           VULNERABLE: ${{ steps.report.outputs.vulnerable }}
-        run: |
-          set -euo pipefail
-          if [ "${PARSE_OK:-}" != "true" ]; then
-            echo "::error::cargo audit produced no readable report, or one that scanned no dependencies, so Cargo.lock is UNVERIFIED. The job summary says why."
-            exit 2
-          fi
-          if [ "${VULNERABLE:-0}" -gt 0 ]; then
-            echo "::error::cargo audit found ${VULNERABLE} vulnerable crate(s) in Cargo.lock. See the job summary. Upgrade the crate (cargo update -p NAME), or - only with a written reachability argument - ignore the advisory in .cargo/audit.toml, on its own line ending in '# <reason>; expires YYYY-MM-DD'."
-            exit 1
-          fi
-          echo "cargo audit: no vulnerable crates in Cargo.lock."
+        run: bash .github/scripts/fail_on_cargo_audit.sh
 
   # Checks Cargo.lock against deny.toml: RustSec advisories (unsound and yanked crates and
   # unmaintained direct dependencies fail here, where cargo audit only warns), a license
@@ -1483,19 +1278,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          charts=false
-          if [ "$EVENT_NAME" = pull_request ]; then
-            git fetch --no-tags --depth=1 origin "$BASE_SHA"
-            changed=$(git diff --name-only "$BASE_SHA" HEAD -- charts/pdp)
-            if [ -n "$changed" ]; then
-              charts=true
-              printf 'Changed under charts/pdp:\n%s\n' "$changed"
-            fi
-          fi
-          echo "charts=$charts"
-          echo "charts=$charts" >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/check_charts_changed.sh
 
   # Installs the chart into a kind cluster with the image this PR built, so the chart is tested
   # against the code in the PR rather than the published `latest` image.
@@ -1589,47 +1372,4 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
           CHARTS_CHANGED: ${{ needs.changes.outputs.charts }}
-        run: |
-          set -euo pipefail
-          gates=(changes pre-commit gitleaks pytests build-pdp-image pdp-tester docker-scout
-            dependency-review python-audit rust-ci cargo-audit cargo-deny helm_test)
-          unchecked=$(jq -r 'keys - $ARGS.positional | join(" ")' --args "${gates[@]}" <<<"$NEEDS")
-          if [ -n "$unchecked" ]; then
-            echo "::error::CI needs '$unchecked' but does not check it. Add it to gates."
-            exit 1
-          fi
-          changes_result=$(jq -r '.changes.result // "missing"' <<<"$NEEDS")
-          if [ "$changes_result" = success ] && [ "$CHARTS_CHANGED" != true ] &&
-            [ "$CHARTS_CHANGED" != false ]; then
-            echo "::error::changes succeeded with charts='$CHARTS_CHANGED', not true or false."
-            exit 1
-          fi
-          dependency_review_expected=false
-          helm_test_expected=false
-          if [ "$EVENT_NAME" = pull_request ]; then
-            dependency_review_expected=true
-            if [ "$CHARTS_CHANGED" = true ]; then
-              helm_test_expected=true
-            fi
-          fi
-          failed=0
-          for gate in "${gates[@]}"; do
-            result=$(jq -r --arg gate "$gate" '.[$gate].result // "missing"' <<<"$NEEDS")
-            expected=true
-            case "$gate" in
-              dependency-review) expected=$dependency_review_expected ;;
-              helm_test) expected=$helm_test_expected ;;
-            esac
-            if [ "$result" = success ]; then
-              continue
-            fi
-            if [ "$result" = skipped ] && [ "$expected" = false ]; then
-              continue
-            fi
-            echo "::error::$gate finished as '$result'; expected it to run: $expected."
-            failed=1
-          done
-          if [ "$failed" -ne 0 ]; then
-            exit 1
-          fi
-          echo "Every PR gate passed."
+        run: bash .github/scripts/check_needed_jobs.sh

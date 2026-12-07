@@ -86,6 +86,15 @@ jobs:
       # hoisting it here is the only correct way to gate on its presence.
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
     steps:
+      # Only for the payload script below. The no-webhook path stays a checkout-free no-op.
+      - name: Checkout
+        if: ${{ env.SLACK_WEBHOOK_URL != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The script escapes the caller's text for Slack and the encoder escapes it for JSON: a
+      # CVE title needs both.
       - name: Build Slack payload
         if: ${{ env.SLACK_WEBHOOK_URL != '' }}
         env:
@@ -95,66 +104,7 @@ jobs:
           DETAILS_URL: ${{ inputs.details_url }}
           MESSAGE: ${{ inputs.message }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-
-          if [ -n "$MESSAGE" ]; then
-            jq -n --arg text "$MESSAGE" '{text: $text}' > "$RUNNER_TEMP/slack-payload.json"
-            exit 0
-          fi
-
-          # Slack mrkdwn escaping. jq solves JSON escaping, which is a different
-          # problem — a CVE title needs both.
-          slack_escape() {
-            local s=$1
-            # Order is load-bearing: & FIRST, or &lt; becomes &amp;lt; and renders
-            # literally. Escaping < and > also neutralizes <!channel>-style
-            # mention tokens and stops text from splitting a <url|label> link.
-            s=${s//&/&amp;}
-            s=${s//</&lt;}
-            s=${s//>/&gt;}
-            # Slack has no entity for the <url|label> separator; swap it for a
-            # box-drawing lookalike (U+2502).
-            s=${s//|/│}
-            printf '%s' "$s"
-          }
-
-          case "$STATUS" in
-            ok) label="clean" ;;
-            warn) label="needs attention" ;;
-            fail) label="failed" ;;
-            *)
-              echo "::error::notify-slack: status must be one of ok|warn|fail, got '$STATUS'." >&2
-              exit 1
-              ;;
-          esac
-
-          url=${DETAILS_URL:-}
-          if [ -z "$url" ]; then
-            url="$RUN_URL"
-          fi
-          case "$url" in
-            http://*|https://*) ;;
-            *)
-              echo "::error::notify-slack: details_url must be an http(s) URL, got '$url'." >&2
-              exit 1
-              ;;
-          esac
-          # A URL is escaped differently from text: <, > and | must be
-          # percent-encoded (they are legal-ish in a URL but terminate a Slack
-          # link), and only then is & turned into its entity.
-          url=${url//</%3C}
-          url=${url//>/%3E}
-          url=${url//|/%7C}
-          url=${url//&/&amp;}
-
-          summary_text=$(slack_escape "$SUMMARY")
-          # A summary that already ends in a full stop must not produce "..".
-          summary_text=${summary_text%.}
-          line="permitio/PDP $(slack_escape "$SUBJECT"): $label. ${summary_text}. $url"
-
-          # jq guarantees valid JSON regardless of the characters in the text.
-          jq -n --arg text "$line" '{text: $text}' > "$RUNNER_TEMP/slack-payload.json"
+        run: python3 .github/scripts/build_slack_payload.py --out "$RUNNER_TEMP/slack-payload.json"
 
       - name: Send Slack notification
         id: send

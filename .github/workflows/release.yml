@@ -56,24 +56,7 @@ jobs:
           # Through env, not `${{ }}` in the script: the tag is text whoever cuts the release
           # chose, and interpolating it into a shell body is a template-injection sink.
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          set -euo pipefail
-          if ! [[ "$RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-(rc|beta)\.?[0-9]+)?$ ]]; then
-            echo "::error::Release tag '${RELEASE_TAG}' is not semver (X.Y.Z, optionally -rcN or -betaN); nothing was built or published."
-            exit 1
-          fi
-          # Docker's own tag grammar. The tag becomes part of a registry reference, so fail
-          # here, with a reason, rather than in skopeo with an opaque one.
-          if ! [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
-            echo "::error::Release tag '${RELEASE_TAG}' is not a valid Docker tag; nothing was built or published."
-            exit 1
-          fi
-          # The environment's tag policy narrows which tags can publish, but it is a glob that
-          # matches any string of digits and dots. Only this check keeps the commit on main.
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::Release tag '${RELEASE_TAG}' points at ${GITHUB_SHA}, which is not on main; nothing was built or published."
-            exit 1
-          fi
+        run: bash .github/scripts/check_release_tag.sh
 
   pdp-tests:
     needs: check-release
@@ -290,35 +273,7 @@ jobs:
         id: extract
         env:
           ARCH: ${{ matrix.arch }}
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/pdp-image.oci.tar"
-          raw="$(skopeo inspect --raw "oci-archive:${archive}")"
-          # The attestation filter is load-bearing. buildx attaches one attestation
-          # manifest per platform; they are not images and Trivy fails confusingly on them.
-          # They carry `.platform.architecture == "unknown"`, so the os/arch selector
-          # already excludes them - the annotation check is the second lock, for the day
-          # buildx stamps a real architecture on an attestation.
-          digests="$(printf '%s' "$raw" | jq -r --arg arch "$ARCH" '
-            [ .manifests[]?
-              | select(.platform.os == "linux" and .platform.architecture == $arch)
-              | select((.annotations["vnd.docker.reference.type"] // "") != "attestation-manifest")
-              | .digest ]
-            | unique | .[]')"
-          count="$(printf '%s' "$digests" | grep -c . || true)"
-          if [ "$count" -ne 1 ]; then
-            echo "::error::Expected exactly one linux/${ARCH} image in the release archive, found ${count}. The build did not produce the multi-platform index this job assumes; the raw index is in the step log. Refusing to report a release as scanned when it was not."
-            printf 'raw index:\n%s\n' "$raw" >&2
-            exit 1
-          fi
-          # Trivy-action has no `platform` input, so the platform is selected HERE, into a
-          # single-platform archive Trivy can read unambiguously.
-          out="${RUNNER_TEMP}/pdp-${ARCH}.docker.tar"
-          skopeo copy --quiet --override-os linux --override-arch "$ARCH" \
-            "oci-archive:${archive}" "docker-archive:${out}:${IMAGE}:release-scan"
-          echo "input=${out}" >> "$GITHUB_OUTPUT"
-          echo "digest=${digests}" >> "$GITHUB_OUTPUT"
-          echo "linux/${ARCH} image in the release archive: ${digests}"
+        run: bash .github/scripts/extract_release_image.sh
 
       # Same severity / vuln-type / trivyignore / ignore-unfixed settings as the PR gate in
       # tests.yml, so the two cannot disagree about what counts as a finding. The one
@@ -460,29 +415,7 @@ jobs:
           REPORT_JSON: trivy-release-${{ matrix.arch }}.json
           SCOUT_SARIF: scout-release-${{ matrix.arch }}.sarif
           SCOUT_OUTCOME: ${{ steps.scout.outcome }}
-        run: |
-          set -euo pipefail
-          if [ -z "${DIGEST:-}" ]; then
-            echo "::error::No linux/${ARCH} image was extracted, so nothing was scanned. See the extract step above."
-            exit 1
-          fi
-          # Scout writes no SARIF when it finds nothing. After a SUCCESSFUL scan that can
-          # only mean zero findings, so an empty SARIF is the honest stand-in; after any other
-          # outcome the file stays absent, the formatter renders "unavailable" and sets
-          # parse_ok=false, and the fail step blocks the release.
-          if [ ! -s "$SCOUT_SARIF" ] && [ "$SCOUT_OUTCOME" = "success" ]; then
-            echo '{"version":"2.1.0","runs":[]}' > "$SCOUT_SARIF"
-          fi
-          # The formatter always exits 0 by design - never gate on its exit code. It
-          # writes critical/high/total/parse_ok to $GITHUB_OUTPUT, and the fail step
-          # below is what turns those into a red job.
-          python3 .github/scripts/format_scan_report.py \
-            --trivy "$REPORT_JSON" \
-            --scout-sarif "$SCOUT_SARIF" \
-            --image "${IMAGE}:${RELEASE_TAG} linux/${ARCH} (${DIGEST})" \
-            --out scan-report.md \
-            --github-output "$GITHUB_OUTPUT" > /dev/null
-          cat scan-report.md >> "$GITHUB_STEP_SUMMARY"
+        run: bash .github/scripts/render_release_scan_report.sh
 
       - name: Upload raw scan report
         if: ${{ !cancelled() }}
@@ -507,21 +440,7 @@ jobs:
           PARSE_OK: ${{ steps.report.outputs.parse_ok }}
           CRITICAL: ${{ steps.report.outputs.critical }}
           HIGH: ${{ steps.report.outputs.high }}
-        run: |
-          set -euo pipefail
-          if [ -z "${PARSE_OK:-}" ]; then
-            echo "::error::linux/${ARCH}: no scan report was produced, so this release image is UNVERIFIED and will not be published. An earlier step in this job failed - fix that rather than re-running past it."
-            exit 1
-          fi
-          if [ "$PARSE_OK" != "true" ]; then
-            echo "::error::linux/${ARCH}: the Trivy or Docker Scout report for ${DIGEST} is missing, could not be parsed, or shows Trivy read no OS packages. Treating such a report as clean is how a zero-byte file ships a vulnerable image; see the job summary."
-            exit 1
-          fi
-          if [ "${CRITICAL:-0}" -ne 0 ] || [ "${HIGH:-0}" -ne 0 ]; then
-            echo "::error::linux/${ARCH}: ${DIGEST} has ${CRITICAL} CRITICAL / ${HIGH} HIGH findings. NOTHING was published. Fix and cut a new release, or waive in .trivyignore.yaml AND .docker/scout/pdp-v2.vex.json."
-            exit 1
-          fi
-          echo "linux/${ARCH}: ${DIGEST} has no unwaived CRITICAL/HIGH findings."
+        run: bash .github/scripts/fail_on_release_findings.sh
 
   # PUBLISH: the ONLY job that can push to Docker Hub, and it runs no build code - it
   # downloads the scanned archive and copies it, byte for byte, to the registry.
@@ -575,24 +494,7 @@ jobs:
           path: ${{ runner.temp }}/sbom
 
       - name: Check the tooling and the SBOMs
-        run: |
-          set -euo pipefail
-          # skopeo ships on ubuntu-24.04 runner images. If an image update drops it, say so.
-          skopeo --version || {
-            echo "::error::skopeo is not available on this runner, so the release cannot be published. It is preinstalled on GitHub's ubuntu-24.04 image - check runs-on."
-            exit 1
-          }
-          # The SBOM attest steps run after the push. Check here what they would refuse (a
-          # missing file, more than 16 MiB, not CycloneDX), so that fails with nothing published.
-          for arch in amd64 arm64; do
-            sbom="${RUNNER_TEMP}/sbom/pdp-sbom-${arch}.cdx.json"
-            if ! [ -s "$sbom" ] || [ "$(stat -c %s "$sbom")" -gt 16777216 ] \
-              || ! jq -e '.bomFormat == "CycloneDX" and (.serialNumber | type == "string")
-                          and (.specVersion | type == "string")' "$sbom" > /dev/null; then
-              echo "::error::The linux/${arch} SBOM is missing, larger than 16 MiB or not a CycloneDX document; nothing was published."
-              exit 1
-            fi
-          done
+        run: bash .github/scripts/check_publish_tooling.sh
 
       # OIDC: the subject here is `repo:permitio/PDP:environment:dockerhub-release`, which
       # the connection's push ruleset matches. If the exchange fails, Docker Home -> the
@@ -612,64 +514,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           PRERELEASE: ${{ github.event.release.prerelease }}
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/pdp-image.oci.tar"
-          repo="${REGISTRY}/${IMAGE}"
-          # Fail before any copy if the login left nothing skopeo can read, instead of
-          # surfacing as an anonymous-push 401 halfway through.
-          skopeo login --get-login docker.io > /dev/null || {
-            echo "::error::The Docker Hub login produced no credentials skopeo can read; nothing was published."
-            exit 1
-          }
-          # The per-platform digests the SBOM attestations and the verify job name, read before
-          # any push so a malformed archive stops here with nothing published.
-          platform_digest() {
-            skopeo inspect --raw "oci-archive:${archive}" | jq -r --arg arch "$1" '
-              [ .manifests[]?
-                | select(.platform.os == "linux" and .platform.architecture == $arch)
-                | select((.annotations["vnd.docker.reference.type"] // "") != "attestation-manifest")
-                | .digest ]
-              | unique | .[]'
-          }
-          amd64_digest="$(platform_digest amd64)"
-          arm64_digest="$(platform_digest arm64)"
-          for digest in "$amd64_digest" "$arm64_digest"; do
-            if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "::error::Expected one sha256 digest per platform in the archive, got '${digest}'; nothing was published."
-              exit 1
-            fi
-          done
-          # --all: the whole multi-platform index, both platforms and their attestations.
-          # --preserve-digests: refuse rather than let any manifest be rewritten in transit,
-          # so the digests the scan job reported are the digests customers pull.
-          publish() {
-            skopeo copy --all --preserve-digests --retry-times 3 \
-              "oci-archive:${archive}" "docker://${repo}:$1"
-          }
-          publish "$RELEASE_TAG"
-          # Pre-releases get their own tag only; an official release also moves `latest`.
-          if [ "$PRERELEASE" != "true" ]; then
-            publish latest
-          fi
-          # Prove the registry now serves the index that was scanned.
-          want="$(skopeo inspect --raw "oci-archive:${archive}" | sha256sum | cut -d' ' -f1)"
-          got="$(skopeo inspect --raw "docker://${repo}:${RELEASE_TAG}" | sha256sum | cut -d' ' -f1)"
-          if [ "$want" != "$got" ]; then
-            echo "::error::${repo}:${RELEASE_TAG} resolves to sha256:${got}, not the scanned index sha256:${want}."
-            exit 1
-          fi
-          {
-            echo "index_digest=sha256:${want}"
-            echo "amd64_digest=${amd64_digest}"
-            echo "arm64_digest=${arm64_digest}"
-          } >> "$GITHUB_OUTPUT"
-          {
-            echo "### Published \`${repo}:${RELEASE_TAG}\`"
-            echo
-            echo "Index digest \`sha256:${want}\` - identical to the archive scan-pdp-release scanned."
-            if [ "$PRERELEASE" != "true" ]; then echo; echo "\`latest\` moved to the same index."; fi
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: bash .github/scripts/publish_to_docker_hub.sh
 
       # Build provenance for the index digest. With no predicate or SBOM input, actions/attest
       # writes a SLSA build provenance attestation. push-to-registry also stores it on Docker Hub.

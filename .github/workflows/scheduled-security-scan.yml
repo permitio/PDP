@@ -98,38 +98,18 @@ jobs:
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
     steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Resolve which published tags to scan
         id: pick
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAGS: ${{ inputs.tags }}
           REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [ -n "${INPUT_TAGS:-}" ]; then
-            tags="$INPUT_TAGS"
-          else
-            # `latest` is what an unpinned `docker pull` gets. The newest non-prerelease
-            # release tag is what a customer who pinned a version is running, and once a
-            # newer release ships it is no longer `latest`, so scanning only `latest`
-            # would miss it.
-            newest="$(gh release list --repo "$REPO" --limit 30 \
-                        --exclude-drafts --exclude-pre-releases \
-                        --json tagName --jq '.[0].tagName // empty')"
-            tags="latest ${newest}"
-          fi
-          # `read -a` splits on IFS without glob-expanding, which leaving $tags unquoted
-          # would do. `sed '/^$/d'` drops the empty field present when the repo has no
-          # non-prerelease release yet (newest="").
-          read -r -a tag_list <<< "$tags"
-          matrix="$(printf '%s\n' "${tag_list[@]}" | sed '/^$/d' \
-                      | sort -u | jq -R . | jq -cs '{tag: .}')"
-          if [ "$(printf '%s' "$matrix" | jq -r '.tag | length')" -eq 0 ]; then
-            echo "::error::no tags resolved to scan"
-            exit 1
-          fi
-          echo "Scanning: $tags"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/resolve_scan_tags.sh
 
   scan:
     needs: resolve-tags
@@ -434,20 +414,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # --paginate merges the pages into one JSON array, which is what the scripts
-          # expect. Without it a repo with more than 100 open alerts silently reports
-          # only the first page.
-          if ! gh api --paginate \
-                 "repos/${REPO}/dependabot/alerts?state=open&per_page=100" \
-                 > dependabot-alerts.json; then
-            echo "::error::Could not read Dependabot alerts for ${REPO}. A 403 here means" \
-                 "GITHUB_TOKEN lacks 'vulnerability-alerts: read' - check that this" \
-                 "workflow's permissions block still grants it and that GitHub Advanced" \
-                 "Security/Dependabot alerts are enabled on the repo." >&2
-            exit 1
-          fi
+        run: bash .github/scripts/fetch_dependabot_alerts.sh dependabot-alerts.json
 
       # Exits 2 when the feed is unreadable - a scan that did not complete - and 0 whatever
       # the alerts say. The log lists the unwaived critical/high backlog.
@@ -516,35 +483,7 @@ jobs:
           MATRIX: ${{ needs.resolve-tags.outputs.matrix }}
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          # One --trivy per tag that was MEANT to be scanned, so a leg that uploaded nothing
-          # reads as "did not complete" instead of disappearing from the message.
-          trivy_args=()
-          while IFS= read -r tag; do
-            trivy_args+=(--trivy "${tag}=reports/trivy-${tag}.json")
-          done < <(printf '%s' "$MATRIX" | jq -r '.tag[]?')
-
-          uv run --no-project --with pyyaml==6.0.3 \
-            python .github/scripts/format_security_report.py \
-            --repo "$REPO" \
-            --run-url "$RUN_URL" \
-            "${trivy_args[@]}" \
-            --scout "latest=reports/scout-latest-gate.sarif" \
-            --cargo reports/cargo-audit.json \
-            --dependabot reports/dependabot-alerts.json \
-            --out security-report.txt \
-            --headline-out security-report-headline.txt \
-            --github-output "$GITHUB_OUTPUT"
-
-          cat security-report.txt >> "$GITHUB_STEP_SUMMARY"
-          # Random heredoc delimiters: the message carries third-party text (CVE titles,
-          # package names), and a fixed delimiter appearing inside it could forge outputs.
-          delim="PDP_REPORT_$(openssl rand -hex 16)"
-          {
-            printf 'headline=%s\n' "$(cat security-report-headline.txt)"
-            printf 'message<<%s\n%s\n%s\n' "$delim" "$(cat security-report.txt)" "$delim"
-          } >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/build_security_report.sh
 
       - name: Record the report status
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

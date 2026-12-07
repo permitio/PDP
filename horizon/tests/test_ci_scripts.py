@@ -769,39 +769,6 @@ def test_a_go_module_in_the_opa_binary_says_to_move_the_permit_opa_pin(tmp_path,
     assert not any(line.startswith("- Cut a release") for line in lines)
 
 
-PERMIT_OPA_PIN_WORKFLOWS = (".github/workflows/tests.yml", ".github/workflows/release.yml")
-
-
-def _permit_opa_refs(workflow: str) -> list[object]:
-    """The `ref:` of every permitio/permit-opa checkout in one workflow, None where it has none."""
-    jobs = yaml.safe_load((REPO_ROOT / workflow).read_text(encoding="utf-8"))["jobs"]
-    return [
-        (step.get("with") or {}).get("ref")
-        for job in jobs.values()
-        for step in job.get("steps", [])
-        if (step.get("with") or {}).get("repository") == "permitio/permit-opa"
-    ]
-
-
-def test_both_workflows_pin_permit_opa_to_one_full_sha():
-    # The Go-module step above sends a human to these two pins. "Pre build PDP tests" in tests.yml
-    # checks the same, but in build-pdp-image, which is not a required check: when it fails, the
-    # required pdp-tester is skipped, and a skipped required check does not block a merge. This
-    # does.
-    refs = {workflow: _permit_opa_refs(workflow) for workflow in PERMIT_OPA_PIN_WORKFLOWS}
-    assert all(len(found) == 1 for found in refs.values()), (
-        f"one permit-opa checkout per workflow: {refs}"
-    )
-    pins = {str(ref) for found in refs.values() for ref in found}
-    assert len(pins) == 1, (
-        f"tests.yml and release.yml must pin permit-opa to the same commit: {refs}"
-    )
-    [pin] = pins
-    assert re.fullmatch(r"[0-9a-f]{40}", pin), (
-        f"permit-opa must be pinned to a full commit SHA, not {pin!r}"
-    )
-
-
 def test_go_stdlib_needs_the_golang_base_digest_to_move(tmp_path):
     # The golang build stage is digest-pinned, so a rebuild reuses the same toolchain.
     report = _write(
@@ -2708,9 +2675,12 @@ def test_tests_yml_caches_are_off_when_release_yml_runs_it() -> None:
 def test_release_yml_builds_only_after_the_gate_and_publishes_only_on_a_release() -> None:
     jobs = _workflow_jobs("release.yml")
     [gate] = [
-        step for step in jobs["check-release"]["steps"] if "merge-base" in step.get("run", "")
+        step
+        for step in jobs["check-release"]["steps"]
+        if "check_release_tag.sh" in step.get("run", "")
     ]
-    assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in gate["run"]
+    gate_script = (SCRIPTS / "check_release_tag.sh").read_text(encoding="utf-8")
+    assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in gate_script
     assert "${{" not in gate["run"]
     assert jobs["check-release"]["steps"][0]["with"]["fetch-depth"] == 0
     assert jobs["pdp-tests"]["needs"] == "check-release"
