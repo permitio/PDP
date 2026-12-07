@@ -652,12 +652,18 @@ def test_python_audit_fails_on_a_high_advisory(tmp_path: Path) -> None:
         pytest.param({}, 2, id="no-readable-report"),
         pytest.param({"PARSE_OK": "true", "VULNERABLE": "3"}, 1, id="vulnerable-crates"),
         pytest.param({"PARSE_OK": "true", "VULNERABLE": "0"}, 0, id="clean"),
+        pytest.param({"PARSE_OK": "true", "VULNERABLE": ""}, 2, id="empty-count"),
+        pytest.param({"PARSE_OK": "true", "VULNERABLE": "x"}, 2, id="non-integer-count"),
+        pytest.param({"PARSE_OK": "true", "VULNERABLE": "-1"}, 2, id="negative-count"),
+        pytest.param({"PARSE_OK": "true"}, 2, id="unset-count"),
     ],
 )
 def test_cargo_audit_gate(tmp_path: Path, extra: dict[str, str], code: int) -> None:
-    """The cargo audit gate fails closed on no report and on vulnerable crates."""
+    """The cargo audit gate fails closed on no report, on a bad count and on vulnerable crates."""
     result = _run("fail_on_cargo_audit.sh", tmp_path, _env(tmp_path, **extra))
     assert result.returncode == code, result.stdout + result.stderr
+    if code == 2:
+        assert "::error::" in result.stdout + result.stderr, result.stdout + result.stderr
 
 
 # ------------------------------ check_charts_changed.sh
