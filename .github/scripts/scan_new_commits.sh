@@ -34,18 +34,29 @@ else
   LOG_OPTS="-1 ${HEAD}"
   echo "No earlier commit to compare with; scanning ${HEAD} alone."
 fi
-# The rules come from the base commit, so a pull request cannot add an allowlist entry
-# for its own secret. A run with no base, or a base that predates the file, reads the
-# checked-out copy.
+# A pull request must not be able to exempt its own secret, so every exemption comes from
+# the base commit. The rules in .gitleaks.toml are the base's; a run with no base, or a base
+# that predates the file, reads the checked-out copy.
 CONFIG=.gitleaks.toml
 if [ -n "$BASE" ] && git cat-file -e "${BASE}:.gitleaks.toml" 2>/dev/null; then
   CONFIG="${RUNNER_TEMP}/gitleaks.toml"
   git show "${BASE}:.gitleaks.toml" >"$CONFIG"
 fi
+# gitleaks also skips every fingerprint listed in the checkout's .gitleaksignore, whatever
+# --gitleaks-ignore-path says, so the base's copy replaces it (or it goes when the base has
+# none); a run with no base keeps it. --ignore-gitleaks-allow keeps a `gitleaks:allow`
+# comment from hiding its line.
+if [ -n "$BASE" ]; then
+  rm -rf .gitleaksignore
+  if git cat-file -e "${BASE}:.gitleaksignore" 2>/dev/null; then
+    git show "${BASE}:.gitleaksignore" >.gitleaksignore
+  fi
+fi
 rm -f gitleaks-report.json
 status=0
-./gitleaks git --redact --no-banner --log-opts="${LOG_OPTS}" --exit-code 1 \
-  --config "$CONFIG" --report-format json --report-path gitleaks-report.json . || status=$?
+./gitleaks git --redact --no-banner --ignore-gitleaks-allow --log-opts="${LOG_OPTS}" \
+  --exit-code 1 --config "$CONFIG" --report-format json --report-path gitleaks-report.json . ||
+  status=$?
 if ! findings=$(jq -e 'arrays | length' gitleaks-report.json 2>/dev/null); then
   echo "::error title=Secret scan did not complete::gitleaks exited ${status} without" \
     "a readable report. See the log above."

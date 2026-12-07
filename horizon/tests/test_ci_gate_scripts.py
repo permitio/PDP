@@ -105,15 +105,47 @@ def _init_repo(path: Path, env: dict[str, str]) -> None:
 
 # ------------------------------ scan_new_commits.sh
 
+# Records its arguments, the config it was given and the .gitleaksignore it would load from the
+# checkout, so a test can check what the real gitleaks would have read.
 GITLEAKS_FAKE = """\
+printf '%s\\n' "$@" > "$RUNNER_TEMP/gitleaks-argv"
 report=""
+config=""
 while [ $# -gt 0 ]; do
-  if [ "$1" = --report-path ]; then report=$2; fi
+  case "$1" in
+    --report-path) report=$2 ;;
+    --config) config=$2 ;;
+  esac
   shift
 done
+if [ -f "$config" ]; then cp "$config" "$RUNNER_TEMP/gitleaks-config-read"; fi
+if [ -f .gitleaksignore ]; then cp .gitleaksignore "$RUNNER_TEMP/gitleaksignore-read"; fi
 printf '%s' "$FAKE_GITLEAKS_REPORT" > "$report"
 exit "${FAKE_GITLEAKS_EXIT:-0}"
 """
+
+
+def _gitleaks_argv(env: dict[str, str]) -> list[str]:
+    """Return the arguments the fake gitleaks was called with, one per item."""
+    argv = Path(env["RUNNER_TEMP"]) / "gitleaks-argv"
+    return argv.read_text(encoding="utf-8").splitlines()
+
+
+def _read_by_gitleaks(env: dict[str, str], name: str) -> str | None:
+    """Return a file the fake gitleaks copied as it ran, or None if there was none to copy."""
+    path = Path(env["RUNNER_TEMP"]) / name
+    return path.read_text(encoding="utf-8") if path.exists() else None
+
+
+def _pull_request(env: dict[str, str], base: str, head: str) -> dict[str, str]:
+    """Return env as the gitleaks step sees it for a pull request from base to head."""
+    return env | {
+        "EVENT_NAME": "pull_request",
+        "PR_BASE": base,
+        "PR_HEAD": head,
+        "SHA": head,
+        "FAKE_GITLEAKS_REPORT": "[]",
+    }
 
 
 @pytest.fixture
@@ -138,6 +170,7 @@ def test_scan_pull_request_scans_the_base_to_head_range(
     result = _run("scan_new_commits.sh", repo, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"Scanning 1 commit(s): {base}..{head}" in result.stdout
+    assert f"--log-opts={base}..{head}" in _gitleaks_argv(env)
     assert "gitleaks: no secrets in the new commits." in result.stdout
 
 
@@ -151,6 +184,59 @@ def test_scan_push_creating_a_branch_scans_the_head_alone(
     result = _run("scan_new_commits.sh", repo, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"No earlier commit to compare with; scanning {head} alone." in result.stdout
+    assert f"--log-opts=-1 {head}" in _gitleaks_argv(env)
+
+
+def test_scan_redacts_findings_and_does_not_honour_inline_allow_comments(
+    scan_repo: tuple[Path, dict[str, str], str, str],
+) -> None:
+    """The public log never shows a secret, and gitleaks:allow on a line does not hide it."""
+    repo, env, base, head = scan_repo
+    env = _pull_request(env, base, head)
+    result = _run("scan_new_commits.sh", repo, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    argv = _gitleaks_argv(env)
+    assert "--redact" in argv
+    assert "--ignore-gitleaks-allow" in argv
+    assert not {"--verbose", "-v"} & set(argv)
+
+
+def test_scan_reads_the_rules_from_the_base_commit(
+    scan_repo: tuple[Path, dict[str, str], str, str],
+) -> None:
+    """A pull request that edits .gitleaks.toml is scanned with the base's rules."""
+    repo, env, _, _ = scan_repo
+    base = _commit(repo, ".gitleaks.toml", "# base rules\n", env)
+    head = _commit(repo, ".gitleaks.toml", "# rules the pull request wrote\n", env)
+    env = _pull_request(env, base, head)
+    result = _run("scan_new_commits.sh", repo, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _read_by_gitleaks(env, "gitleaks-config-read") == "# base rules\n"
+
+
+def test_scan_ignores_a_gitleaksignore_the_pull_request_adds(
+    scan_repo: tuple[Path, dict[str, str], str, str],
+) -> None:
+    """Fingerprints a pull request lists in .gitleaksignore do not exempt its own findings."""
+    repo, env, base, _ = scan_repo
+    head = _commit(repo, ".gitleaksignore", f"{base}:app.env:permit-api-key:1\n", env)
+    env = _pull_request(env, base, head)
+    result = _run("scan_new_commits.sh", repo, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _read_by_gitleaks(env, "gitleaksignore-read") is None
+
+
+def test_scan_reads_the_gitleaksignore_from_the_base_commit(
+    scan_repo: tuple[Path, dict[str, str], str, str],
+) -> None:
+    """A pull request that edits .gitleaksignore is scanned with the base's copy."""
+    repo, env, _, _ = scan_repo
+    base = _commit(repo, ".gitleaksignore", "base-fingerprint\n", env)
+    head = _commit(repo, ".gitleaksignore", "base-fingerprint\npr-fingerprint\n", env)
+    env = _pull_request(env, base, head)
+    result = _run("scan_new_commits.sh", repo, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _read_by_gitleaks(env, "gitleaksignore-read") == "base-fingerprint\n"
 
 
 def test_scan_reports_each_finding_and_fails(
