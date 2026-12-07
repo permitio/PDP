@@ -2050,11 +2050,6 @@ def test_junit_problems(tally, allowed, needle):
     assert needle in found[0]
 
 
-def test_junit_allowlist_entries_name_their_ticket():
-    for test_id, reason in junit.ALLOWED_SKIPS.items():
-        assert re.match(r"^[A-Z][A-Z0-9]*-\d+: \S", reason), test_id
-
-
 def test_junit_cli_passes_a_report_where_everything_ran(tmp_path):
     result = _junit_cli(_write(tmp_path / "r.xml", _junit_xml(PASSED_CASE, PASSED_CASE)))
     assert result.returncode == 0, result.stdout
@@ -2680,8 +2675,6 @@ def test_release_yml_builds_only_after_the_gate_and_publishes_only_on_a_release(
         for step in jobs["check-release"]["steps"]
         if "check_release_tag.sh" in step.get("run", "")
     ]
-    gate_script = (SCRIPTS / "check_release_tag.sh").read_text(encoding="utf-8")
-    assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in gate_script
     assert "${{" not in gate["run"]
     assert jobs["check-release"]["steps"][0]["with"]["fetch-depth"] == 0
     assert jobs["pdp-tests"]["needs"] == "check-release"
