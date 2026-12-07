@@ -16,7 +16,7 @@ pub enum AuthZenErrorCode {
 
 impl AuthZenErrorCode {
     /// Get the corresponding HTTP status code
-    pub fn status_code(&self) -> StatusCode {
+    pub fn status_code(self) -> StatusCode {
         match self {
             Self::InvalidRequest => StatusCode::BAD_REQUEST,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
@@ -43,7 +43,7 @@ impl AuthZenError {
         }
     }
 
-    /// Create an invalid_request error (400)
+    /// Create an `invalid_request` error (400)
     pub fn invalid_request(message: impl Into<String>) -> Self {
         Self::new(AuthZenErrorCode::InvalidRequest, message)
     }
@@ -58,7 +58,7 @@ impl AuthZenError {
         Self::new(AuthZenErrorCode::Forbidden, message)
     }
 
-    /// Create an internal_error (500)
+    /// Create an `internal_error` (500)
     pub fn internal_error(message: impl Into<String>) -> Self {
         Self::new(AuthZenErrorCode::InternalError, message)
     }

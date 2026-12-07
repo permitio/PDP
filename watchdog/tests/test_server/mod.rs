@@ -40,8 +40,11 @@ impl TestServer {
     /// Find an available port for testing
     pub fn find_available_port() -> u16 {
         let addr = SocketAddr::from(([127, 0, 0, 1], 0));
-        let listener = TcpListener::bind(addr).unwrap();
-        listener.local_addr().unwrap().port()
+        let listener = TcpListener::bind(addr).expect("bind an ephemeral port on 127.0.0.1");
+        listener
+            .local_addr()
+            .expect("read the bound listener's address")
+            .port()
     }
 
     pub fn get_command(&self) -> Command {

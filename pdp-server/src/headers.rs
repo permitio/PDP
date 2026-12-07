@@ -5,6 +5,10 @@ use log::warn;
 
 /// Cache-Control directives
 #[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is one boolean Cache-Control directive"
+)]
 pub struct CacheControl {
     pub no_cache: bool,
     pub no_store: bool,
@@ -16,7 +20,7 @@ pub struct CacheControl {
 }
 
 impl CacheControl {
-    /// Create a new CacheControl instance
+    /// Create a new `CacheControl` instance
     pub fn new() -> Self {
         Self::default()
     }
@@ -70,7 +74,7 @@ impl CacheControl {
         self
     }
 
-    /// Convert to HeaderValue
+    /// Convert to `HeaderValue`
     pub fn to_header_value(&self) -> HeaderValue {
         let mut parts = Vec::new();
 
@@ -108,7 +112,7 @@ pub struct CacheHeaders {
 }
 
 impl CacheHeaders {
-    /// Create a new CacheHeaders instance
+    /// Create a new `CacheHeaders` instance
     pub fn new() -> Self {
         Self::default()
     }
@@ -154,7 +158,7 @@ impl CacheHeaders {
 
 /// Common cache control presets
 pub mod presets {
-    use super::*;
+    use super::{CacheControl, CacheHeaders, Utc};
     use chrono::Duration;
 
     /// No caching allowed
@@ -170,14 +174,14 @@ pub mod presets {
     pub fn public_cache(max_age_seconds: u32) -> CacheHeaders {
         CacheHeaders::new()
             .cache_control(CacheControl::new().public().max_age(max_age_seconds))
-            .expires(Utc::now() + Duration::seconds(max_age_seconds as i64))
+            .expires(Utc::now() + Duration::seconds(i64::from(max_age_seconds)))
     }
 
     /// Private caching with max age
     pub fn private_cache(max_age_seconds: u32) -> CacheHeaders {
         CacheHeaders::new()
             .cache_control(CacheControl::new().private().max_age(max_age_seconds))
-            .expires(Utc::now() + Duration::seconds(max_age_seconds as i64))
+            .expires(Utc::now() + Duration::seconds(i64::from(max_age_seconds)))
     }
 }
 

@@ -2,13 +2,13 @@ use super::{CacheBackend, CacheError};
 use async_trait::async_trait;
 use serde::{de::DeserializeOwned, Serialize};
 
-/// NullCache is a cache implementation that does nothing.
+/// `NullCache` is a cache implementation that does nothing.
 /// It can be used when caching is disabled but the cache interface is still required.
 #[derive(Clone, Debug)]
 pub struct NullCache;
 
 impl NullCache {
-    /// Create a new NullCache instance
+    /// Create a new `NullCache` instance
     pub fn new() -> Self {
         NullCache
     }

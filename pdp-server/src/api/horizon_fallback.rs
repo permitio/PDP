@@ -20,7 +20,7 @@ pub(super) async fn fallback_to_horizon(
     let path = req.uri().path_and_query();
     let path = match path {
         Some(path) => path.to_string(),
-        None => "".to_string(),
+        None => String::new(),
     };
 
     // Convert method to reqwest method
@@ -63,9 +63,8 @@ pub(super) async fn fallback_to_horizon(
     }
 
     // Forward body if present
-    let body_bytes = match to_bytes(req.into_body(), usize::MAX).await {
-        Ok(bytes) => bytes,
-        Err(_) => return (StatusCode::BAD_GATEWAY, "Failed to read request body").into_response(),
+    let Ok(body_bytes) = to_bytes(req.into_body(), usize::MAX).await else {
+        return (StatusCode::BAD_GATEWAY, "Failed to read request body").into_response();
     };
 
     if !body_bytes.is_empty() {

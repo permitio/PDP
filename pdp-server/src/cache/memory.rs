@@ -16,7 +16,7 @@ impl InMemoryCache {
         // Convert MiB to bytes for max_capacity (1 MiB = 1024 * 1024 bytes)
         let max_capacity_bytes: u64 = (capacity_mib * 1024 * 1024)
             .try_into()
-            .expect("Capacity overflow");
+            .map_err(|_| "Capacity overflow".to_string())?;
 
         let cache = MokaCache::builder()
             .time_to_live(Duration::from_secs(ttl_secs))

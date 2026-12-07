@@ -1,8 +1,9 @@
 use crate::state::AppState;
 use axum::body::Body;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::{extract::State, routing::get, Router};
+use http::header::CONTENT_TYPE;
 use http::HeaderValue;
 use utoipa::OpenApi;
 
@@ -27,7 +28,7 @@ pub(crate) const TRINO_TAG: &str = "Trino API";
 )]
 pub(crate) struct ApiDoc;
 
-/// Handler for the OpenAPI JSON specification endpoint
+/// Handler for `/openapi.json`: the API specification horizon serves
 async fn openapi_json_handler(State(state): State<AppState>) -> impl IntoResponse {
     let openapi_url = state.config.horizon.get_url("/openapi.json");
 
@@ -49,7 +50,7 @@ async fn openapi_json_handler(State(state): State<AppState>) -> impl IntoRespons
     }
 }
 
-/// Handler for the ReDoc documentation endpoint
+/// Handler for the `/redoc` documentation endpoint
 async fn redoc_handler(State(state): State<AppState>) -> impl IntoResponse {
     let redoc_url = state.config.horizon.get_url("/redoc");
 
@@ -63,10 +64,7 @@ async fn redoc_handler(State(state): State<AppState>) -> impl IntoResponse {
                 .clone();
 
             match response.text().await {
-                Ok(text) => Response::builder()
-                    .header("content-type", content_type)
-                    .body(Body::from(text))
-                    .unwrap(),
+                Ok(text) => ([(CONTENT_TYPE, content_type)], Body::from(text)).into_response(),
                 Err(_) => {
                     (StatusCode::INTERNAL_SERVER_ERROR, "Failed to read response").into_response()
                 }
@@ -94,10 +92,9 @@ async fn scalar_handler(State(state): State<AppState>) -> impl IntoResponse {
                 .clone();
 
             match response.text().await {
-                Ok(res_text) => Response::builder()
-                    .header("content-type", content_type)
-                    .body(Body::from(res_text))
-                    .unwrap(),
+                Ok(res_text) => {
+                    ([(CONTENT_TYPE, content_type)], Body::from(res_text)).into_response()
+                }
                 Err(_) => {
                     (StatusCode::INTERNAL_SERVER_ERROR, "Failed to read response").into_response()
                 }
@@ -111,7 +108,7 @@ async fn scalar_handler(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
-/// Creates a router for OpenAPI documentation routes
+/// Creates a router for the API documentation routes
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/openapi.json", get(openapi_json_handler))
@@ -123,7 +120,7 @@ pub(crate) fn router() -> Router<AppState> {
 mod tests {
     use crate::api_key::ApiKeySource;
     use crate::test_utils::TestFixture;
-    use http::header::AUTHORIZATION;
+    use http::header::{AUTHORIZATION, CONTENT_TYPE};
     use serde_json::json;
     use wiremock::{matchers, Mock, ResponseTemplate};
 
@@ -169,6 +166,37 @@ mod tests {
             authorization_horizon_received(&fixture).await,
             [None, None, None]
         );
+    }
+
+    #[tokio::test]
+    async fn test_docs_pages_keep_horizons_body_and_content_type() {
+        let fixture = TestFixture::new().await;
+        for path in ["/redoc", "/scalar"] {
+            Mock::given(matchers::method("GET"))
+                .and(matchers::path(path))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_raw("<html>docs</html>", "text/html; charset=utf-8"),
+                )
+                .mount(&fixture.horizon_mock)
+                .await;
+        }
+
+        for path in ["/redoc", "/scalar"] {
+            let response = fixture.get(path).await;
+
+            response.assert_ok();
+            assert_eq!(
+                response
+                    .headers
+                    .get_all(CONTENT_TYPE)
+                    .iter()
+                    .collect::<Vec<_>>(),
+                ["text/html; charset=utf-8"],
+                "{path}"
+            );
+            assert_eq!(response.body, b"<html>docs</html>", "{path}");
+        }
     }
 
     #[tokio::test]

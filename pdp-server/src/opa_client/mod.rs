@@ -85,14 +85,14 @@ fn create_opa_request<T: Serialize>(
 }
 
 /// A generic wrapper for OPA requests, wrapping the input data.
-/// https://www.openpolicyagent.org/docs/latest/integration/#named-policy-decisions
+/// <https://www.openpolicyagent.org/docs/latest/integration/#named-policy-decisions>
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, ToSchema)]
 pub struct OpaRequest<T> {
     pub input: T,
 }
 
 /// A generic wrapper for OPA responses, wrapping the result data.
-/// https://www.openpolicyagent.org/docs/latest/integration/#named-policy-decisions
+/// <https://www.openpolicyagent.org/docs/latest/integration/#named-policy-decisions>
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, ToSchema)]
 pub struct OpaResponse<T> {
     pub result: T,
@@ -203,7 +203,7 @@ mod test {
                     },
                 }
             })
-        )
+        );
     }
 
     #[test]
@@ -234,6 +234,6 @@ mod test {
                     "use_debugger": true
                 }
             })
-        )
+        );
     }
 }

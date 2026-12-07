@@ -99,8 +99,9 @@ impl CommandWatchdog {
     ///
     /// # Arguments
     /// * `command` - The command to run the subprocess.
+    #[must_use = "dropping the watchdog stops the process"]
     pub fn start(command: Command) -> Self {
-        Self::start_with_opt(command, Default::default())
+        Self::start_with_opt(command, CommandWatchdogOptions::default())
     }
 
     /// Starts a process and continuously monitors it for shutdown or failure.
@@ -111,6 +112,7 @@ impl CommandWatchdog {
     /// # Arguments
     /// * `command` - The command to run the subprocess.
     /// * `opt` - Additional options for the watchdog.
+    #[must_use = "dropping the watchdog stops the process"]
     pub fn start_with_opt(mut command: Command, opt: CommandWatchdogOptions) -> Self {
         let shutdown_token = CancellationToken::new();
         command.kill_on_drop(true);
@@ -145,16 +147,22 @@ impl CommandWatchdog {
     }
 
     /// Gets the number of times the process has been started
+    #[must_use]
     pub fn start_counter(&self) -> usize {
         self.stats.start_counter()
     }
 
     /// Gets the last exit code of the subprocess
+    #[must_use]
     pub fn last_exit_code(&self) -> i32 {
         self.stats.last_exit_code()
     }
 
     /// Requests a restart of the process
+    ///
+    /// # Errors
+    /// Returns the channel's `SendError` when the supervising task has already stopped, so no
+    /// restart can be delivered.
     pub async fn restart(&self) -> Result<(), mpsc::error::SendError<()>> {
         info!("Restart requested for process '{}'", self.program_name);
         self.restart_tx.send(()).await
@@ -200,39 +208,14 @@ impl CommandWatchdog {
                 last_start_time = std::time::Instant::now();
                 let mut child = match command.spawn() {
                     Ok(mut child) => {
-                        // Attach a reader to each piped stream for THIS
-                        // generation. Both must always be read: once a piped
-                        // stream stops being drained, the child either blocks
-                        // in `write` on a full pipe (while the read end is
-                        // still open but nothing is taking from it) or, once
-                        // that read end actually closes, takes `SIGPIPE` and
-                        // dies — restart-looping either way, which looks
-                        // exactly like a hang until it does. Each reader task
-                        // ends at EOF — i.e. when this generation exits — so
-                        // nothing accumulates across restarts.
-                        if let Some(handler) = opt.output_handler.clone() {
-                            if let Some(stdout) = child.stdout.take() {
-                                tokio::spawn(crate::output::pump(
-                                    stdout,
-                                    crate::ChildStream::Stdout,
-                                    handler.clone(),
-                                ));
-                            }
-                            if let Some(stderr) = child.stderr.take() {
-                                tokio::spawn(crate::output::pump(
-                                    stderr,
-                                    crate::ChildStream::Stderr,
-                                    handler,
-                                ));
-                            }
-                        }
+                        drain_child_output(&mut child, opt.output_handler.as_ref());
                         child
                     }
                     Err(e) => {
                         info!("Failed to start process '{program_name}': {e}");
                         tokio::select! {
-                            _ = shutdown_token.cancelled() => continue,
-                            _ = tokio::time::sleep(opt.restart_interval) => {}
+                            () = shutdown_token.cancelled() => continue,
+                            () = tokio::time::sleep(opt.restart_interval) => {}
                         }
                         continue;
                     }
@@ -243,38 +226,38 @@ impl CommandWatchdog {
                     // picked either at random, restarting the child during
                     // teardown.
                     biased;
-                    _ = shutdown_token.cancelled() => {
+                    () = shutdown_token.cancelled() => {
                         info!("Watchdog received shutdown signal, terminating process '{cmd_line}'");
                         match terminate_process_with_timeout(&mut child, &program_name, termination_timeout).await {
-                            Ok(_) => {
+                            Ok(()) => {
                                 info!("Process '{program_name}' terminated successfully");
                             }
                             Err(e) => {
                                 error!("Failed to terminate process '{program_name}': {e}");
                             }
-                        };
+                        }
                         break;
                     }
                     // A closed channel (`None`) is no restart request.
                     Some(()) = restart_rx.recv() => {
                         info!("Watchdog received restart signal, restarting process '{cmd_line}'");
                         match terminate_process_with_timeout(&mut child, &program_name, termination_timeout).await {
-                            Ok(_) => {
+                            Ok(()) => {
                                 debug!("Process '{program_name}' terminated for restart");
                             }
                             Err(e) => {
                                 error!("Failed to terminate process '{program_name}' for restart: {e}");
                             }
-                        };
+                        }
                         // Continue immediately without delay to restart
                         continue;
                     }
                     result = child.wait() => {
                         match result {
-                            Ok(status) => {
-                                let exit_code = status.code().unwrap_or(-1);
+                            Ok(exit_status) => {
+                                let exit_code = exit_status.code().unwrap_or(-1);
                                 stats.set_last_exit_code(exit_code);
-                                info!("Process '{program_name}' exited with status: {status} (code: {exit_code})");
+                                info!("Process '{program_name}' exited with status: {exit_status} (code: {exit_code})");
                             }
                             Err(e) => {
                                 info!("Failed to wait for process '{program_name}': {e}");
@@ -284,16 +267,17 @@ impl CommandWatchdog {
                 }
 
                 // Check if we need to wait before restarting
-                let elapsed = last_start_time.elapsed();
-                if elapsed < opt.restart_interval {
-                    let delay = opt.restart_interval - elapsed;
+                let delay = opt
+                    .restart_interval
+                    .saturating_sub(last_start_time.elapsed());
+                if !delay.is_zero() {
                     info!(
                         "Detected crash loop. Waiting {}ms before restarting process",
                         delay.as_millis()
                     );
                     tokio::select! {
-                        _ = shutdown_token.cancelled() => continue,
-                        _ = tokio::time::sleep(delay) => {}
+                        () = shutdown_token.cancelled() => {}
+                        () = tokio::time::sleep(delay) => {}
                     }
                 }
             }
@@ -304,6 +288,36 @@ impl CommandWatchdog {
 impl Drop for CommandWatchdog {
     fn drop(&mut self) {
         self.shutdown_token.cancel();
+    }
+}
+
+/// Attach a reader to each piped stream of this generation of the child.
+///
+/// Both must always be read: once a piped stream stops being drained, the child either blocks in
+/// `write` on a full pipe (while the read end is still open but nothing is taking from it) or,
+/// once that read end actually closes, takes `SIGPIPE` and dies — restart-looping either way,
+/// which looks exactly like a hang until it does. Each reader task ends at EOF — i.e. when this
+/// generation exits — so nothing accumulates across restarts.
+fn drain_child_output(
+    child: &mut tokio::process::Child,
+    handler: Option<&Arc<dyn ChildOutputHandler>>,
+) {
+    let Some(handler) = handler else {
+        return;
+    };
+    if let Some(stdout) = child.stdout.take() {
+        tokio::spawn(output::pump(
+            stdout,
+            ChildStream::Stdout,
+            Arc::clone(handler),
+        ));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        tokio::spawn(output::pump(
+            stderr,
+            ChildStream::Stderr,
+            Arc::clone(handler),
+        ));
     }
 }
 
@@ -329,8 +343,9 @@ async fn terminate_process_with_timeout(
         #[cfg(unix)]
         {
             // On Unix systems, use SIGTERM via nix
-            match signal::kill(Pid::from_raw(id as i32), Signal::SIGTERM) {
-                Ok(_) => debug!("Sent SIGTERM to process '{program_name}' (pid: {id})"),
+            // `Child::id` is the OS `pid_t` cast to `u32`; `cast_signed` undoes that cast.
+            match signal::kill(Pid::from_raw(id.cast_signed()), Signal::SIGTERM) {
+                Ok(()) => debug!("Sent SIGTERM to process '{program_name}' (pid: {id})"),
                 Err(e) => {
                     error!("Failed to send SIGTERM to process '{program_name}': {e}");
                     // If SIGTERM fails, attempt SIGKILL immediately
@@ -352,16 +367,14 @@ async fn terminate_process_with_timeout(
 
     // Wait for the process to exit with timeout
     match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(result) => match result {
-            Ok(status) => {
-                info!("Process '{program_name}' terminated with status: {status}");
-                Ok(())
-            }
-            Err(e) => {
-                error!("Error waiting for process '{program_name}' termination: {e}");
-                Err(e)
-            }
-        },
+        Ok(Ok(status)) => {
+            info!("Process '{program_name}' terminated with status: {status}");
+            Ok(())
+        }
+        Ok(Err(e)) => {
+            error!("Error waiting for process '{program_name}' termination: {e}");
+            Err(e)
+        }
         Err(_) => {
             error!(
                 "Process '{program_name}' did not terminate gracefully within timeout, using SIGKILL"

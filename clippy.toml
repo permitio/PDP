@@ -1,0 +1,4 @@
+allow-unwrap-in-tests = true
+# AuthZen is the authorization protocol's name in prose, not code to put in backticks.
+# ".." keeps clippy's default list.
+doc-valid-idents = ["AuthZen", ".."]

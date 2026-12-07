@@ -16,16 +16,13 @@ pub(super) async fn authentication_middleware(
     next: Next,
 ) -> Response {
     // Extract the authorization header
-    let auth_header = match request.headers().get(http::header::AUTHORIZATION) {
-        Some(header) => header,
-        None => {
-            warn!("Missing Authorization header");
-            // TODO avoid this expect panic (maybe using IntoResponse)
-            return Response::builder()
-                .status(StatusCode::UNAUTHORIZED)
-                .body("Missing Authorization header".into())
-                .expect("Failed to create response");
-        }
+    let Some(auth_header) = request.headers().get(http::header::AUTHORIZATION) else {
+        warn!("Missing Authorization header");
+        // TODO avoid this expect panic (maybe using IntoResponse)
+        return Response::builder()
+            .status(StatusCode::UNAUTHORIZED)
+            .body("Missing Authorization header".into())
+            .expect("Failed to create response");
     };
 
     // Extract the token from the authorization header
