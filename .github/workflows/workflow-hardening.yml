@@ -9,6 +9,15 @@ on:
 permissions:
   contents: read
 
+# Pull requests cancel their superseded runs. Pushes to main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
 jobs:
   # Lints every workflow with actionlint and zizmor (online audits on, the action's
   # default), and goes red on any finding from either. Advisory only: it is not a required
@@ -17,6 +26,7 @@ jobs:
   workflow-hardening:
     name: Workflow Hardening
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

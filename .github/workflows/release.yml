@@ -10,6 +10,17 @@ on:
 permissions:
   contents: read
 
+env:
+  IMAGE: permitio/pdp-v2
+  REGISTRY: docker.io
+  AWS_REGION: us-east-1
+  ECS_CLUSTER: public-pdps-us-east-1
+  ECS_SERVICE: pdp-general-redoc-service-731a74c
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
 jobs:
   pdp-tests:
     # Call the reusable tests workflow.
@@ -89,7 +100,6 @@ jobs:
         persist-credentials: false
 
     - name: Pre build PDP
-      shell: bash  # pipefail, for the tar pipeline
       env:
         # Through env, not `${{ }}` in the script: the tag is text whoever cuts the release
         # chose, and interpolating it into a shell body is a template-injection sink.
@@ -266,7 +276,7 @@ jobs:
           # single-platform archive Trivy can read unambiguously.
           out="${RUNNER_TEMP}/pdp-${ARCH}.docker.tar"
           skopeo copy --quiet --override-os linux --override-arch "$ARCH" \
-            "oci-archive:${archive}" "docker-archive:${out}:permitio/pdp-v2:release-scan"
+            "oci-archive:${archive}" "docker-archive:${out}:${IMAGE}:release-scan"
           echo "input=${out}" >> "$GITHUB_OUTPUT"
           echo "digest=${digests}" >> "$GITHUB_OUTPUT"
           echo "linux/${ARCH} image in the release archive: ${digests}"
@@ -350,7 +360,7 @@ jobs:
         uses: docker/scout-action@221e7f4860634eeb1579e3bd7ca232e577bd1864 # v1.25.0
         with:
           command: cves
-          image: local://permitio/pdp-v2:release-scan
+          image: local://${{ env.IMAGE }}:release-scan
           platform: linux/${{ matrix.arch }}
           only-severities: critical,high
           exit-code: false
@@ -391,7 +401,7 @@ jobs:
           python3 .github/scripts/format_scan_report.py \
             --trivy "$REPORT_JSON" \
             --scout-sarif "$SCOUT_SARIF" \
-            --image "permitio/pdp-v2:${RELEASE_TAG} linux/${ARCH} (${DIGEST})" \
+            --image "${IMAGE}:${RELEASE_TAG} linux/${ARCH} (${DIGEST})" \
             --out scan-report.md \
             --github-output "$GITHUB_OUTPUT" > /dev/null
           cat scan-report.md >> "$GITHUB_STEP_SUMMARY"
@@ -506,7 +516,7 @@ jobs:
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/pdp-image.oci.tar"
-          repo="docker.io/permitio/pdp-v2"
+          repo="${REGISTRY}/${IMAGE}"
           # Fail before any copy if the login left nothing skopeo can read, instead of
           # surfacing as an anonymous-push 401 halfway through.
           skopeo login --get-login docker.io > /dev/null || {
@@ -544,7 +554,7 @@ jobs:
   notify-release-failure:
     needs: [build-pdp-release, scan-pdp-release, publish-pdp-release]
     if: >-
-      ${{ always() && (needs.build-pdp-release.result == 'failure'
+      ${{ !cancelled() && (needs.build-pdp-release.result == 'failure'
           || needs.scan-pdp-release.result == 'failure'
           || needs.publish-pdp-release.result == 'failure') }}
     # `./`, not `$/`: see the note on pdp-tests above.
@@ -573,6 +583,7 @@ jobs:
     # CRITICAL/HIGH findings is neither published nor rolled out to the public PDP fleet.
     needs: publish-pdp-release
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     if: "!github.event.release.prerelease"
     permissions:
       # AWS OIDC role assumption, below. Granted here rather than workflow-wide.
@@ -582,11 +593,11 @@ jobs:
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ secrets.PDP_CICD_AWS_ROLE }}
-          aws-region: us-east-1
+          aws-region: ${{ env.AWS_REGION }}
 
       - name: Redeploy ECS service - pdp-general-redoc-service
         run: |
           aws ecs update-service \
-            --cluster public-pdps-us-east-1 \
-            --service pdp-general-redoc-service-731a74c \
+            --cluster "$ECS_CLUSTER" \
+            --service "$ECS_SERVICE" \
             --force-new-deployment

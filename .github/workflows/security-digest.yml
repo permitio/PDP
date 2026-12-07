@@ -29,13 +29,8 @@ on:
     - cron: '0 8 * * 1'
   workflow_dispatch:
 
-# `pull-requests: read` is for `gh pr list`, `actions: read` for `gh run list`. An
-# explicit block grants ONLY what it lists, so omitting `actions: read` would make the
-# published-image-scan lookup 403 rather than degrade.
 permissions:
   contents: read
-  pull-requests: read
-  actions: read
 
 concurrency:
   group: security-digest
@@ -44,8 +39,18 @@ concurrency:
   # prevent.
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
 jobs:
   collect:
+    # `pull-requests: read` is for `gh pr list`, `actions: read` for `gh run list`. Granted
+    # here, not workflow-wide, so only the job that calls those APIs holds them.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:

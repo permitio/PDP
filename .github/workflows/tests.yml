@@ -3,7 +3,7 @@ name: PDP CI Tests
 on:
   pull_request:
   push:
-    branches: [ master, main, v* ]
+    branches: [main]
   workflow_call:
     secrets:
       PDP_TESTER_API_KEY:
@@ -36,9 +36,22 @@ on:
 permissions:
   contents: read
 
+env:
+  IMAGE: permitio/pdp-v2
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+# This file is also a reusable workflow, so concurrency is set per job rather than for the
+# whole workflow. Pull requests cancel their superseded runs; pushes and release runs never do.
 jobs:
   pre-commit:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: tests-pre-commit-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,6 +78,10 @@ jobs:
         run: uvx --from prek==0.5.4 prek run --show-diff-on-failure --color=always --all-files
   pytests:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: tests-pytests-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - name: Python setup
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -118,6 +135,10 @@ jobs:
 
   build-pdp-image:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency:
+      group: tests-build-pdp-image-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       # build-push-action v6+ uploads a build-record artifact (logs, provenance) by
       # default. This public repo's build compiles the private permit-opa, so keep the
@@ -196,9 +217,6 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Pre build PDP tests
-        # bash, so the tar pipeline below runs with pipefail (the default `run:` shell
-        # is `bash -e` without it, which would hide a failing find).
-        shell: bash
         run: |
           # The permit-opa pin must be the same full SHA in both workflows. Select the step
           # by repository, not by line shape, so another SHA-pinned checkout can't match.
@@ -255,7 +273,7 @@ jobs:
           load: true
           context: .
           platforms: linux/amd64
-          tags: permitio/pdp-v2:next
+          tags: ${{ env.IMAGE }}:next
           provenance: false
           # rust_chef only, from the step above; no cache-to (that step says why).
           cache-from: type=gha,scope=rust-chef
@@ -274,7 +292,7 @@ jobs:
           no-cache-filters: main
 
       - name: Save Docker image as artifact
-        run: docker save permitio/pdp-v2:next -o pdp-image.tar
+        run: docker save "${IMAGE}:next" -o pdp-image.tar
 
       - name: Upload Docker image artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -363,7 +381,7 @@ jobs:
           # Test the locally built image (loaded above) instead of pulling from
           # Docker Hub. LOCAL_IMAGE forces the runtime's local-only tag path, so
           # only permitio/pdp-v2:next is launched.
-          LOCAL_IMAGE: permitio/pdp-v2
+          LOCAL_IMAGE: ${{ env.IMAGE }}
           # Preserve the previous Helm startTimeout, and keep crashed containers
           # around so the post-mortem step below can read their logs.
           START_TIMEOUT: "180"
@@ -392,7 +410,7 @@ jobs:
           fi
 
       - name: Capture PDP container state and logs
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           filter="label=pdp-tester.permit.io/managed-by=pdp-tester"
           echo "=== PDP containers (all states) ==="
@@ -406,6 +424,10 @@ jobs:
 
   docker-scout:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: tests-docker-scout-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     needs: build-pdp-image
     # Deliberately NOT gated on `github.event_name == 'pull_request'` any more. release.yml
     # reaches this workflow through `workflow_call`, where github.event_name is the caller's
@@ -482,7 +504,7 @@ jobs:
         uses: docker/scout-action@221e7f4860634eeb1579e3bd7ca232e577bd1864 # v1.25.0
         with:
           command: cves
-          image: local://permitio/pdp-v2:next
+          image: local://${{ env.IMAGE }}:next
           exit-code: false
           # All severities, NO VEX filtering, on purpose: this SARIF is what gets uploaded
           # to code scanning, where a waived CVE should still be visible as a tracked,
@@ -508,7 +530,7 @@ jobs:
         uses: docker/scout-action@221e7f4860634eeb1579e3bd7ca232e577bd1864 # v1.25.0
         with:
           command: cves
-          image: local://permitio/pdp-v2:next
+          image: local://${{ env.IMAGE }}:next
           only-severities: critical,high
           exit-code: true
           # THE file the unified PR comment and its fail step read. It has to be this one
@@ -569,7 +591,7 @@ jobs:
       # Scout gate passed - the first CI run of this job reported "Docker Scout CVE gate:
       # failure / Trivy CVE gate: skipped" and the second opinion was never collected. A
       # run where Scout fails is exactly the run where it is most worth having. `!cancelled()`
-      # rather than `always()` so a cancelled workflow still stops promptly. The job still
+      # so a cancelled workflow still stops promptly. The job still
       # fails if either gate fails; both now report on every run. Guard any third scanner
       # the same way. The Trivy leg is now four steps (scan, format, comment, fail) and
       # every one of them carries the guard - dropping it from any single step puts the
@@ -578,7 +600,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: permitio/pdp-v2:next
+          image-ref: ${{ env.IMAGE }}:next
           scanners: vuln
           severity: CRITICAL,HIGH
           # NOT `pkg-types`. The trivy CLI flag is `--pkg-types`, but the action's input
@@ -637,7 +659,7 @@ jobs:
           python3 .github/scripts/format_scan_report.py \
             --trivy trivy-pr.json \
             --scout-sarif scout-gate.sarif \
-            --image permitio/pdp-v2:next \
+            --image "${IMAGE}:next" \
             --out scan-comment.md \
             --github-output "$GITHUB_OUTPUT" > /dev/null
 
@@ -783,11 +805,11 @@ jobs:
             echo "::warning title=Docker Scout annotations unavailable::Could not render per-finding annotations from scout-gate.sarif. The full table is in the job summary."
           fi
 
-          echo "::error title=Image vulnerability gate::${CRITICAL} CRITICAL and ${HIGH} HIGH unwaived finding(s) in permitio/pdp-v2:next. Fix by upgrading the package, or - only with a written reachability argument - waive the CVE in BOTH .trivyignore.yaml and .docker/scout/pdp-v2.vex.json. See docs/image-vulnerability-management.md."
+          echo "::error title=Image vulnerability gate::${CRITICAL} CRITICAL and ${HIGH} HIGH unwaived finding(s) in ${IMAGE}:next. Fix by upgrading the package, or - only with a written reachability argument - waive the CVE in BOTH .trivyignore.yaml and .docker/scout/pdp-v2.vex.json. See docs/image-vulnerability-management.md."
           exit 1
 
       - name: Upload SARIF report
-        if: always()
+        if: ${{ !cancelled() }}
         uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
         with:
           sarif_file: scout-results.sarif
@@ -823,10 +845,11 @@ jobs:
     # check and the sticky comment. A failure on main or on a release means it got IN,
     # which is the thing worth interrupting someone for.
     #
-    # `always()` is REQUIRED. A job-level `if:` without a status function gets an
-    # implicit `success()`, which is false exactly when docker-scout failed - so without
-    # it this job would be skipped on the one outcome it exists for.
-    if: ${{ always() && needs.docker-scout.result == 'failure' && github.event_name != 'pull_request' }}
+    # A status function is REQUIRED. A job-level `if:` without one gets an implicit
+    # `success()`, which is false exactly when docker-scout failed - so without it this job
+    # would be skipped on the one outcome it exists for. `!cancelled()` keeps that outcome
+    # and still lets a cancelled run stop.
+    if: ${{ !cancelled() && needs.docker-scout.result == 'failure' && github.event_name != 'pull_request' }}
     # `permissions` IS allowed on a `uses:` job even though `env` and `continue-on-error`
     # are not. It matches this file's workflow-level default today, and is spelled out so
     # the notifier's grant does not follow that default if it ever widens.
@@ -871,6 +894,10 @@ jobs:
     # chaining the image build behind it would only serialise CI.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: tests-dependency-review-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # A job-level permissions block REPLACES the workflow-level default instead of merging
     # with it, so this job restates `contents: read` alongside the write it adds.
     permissions:
@@ -903,6 +930,10 @@ jobs:
   rust-ci:
     name: Rust CI
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: tests-rust-ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -943,6 +974,9 @@ jobs:
     name: cargo audit
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    concurrency:
+      group: tests-cargo-audit-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
       # required to create or update the sticky PR comment

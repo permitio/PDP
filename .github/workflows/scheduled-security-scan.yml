@@ -75,16 +75,8 @@ on:
         required: false
         type: string
 
-# `vulnerability-alerts: read` is the ONLY permission that lets GITHUB_TOKEN call
-# GET /repos/{owner}/{repo}/dependabot/alerts. It is not a synonym for anything older:
-# `security-events: read` covers code scanning and does NOT grant Dependabot alerts, which
-# is why every pre-2026 write-up says the endpoint needs a PAT with the `security_events`
-# scope. It accepts only `read` or `none`. actionlint 1.7.12 does not know the key yet and
-# reports it as an unknown scope; .github/actionlint.yaml carries the suppression and its
-# removal gate.
 permissions:
   contents: read
-  vulnerability-alerts: read
 
 concurrency:
   # Queue rather than cancel: a manual workflow_dispatch and the schedule can race, and a
@@ -92,9 +84,17 @@ concurrency:
   group: scheduled-security-scan
   cancel-in-progress: false
 
+env:
+  IMAGE: permitio/pdp-v2
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
 jobs:
   resolve-tags:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
     steps:
@@ -134,6 +134,7 @@ jobs:
   scan:
     needs: resolve-tags
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       # required to upload the SARIF report to code scanning
@@ -156,7 +157,7 @@ jobs:
       - name: Trivy scan published image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: permitio/pdp-v2:${{ matrix.tag }}
+          image-ref: ${{ env.IMAGE }}:${{ matrix.tag }}
           scanners: vuln
           severity: CRITICAL,HIGH
           # NOT `pkg-types`. The trivy CLI flag is `--pkg-types`, but the action's input
@@ -177,7 +178,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: permitio/pdp-v2:${{ matrix.tag }}
+          image-ref: ${{ env.IMAGE }}:${{ matrix.tag }}
           scanners: vuln
           severity: CRITICAL,HIGH
           # See the note on the step above: the input is `vuln-type`.
@@ -194,7 +195,7 @@ jobs:
           skip-setup-trivy: true
 
       - name: Upload SARIF report
-        if: always()
+        if: ${{ !cancelled() }}
         uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
         with:
           sarif_file: trivy-${{ matrix.tag }}.sarif
@@ -215,7 +216,7 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload raw scan report
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: trivy-report-${{ matrix.tag }}
@@ -231,6 +232,7 @@ jobs:
   # `latest` ONLY - see TWO SCANNERS, TWO COVERAGE SETS at the top of this file.
   scout-latest:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       # required to upload the SARIF report to code scanning
@@ -277,7 +279,7 @@ jobs:
           # resolve, and the bare `image://` default would try the local store first and
           # only then fall back. `registry://` says what is meant: read the published
           # manifest that customers actually pull.
-          image: registry://permitio/pdp-v2:latest
+          image: registry://${{ env.IMAGE }}:latest
           exit-code: false
           # All severities, NO VEX filtering, on purpose: this SARIF is what code scanning
           # gets, where a waived CVE should still be visible as a tracked, explained alert.
@@ -295,7 +297,7 @@ jobs:
         uses: docker/scout-action@221e7f4860634eeb1579e3bd7ca232e577bd1864 # v1.25.0
         with:
           command: cves
-          image: registry://permitio/pdp-v2:latest
+          image: registry://${{ env.IMAGE }}:latest
           only-severities: critical,high
           # `false`: findings go to the report, not to a red job. A Scout ERROR (auth,
           # registry, API) still fails this step, which is a scan that did not complete.
@@ -342,7 +344,7 @@ jobs:
             echo '{"version":"2.1.0","runs":[]}' > scout-latest-gate.sarif
           fi
           if ! jq -e '.runs | type == "array"' scout-latest-gate.sarif > /dev/null 2>&1; then
-            echo "::error::Docker Scout produced no readable report for permitio/pdp-v2:latest (scan outcome: ${GATE_OUTCOME:-skipped}). See the steps above."
+            echo "::error::Docker Scout produced no readable report for ${IMAGE}:latest (scan outcome: ${GATE_OUTCOME:-skipped}). See the steps above."
             exit 1
           fi
 
@@ -401,6 +403,16 @@ jobs:
   dependabot:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # `vulnerability-alerts: read` is the ONLY permission that lets GITHUB_TOKEN call
+    # GET /repos/{owner}/{repo}/dependabot/alerts. It is not a synonym for anything older:
+    # `security-events: read` covers code scanning and does NOT grant Dependabot alerts, which
+    # is why every pre-2026 write-up says the endpoint needs a PAT with the `security_events`
+    # scope. It accepts only `read` or `none`. actionlint 1.7.12 does not know the key yet and
+    # reports it as an unknown scope; .github/actionlint.yaml carries the suppression and its
+    # removal gate. This is the only job that calls the alerts API, so it is the only job granted it.
+    permissions:
+      contents: read
+      vulnerability-alerts: read
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -459,6 +471,7 @@ jobs:
     # Not `success()`: a scanner job that went red is exactly what the report must say.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
