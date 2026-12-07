@@ -39,9 +39,9 @@ flowchart LR
 
 1. On the repository's Releases page choose **Draft a new release**. Create the new tag on
    publish, set the target to `main` (or to the chosen commit on `main`), and generate the notes.
-2. For a release candidate or a beta, tick **Set as a pre-release**. The tag name does not decide
-   this, the checkbox does: a `-rc` tag published without it moves `latest` and redeploys the
-   fleet like a stable release.
+2. For a release candidate or a beta, tick **Set as a pre-release**. The checkbox decides whether
+   `latest` moves and the fleet is redeployed, so `check-release` fails a `-rc` or `-beta` tag
+   published without it, and a stable tag published with it. Nothing is built before that failure.
 3. Publish. From a terminal, the same is
    `gh release create <tag> --target main --generate-notes` (add `--prerelease` for a release
    candidate).
@@ -58,7 +58,7 @@ flowchart LR
 
 | Job | What it does |
 | --- | --- |
-| `check-release` | Fails unless the tag is semver and its commit is on `main`. Nothing else runs before it. |
+| `check-release` | Fails unless the tag is semver, its commit is on `main`, and the pre-release flag matches the tag: a `-rc` or `-beta` tag must be a pre-release and any other tag must not be. Nothing else runs before it. |
 | `pdp-tests` | Runs `tests.yml` on the release commit: pre-commit, gitleaks, pytests, Rust CI, cargo audit and deny, Python audit, the Docker Scout gate, pdp-tester. |
 | `build-pdp-release` | Builds one multi-platform (`linux/amd64`, `linux/arm64`) OCI archive and uploads it as a run artifact. It has no registry credential, reads no build cache and pins layer timestamps to the commit time. The version the PDP reports is the tag up to its first `-` (`0.9.18-rc1` reports `0.9.18`). |
 | `scan-pdp-release` | Scans each platform of that exact archive with Trivy and Docker Scout, uses the waivers in `.trivyignore.yaml` and `.docker/scout/pdp-v2.vex.json`, generates a CycloneDX SBOM per platform and checks the image's files against an allow-list. An unwaived CRITICAL or HIGH finding fails the job and nothing is published. |
@@ -101,7 +101,7 @@ fix the cause on `main` and cut the next version.
 
 | Failed job | What it means | What to do |
 | --- | --- | --- |
-| `check-release` | The tag is not semver, or its commit is not on `main`. | Cut the release again from `main` with a valid tag. |
+| `check-release` | The tag is not semver, its commit is not on `main`, or the pre-release flag disagrees with the tag. | Cut the release again from `main` with a valid tag and a matching pre-release flag. |
 | `pdp-tests` | The release commit fails a CI gate. | Fix it on `main`. |
 | `build-pdp-release` | The image did not build. | Read the build log, fix on `main`. |
 | `scan-pdp-release` | An unwaived CRITICAL or HIGH finding on one platform, or a scanner did not finish. | Download the `trivy-release-<tag>-<arch>` artifact and follow [image-vulnerability-management.md](image-vulnerability-management.md). |

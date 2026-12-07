@@ -81,7 +81,8 @@ PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload --port=7000
   offline-mode checker image; its header holds the command that regenerates it.
 - **`uv lock` after editing `pyproject.toml`**, and commit both files. CI and the image install
   `uv.lock` as it is, and the `uv.lock matches pyproject.toml` hook fails on a stale lock.
-- **Every cargo command takes `--locked`.** Rust is pinned in `rust-toolchain.toml`; the
+- **Every cargo command that resolves dependencies takes `--locked`** (`build`, `test`,
+  `clippy`; `cargo fmt` has no such flag). Rust is pinned in `rust-toolchain.toml`; the
   `Dockerfile`'s Rust image moves with it.
 - **Pins that are bumped by hand**, each with a comment saying why and what to check: `websockets`
   (run pdp-tester on the bump), `opal-common` and `opal-client` with `fastapi-websocket-pubsub` and

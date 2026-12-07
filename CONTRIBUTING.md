@@ -85,7 +85,8 @@ Python dependencies are managed with uv only. They live in `pyproject.toml` and 
 `uv lock` and commit both files; the `uv.lock matches pyproject.toml` hook fails otherwise.
 
 `uv lock` only picks releases that are at least 7 days old (`exclude-newer` in `pyproject.toml`).
-Rust dependencies are locked in `Cargo.lock`, and every `cargo` command here passes `--locked`.
+Rust dependencies are locked in `Cargo.lock`, and every `cargo` command here that resolves
+dependencies (`build`, `test`, `clippy`) passes `--locked`. `cargo fmt` does not.
 
 A few pins are bumped by hand, and each has a comment saying why. Read it before you change one:
 `websockets`, the OPAL packages (`opal-common`, `opal-client`) and the two pub/sub packages beside

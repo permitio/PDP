@@ -26,7 +26,7 @@ Permit.io’s **Policy Decision Point (PDP)** is a self‑hosted micro‑servi
 | **Policy enforcement**   | Evaluate `allow/deny`, filtered lists, and bulk checks through OPA + ReBAC plugin.            |
 | **Live synchronisation** | Subscribe to Permit’s OPAL server, pull policy & data diffs, and apply them to OPA instantly. |
 | **Performance**          | Optional in‑memory or Redis decision cache; Rust rewrite of hot paths.                        |
-| **Resilience**           | Watchdog restarts crashed components and performs internal health checks.                     |
+| **Resilience**           | Watchdog restarts Horizon when it exits or stops answering its health check.                  |
 | **Extensibility**        | Custom data sources and new endpoints are supported.                                          |
 
 ---
@@ -42,7 +42,7 @@ A single **PDP container** bundles several cooperative services:
 * **Embedded policy engine** – **OPA** (Rego) running as a local daemon (default port 8181) with Permit’s **ReBAC** plugin.
 * **OPAL client** – Embedded in Horizon; maintains a WebSocket subscription to Permit’s OPAL server, streams diffs, and writes updates into OPA in real time.
 * **Decision cache (optional)** – In‑memory or Redis store consulted by the Rust server to avoid re‑evaluating frequent queries (`PDP_CACHE_STORE`).
-* **Watchdog supervisor** – Lightweight monitor that launches each component, performs health checks, and restarts them automatically on failure.
+* **Watchdog supervisor** – Lightweight monitor in the Rust server that starts Horizon, checks its `/healthy` endpoint, and restarts it when it exits or fails consecutive health checks. OPA runs inside Horizon and is not supervised separately.
 
 ### End‑to‑end flow
 
@@ -96,7 +96,7 @@ to the Rust API server.
 
 6. **Watchdog**
 
-   * Supervises subprocesses; periodically pings each component and automatically restarts any that become unresponsive.
+   * Supervises one subprocess, Horizon; periodically requests its `/healthy` endpoint and restarts it when it exits or fails consecutive checks. Horizon starts OPA, so a Horizon restart restarts OPA.
 
 ---
 
@@ -145,7 +145,7 @@ to the Rust API server.
 * **Rust performance core** – ∼10× lower p99 latencies.
 * **Automatic Horizon fallback** – zero feature loss during migration.
 * **Decision cache** – optional memory/Redis cache (early‑access).
-* **Watchdog** – improves resilience by recovering from component crashes.
+* **Watchdog** – improves resilience by restarting Horizon after a crash or failed health checks.
 
 ---
 
