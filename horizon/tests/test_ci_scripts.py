@@ -1997,6 +1997,11 @@ def test_uv_run_hooks_fail_on_a_stale_lock():
         assert "--frozen" not in entry, entry
 
 
+def test_prek_update_freezes_hashes_and_waits_a_week():
+    """`prek update` reads these keys; the release pin in pyproject.toml supports them."""
+    assert _pre_commit_config()["update"] == {"cooldown_days": 7, "freeze": True}
+
+
 # --------------------------------------------------------------------------- check_junit
 
 SAMPLE_TESTS = """

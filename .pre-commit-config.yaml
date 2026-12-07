@@ -1,5 +1,11 @@
 minimum_prek_version: "0.5.12"
 
+# Read by `prek update` (a prek-only key): hashes are frozen, and a release is taken only once
+# it is 7 days old, the same delay Dependabot waits.
+update:
+  cooldown_days: 7
+  freeze: true
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
