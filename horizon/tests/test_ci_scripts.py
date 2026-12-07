@@ -1983,6 +1983,20 @@ def test_waiver_loaders_agree_on_the_real_files():
         assert waiver.expires is not None, waiver
 
 
+def _pre_commit_config() -> dict[str, Any]:
+    return yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+
+
+def test_uv_run_hooks_fail_on_a_stale_lock():
+    """A hook that runs under uv must fail on a stale uv.lock, not sync to it with --frozen."""
+    hooks = [hook for repo in _pre_commit_config()["repos"] for hook in repo["hooks"]]
+    uv_runs = [hook["entry"] for hook in hooks if "uv run" in hook.get("entry", "")]
+    assert uv_runs
+    for entry in uv_runs:
+        assert "--locked" in entry, entry
+        assert "--frozen" not in entry, entry
+
+
 # --------------------------------------------------------------------------- check_junit
 
 SAMPLE_TESTS = """

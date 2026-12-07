@@ -1,4 +1,5 @@
 minimum_prek_version: "0.5.12"
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
@@ -107,11 +108,12 @@ repos:
         name: ty type check
         description: >-
           Type-checks every Python file with the ty pinned in uv.lock's dev group, configured
-          in pyproject.toml [tool.ty]. `uv run --frozen` first syncs .venv to uv.lock, so third-party
-          types are those of the locked dependencies. Any diagnostic fails, warnings included.
+          in pyproject.toml [tool.ty]. `uv run --locked` syncs .venv to uv.lock and fails when
+          the lock is stale, so third-party types are those of the locked dependencies. Any
+          diagnostic fails, warnings included.
         # The hook runs inside its own virtualenv (the one holding uv). Unsetting VIRTUAL_ENV
         # keeps uv on the project's .venv, which it would otherwise use with a mismatch warning.
-        entry: env -u VIRTUAL_ENV uv run --frozen ty check
+        entry: env -u VIRTUAL_ENV uv run --locked ty check
         language: python
         additional_dependencies: ["uv==0.12.19"]
         pass_filenames: false
