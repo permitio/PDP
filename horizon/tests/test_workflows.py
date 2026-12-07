@@ -215,6 +215,19 @@ def test_every_notifier_call_lets_it_read_the_repository() -> None:
     assert blocked == []
 
 
+def test_a_failed_workflow_hardening_on_main_alerts_slack() -> None:
+    """The lint check's name is required, so only its alert job is added, and only on a push."""
+    jobs = _jobs("workflow-hardening.yml")
+    assert jobs["workflow-hardening"]["name"] == "Workflow Hardening"
+    alert = jobs["notify-hardening-failure"]
+    assert alert["needs"] == "workflow-hardening"
+    assert alert["if"] == "${{ failure() && github.event_name == 'push' }}"
+    assert alert["uses"] == "./.github/workflows/notify-slack.yml"
+    assert alert["permissions"] == {"contents": "read"}
+    assert set(alert["with"]) == {"subject", "status", "summary"}
+    assert alert["secrets"] == {"SLACK_WEBHOOK_URL": "${{ secrets.SLACK_WEBHOOK_URL }}"}
+
+
 @pytest.mark.parametrize("name", list(DOCS))
 def test_every_job_that_runs_steps_has_a_timeout(name: str) -> None:
     """Without timeout-minutes a stuck job holds a runner for six hours.

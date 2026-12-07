@@ -46,3 +46,21 @@ jobs:
           # Advanced Security. Keep it to the job log and the exit code.
           advanced-security: false
           persona: regular
+
+  # Posts to Slack when this check fails on main, so a broken workflow on main is seen without
+  # opening the Actions tab. Pull requests are left to their own red check.
+  notify-hardening-failure:
+    needs: workflow-hardening
+    if: ${{ failure() && github.event_name == 'push' }}
+    # `contents: read` mirrors what notify-slack.yml declares for itself, as the other
+    # notifier callers do.
+    permissions:
+      contents: read
+    # `./`, not `$/`: actionlint 1.7.12 rejects `$/` in a job-level `uses:`.
+    uses: ./.github/workflows/notify-slack.yml  # zizmor: ignore[self-repository]
+    with:
+      subject: Workflow Hardening on ${{ github.ref_name }}
+      status: fail
+      summary: The workflow lint check failed on commit ${{ github.sha }}. Open the run to see the actionlint or zizmor findings.
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
