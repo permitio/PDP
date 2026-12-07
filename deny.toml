@@ -73,7 +73,7 @@ expression = "Apache-2.0"
 license-files = [{ path = "../LICENSE", hash = 0xdc7c7c2c }]
 
 [bans]
-# syn 1 and 2, and two winnow versions, come in through upstream crates; duplicates cost build
+# syn 2 and 3, and two winnow versions, come in through upstream crates; duplicates cost build
 # time, not safety.
 multiple-versions = "allow"
 # pdp-server's path dependency on watchdog counts as a wildcard because neither crate sets
