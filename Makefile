@@ -47,11 +47,16 @@ build: prepare ## Build the image for this machine's platform as permitio/pdp-v2
 build-latest: prepare ## Build the image for this machine's platform as permitio/pdp-v2:latest
 	@docker buildx build -t permitio/pdp-v2:latest --build-arg OPA_BUILD=$(OPA_BUILD) . --load
 
+# The key reaches docker through the environment (`--env PDP_API_KEY` with no value), so it stays
+# off the docker command line that `ps` lists.
+run: export PDP_API_KEY = $(API_KEY)
+run-on-background: export PDP_API_KEY = $(API_KEY)
+
 run: run-prepare ## Run permitio/pdp-v2:<VERSION> in the foreground on port 7766 (needs API_KEY)
-	@docker run -it --rm -p 7766:7000 --env PDP_API_KEY=$(API_KEY) --env PDP_DEBUG=true permitio/pdp-v2:$(VERSION)
+	@docker run -it --rm -p 7766:7000 --env PDP_API_KEY --env PDP_DEBUG=true permitio/pdp-v2:$(VERSION)
 
 run-on-background: run-prepare ## Like run, but detached in the background (needs API_KEY)
-	@docker run -it --rm -d -p 7766:7000  --env PDP_API_KEY=$(API_KEY) --env PDP_DEBUG=true permitio/pdp-v2:$(VERSION)
+	@docker run -it --rm -d -p 7766:7000 --env PDP_API_KEY --env PDP_DEBUG=true permitio/pdp-v2:$(VERSION)
 
 cargo-run: ## Run the Rust server alone on port 7766, without the image
-	cargo run --bin pdp-server --package pdp-server -- --port 7766
+	cargo run --bin pdp-server --package pdp-server -- --port 7766 --bin pdp-server --package pdp-server
