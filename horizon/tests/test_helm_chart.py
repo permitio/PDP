@@ -1,11 +1,12 @@
 """Render tests for the Helm chart in charts/pdp.
 
-They live here because the required `pytests` job runs exactly
-`pytest -s --cache-clear horizon/tests/`, and that job installs Helm for them. Without Helm on
-PATH they skip locally and fail in CI, so a runner that lost Helm cannot pass them silently.
+They live here because the required `pytests` job runs pytest on all of `horizon/tests/`, and
+that job installs Helm for them. Without Helm on PATH they skip locally and fail in CI, so a
+runner that lost Helm cannot pass them silently.
 """
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,6 +16,7 @@ import pytest
 import yaml
 
 CHART = Path(__file__).resolve().parents[2] / "charts" / "pdp"
+APP_VERSION = yaml.safe_load((CHART / "Chart.yaml").read_text(encoding="utf-8"))["appVersion"]
 TEMPLATE = ["template", "pdp", str(CHART), "--namespace", "pdp"]
 EXISTING_SECRET = {"existingApiKeySecret": {"name": "pdp-api-key", "key": "api-key"}}
 USER_PROVIDED_SECRET = {
@@ -24,11 +26,15 @@ USER_PROVIDED_SECRET = {
 SCHEDULING_KEYS = {"nodeSelector", "tolerations", "affinity"}
 SCHEDULING = {
     "nodeSelector": {"pool": "pdp"},
-    "tolerations": [{"key": "dedicated", "operator": "Equal", "value": "pdp", "effect": "NoSchedule"}],
+    "tolerations": [
+        {"key": "dedicated", "operator": "Equal", "value": "pdp", "effect": "NoSchedule"}
+    ],
     "affinity": {
         "nodeAffinity": {
             "requiredDuringSchedulingIgnoredDuringExecution": {
-                "nodeSelectorTerms": [{"matchExpressions": [{"key": "pool", "operator": "In", "values": ["pdp"]}]}]
+                "nodeSelectorTerms": [
+                    {"matchExpressions": [{"key": "pool", "operator": "In", "values": ["pdp"]}]}
+                ]
             }
         }
     },
@@ -39,13 +45,15 @@ def _helm() -> str:
     helm = shutil.which("helm")
     if helm is None:
         message = "helm is not on PATH: install Helm to run the chart tests"
-        if os.environ.get("CI"):
+        if os.environ.get("CI", ""):
             pytest.fail(message)
         pytest.skip(message)
     return helm
 
 
-def _helm_run(tmp_path: Path, command: list[str], values: dict[str, Any] | None) -> subprocess.CompletedProcess[str]:
+def _helm_run(
+    tmp_path: Path, command: list[str], values: dict[str, Any] | None
+) -> subprocess.CompletedProcess[str]:
     args = [_helm(), *command]
     if values is not None:
         values_file = tmp_path / "values.yaml"
@@ -69,9 +77,14 @@ def _pod_spec(docs: list[dict[str, Any]]) -> dict[str, Any]:
     return deployment["spec"]["template"]["spec"]
 
 
+def _container(docs: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    [container] = [c for c in _pod_spec(docs)["containers"] if c["name"] == name]
+    return container
+
+
 def _pdp_env(docs: list[dict[str, Any]], *names: str) -> list[dict[str, Any]]:
     """The PDP container's env entries with the given names, in render order."""
-    [container] = [c for c in _pod_spec(docs)["containers"] if c["name"] == "permitio-pdp"]
+    container = _container(docs, "permitio-pdp")
     return [entry for entry in container.get("env") or [] if entry["name"] in names]
 
 
@@ -110,9 +123,13 @@ def test_each_scheduling_value_renders_on_its_own(tmp_path, key):
     ("values", "volumes"),
     [
         pytest.param(
-            {"pdp": {"logs_forwarder": {"enabled": True}}}, ["fluent-bit-config", "logs"], id="logs-forwarder"
+            {"pdp": {"logs_forwarder": {"enabled": True}}},
+            ["fluent-bit-config", "logs"],
+            id="logs-forwarder",
         ),
-        pytest.param({"openshift": {"enabled": True}}, ["tmp-volume", "opa-volume"], id="openshift"),
+        pytest.param(
+            {"openshift": {"enabled": True}}, ["tmp-volume", "opa-volume"], id="openshift"
+        ),
     ],
 )
 def test_scheduling_values_sit_beside_the_optional_volumes(tmp_path, values, volumes):
@@ -136,7 +153,10 @@ def test_api_key_comes_from_the_chart_secret_by_default(tmp_path, values):
     assert secret["metadata"]["name"] == "permitio-pdp-secret"
     assert set(secret["data"]) == {"ApiKey"}
     assert _pdp_env(docs, "PDP_API_KEY") == [
-        {"name": "PDP_API_KEY", "valueFrom": {"secretKeyRef": {"name": "permitio-pdp-secret", "key": "ApiKey"}}}
+        {
+            "name": "PDP_API_KEY",
+            "valueFrom": {"secretKeyRef": {"name": "permitio-pdp-secret", "key": "ApiKey"}},
+        }
     ]
 
 
@@ -144,14 +164,19 @@ def test_existing_secret_replaces_the_chart_secret(tmp_path):
     docs = _render(tmp_path, {"pdp": EXISTING_SECRET})
     assert not _of_kind(docs, "Secret")
     assert _pdp_env(docs, "PDP_API_KEY") == [
-        {"name": "PDP_API_KEY", "valueFrom": {"secretKeyRef": {"name": "pdp-api-key", "key": "api-key"}}}
+        {
+            "name": "PDP_API_KEY",
+            "valueFrom": {"secretKeyRef": {"name": "pdp-api-key", "key": "api-key"}},
+        }
     ]
 
 
 def test_user_provided_secret_leaves_the_api_key_to_pdp_envs(tmp_path):
     docs = _render(tmp_path, {"pdp": USER_PROVIDED_SECRET})
     assert not _of_kind(docs, "Secret")
-    assert _pdp_env(docs, "PDP_API_KEY") == [{"name": "PDP_API_KEY", "value": "vault:secret/data/pdp#api-key"}]
+    assert _pdp_env(docs, "PDP_API_KEY") == [
+        {"name": "PDP_API_KEY", "value": "vault:secret/data/pdp#api-key"}
+    ]
 
 
 def test_user_provided_secret_without_pdp_envs_sets_no_api_key(tmp_path):
@@ -171,4 +196,43 @@ def test_user_provided_secret_given_as_a_string_fails_to_render(tmp_path, value)
     # A quoted "false" is truthy in a template, so without this check it would drop PDP_API_KEY.
     result = _helm_run(tmp_path, TEMPLATE, {"pdp": {"userProvidedSecret": value}})
     assert result.returncode != 0
-    assert f'pdp.userProvidedSecret must be true or false, got the string "{value}"' in result.stderr
+    assert (
+        f'pdp.userProvidedSecret must be true or false, got the string "{value}"' in result.stderr
+    )
+
+
+def test_app_version_is_a_stable_pdp_release() -> None:
+    """The default image is a fixed stable release, never a floating tag such as latest."""
+    assert isinstance(APP_VERSION, str)
+    assert re.fullmatch(r"\d+\.\d+\.\d+", APP_VERSION), APP_VERSION
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param(None, id="defaults"),
+        pytest.param({"pdp": {"image": {"tag": ""}}}, id="empty-tag"),
+        # A null in a values file removes the key, which must fall back like an empty tag.
+        pytest.param({"pdp": {"image": {"tag": None}}}, id="null-tag"),
+    ],
+)
+def test_pdp_image_defaults_to_the_app_version(
+    tmp_path: Path, values: dict[str, Any] | None
+) -> None:
+    """Without a tag the PDP runs the chart's appVersion, not latest."""
+    image = _container(_render(tmp_path, values), "permitio-pdp")["image"]
+    assert image == f"permitio/pdp-v2:{APP_VERSION}"
+
+
+@pytest.mark.parametrize("tag", ["0.9.16", "latest"])
+def test_an_explicit_pdp_image_tag_wins(tmp_path: Path, tag: str) -> None:
+    """A tag set in values replaces the appVersion, latest included."""
+    image = _container(_render(tmp_path, {"pdp": {"image": {"tag": tag}}}), "permitio-pdp")["image"]
+    assert image == f"permitio/pdp-v2:{tag}"
+
+
+def test_logs_forwarder_image_is_pinned_by_digest(tmp_path: Path) -> None:
+    """The fluent-bit sidecar runs the exact image the chart was released with."""
+    docs = _render(tmp_path, {"pdp": {"logs_forwarder": {"enabled": True}}})
+    image = _container(docs, "fluentbit")["image"]
+    assert re.fullmatch(r"fluent/fluent-bit:[\w.]+@sha256:[0-9a-f]{64}", image), image

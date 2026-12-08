@@ -14,9 +14,9 @@ healthy, which is before OPAL's default 60s first backup.
 
 ### Prepare repo for building PDP image
 
-From the repository root, download the custom OPA source. This clones the private
-`permitio/permit-opa` next to the repo over SSH (so it needs access to it) and packs its source
-into `custom/custom_opa.tar.gz`, which the image build picks up.
+From the repository root, download the custom OPA source. This clones the private OPA build
+repository (named in the root README) next to the repo over SSH (so it needs access to it)
+and packs its source into `custom/custom_opa.tar.gz`, which the image build picks up.
 
 ```bash
 make prepare

@@ -46,7 +46,9 @@ def test_update_policy_rejects_unauthenticated(pdp: MockPermitPDP, monkeypatch):
     missing = client.post("/update_policy", follow_redirects=False)
     assert missing.status_code == 401
     assert missing.json()["detail"] == "Missing Authorization header"
-    invalid = client.post("/update_policy", headers={"authorization": "Bearer wrong"}, follow_redirects=False)
+    invalid = client.post(
+        "/update_policy", headers={"authorization": "Bearer wrong"}, follow_redirects=False
+    )
     assert invalid.status_code == 401
     trigger.assert_not_awaited()
 
@@ -57,7 +59,9 @@ def test_update_policy_malformed_header_is_401_not_500(pdp: MockPermitPDP, monke
     monkeypatch.setattr(pdp._opal.policy_updater, "trigger_update_policy", trigger)
     client = TestClient(pdp._app)
 
-    response = client.post("/update_policy", headers={"authorization": value}, follow_redirects=False)
+    response = client.post(
+        "/update_policy", headers={"authorization": value}, follow_redirects=False
+    )
 
     assert response.status_code == 401
     trigger.assert_not_awaited()
@@ -67,7 +71,9 @@ def test_update_policy_data_triggers_updater(pdp: MockPermitPDP, auth: dict[str,
     get_base = AsyncMock()
     monkeypatch.setattr(pdp._opal.data_updater, "get_base_policy_data", get_base)
 
-    response = TestClient(pdp._app).post("/update_policy_data", headers=auth, follow_redirects=False)
+    response = TestClient(pdp._app).post(
+        "/update_policy_data", headers=auth, follow_redirects=False
+    )
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "triggered": True}
@@ -75,14 +81,17 @@ def test_update_policy_data_triggers_updater(pdp: MockPermitPDP, auth: dict[str,
 
 
 DISABLED_UPDATER_DETAILS = {
-    "policy_updater": "Policy Updater is currently disabled. Dynamic policy updates are not available.",
+    "policy_updater": (
+        "Policy Updater is currently disabled. Dynamic policy updates are not available."
+    ),
     # Exact parity with the canonical data route (opal_client/data/api.py).
     "data_updater": "Data Updater is currently disabled. Dynamic data updates are not available.",
 }
 
 
 @pytest.mark.parametrize(
-    ("route", "updater"), [("/update_policy", "policy_updater"), ("/update_policy_data", "data_updater")]
+    ("route", "updater"),
+    [("/update_policy", "policy_updater"), ("/update_policy_data", "data_updater")],
 )
 def test_legacy_route_returns_503_when_its_updater_is_disabled(
     pdp: MockPermitPDP, auth: dict[str, str], monkeypatch, route: str, updater: str
@@ -103,18 +112,24 @@ def test_update_policy_data_rejects_unauthenticated(pdp: MockPermitPDP, monkeypa
     missing = client.post("/update_policy_data", follow_redirects=False)
     assert missing.status_code == 401
     assert missing.json()["detail"] == "Missing Authorization header"
-    invalid = client.post("/update_policy_data", headers={"authorization": "Bearer wrong"}, follow_redirects=False)
+    invalid = client.post(
+        "/update_policy_data", headers={"authorization": "Bearer wrong"}, follow_redirects=False
+    )
     assert invalid.status_code == 401
     get_base.assert_not_awaited()
 
 
 @pytest.mark.parametrize("value", MALFORMED_AUTH_HEADERS)
-def test_update_policy_data_malformed_header_is_401_not_500(pdp: MockPermitPDP, monkeypatch, value: str):
+def test_update_policy_data_malformed_header_is_401_not_500(
+    pdp: MockPermitPDP, monkeypatch, value: str
+):
     get_base = AsyncMock()
     monkeypatch.setattr(pdp._opal.data_updater, "get_base_policy_data", get_base)
     client = TestClient(pdp._app)
 
-    response = client.post("/update_policy_data", headers={"authorization": value}, follow_redirects=False)
+    response = client.post(
+        "/update_policy_data", headers={"authorization": value}, follow_redirects=False
+    )
 
     assert response.status_code == 401
     get_base.assert_not_awaited()

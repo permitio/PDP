@@ -37,7 +37,8 @@ def test_an_invalid_remote_config_logs_the_validation_error_without_the_response
     monkeypatch, fetcher: RemoteConfigFetcher, logged: list[str]
 ):
     _control_plane_returns(
-        monkeypatch, {"opal_client": {"CLIENT_TOKEN": FAKE_CLIENT_TOKEN}, "context": "not-a-mapping"}
+        monkeypatch,
+        {"opal_client": {"CLIENT_TOKEN": FAKE_CLIENT_TOKEN}, "context": "not-a-mapping"},
     )
 
     with pytest.raises(ValidationError):

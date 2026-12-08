@@ -33,11 +33,6 @@ from horizon.state import PersistentStateHandler
 if TYPE_CHECKING:
     from loguru import Record
 
-# Every PermitPDP() registers handlers on OPAL's app with on_event, as OPAL itself does (pdp.py
-# suppresses the deprecation on each call), and FastAPI warns on each one. The module builds a PDP
-# per test, so without this filter it would add about 170 copies of that known warning.
-pytestmark = pytest.mark.filterwarnings(r"ignore:\s*on_event is deprecated:DeprecationWarning")
-
 PDP_TOKEN = "data-updater-disabled-test-token"
 AUTH = {"Authorization": f"Bearer {PDP_TOKEN}"}
 CREATED_USER = {"id": "4f1d2a60-0000-4000-8000-000000000001", "key": "user-1"}
@@ -80,7 +75,12 @@ def start_pdp(monkeypatch) -> Iterator[Callable[..., StartedPDP]]:
     the control plane's facts API answers every call with CREATED_USER.
     """
     remote_config = RemoteConfig(
-        context={"org_id": str(uuid4()), "project_id": str(uuid4()), "env_id": str(uuid4()), "client_id": "pdp"}
+        context={
+            "org_id": str(uuid4()),
+            "project_id": str(uuid4()),
+            "env_id": str(uuid4()),
+            "client_id": "pdp",
+        }
     )
     monkeypatch.setattr("horizon.startup.remote_config._remote_config", remote_config)
     monkeypatch.setattr(api_keys, "_env_api_key", PDP_TOKEN)
@@ -138,11 +138,19 @@ def logged_debug() -> Iterator[list["Record"]]:
 
 
 def _create_user(started: StartedPDP, headers: dict[str, str]) -> httpx.Response:
-    return started.client.post("/facts/users", headers={**AUTH, **headers}, json={"key": CREATED_USER["key"]})
+    response = started.client.post(
+        "/facts/users", headers={**AUTH, **headers}, json={"key": CREATED_USER["key"]}
+    )
+    # starlette types TestClient against httpx2, which is not installed, so ty reads its
+    # responses as Unknown.
+    assert isinstance(response, httpx.Response)
+    return response
 
 
 def _disabled_updater_warnings(records: list["Record"]) -> list[str]:
-    return [record["message"] for record in records if "data updater is disabled" in record["message"]]
+    return [
+        record["message"] for record in records if "data updater is disabled" in record["message"]
+    ]
 
 
 def test_the_pdp_starts_without_the_data_updater_and_says_so_once(start_pdp, logged_warnings):
@@ -151,7 +159,10 @@ def test_the_pdp_starts_without_the_data_updater_and_says_so_once(start_pdp, log
     assert started.pdp._opal.data_updater is None
     (warning,) = _disabled_updater_warnings(logged_warnings)
     assert "OPAL_DATA_UPDATER_ENABLED=false" in warning
-    assert "facts writes are forwarded to the control plane without waiting for them to apply" in warning
+    assert (
+        "facts writes are forwarded to the control plane without waiting for them to apply"
+        in warning
+    )
 
 
 def test_the_pdp_with_the_data_updater_does_not_say_it_is_disabled(start_pdp, logged_warnings):
@@ -168,7 +179,8 @@ def test_the_pdp_with_the_data_updater_does_not_say_it_is_disabled(start_pdp, lo
 )
 def test_a_facts_write_without_the_data_updater_returns_the_backend_response(start_pdp, headers):
     """The write is forwarded as a plain one, so the control plane sends the update to the PDPs that
-    have a data updater, and the backend's answer comes back without a wait."""
+    have a data updater, and the backend's answer comes back without a wait.
+    """
     started = start_pdp(data_updater_enabled=False)
 
     response = _create_user(started, headers)
@@ -200,7 +212,9 @@ def test_a_facts_unassign_without_the_data_updater_still_sends_return_deleted(st
     [({"X-Wait-timeout": "5"}, 1), ({}, 0)],
     ids=["wait-header", "no-wait-header"],
 )
-def test_x_wait_timeout_without_the_data_updater_is_ignored_with_a_debug_log(start_pdp, logged_debug, headers, ignored):
+def test_x_wait_timeout_without_the_data_updater_is_ignored_with_a_debug_log(
+    start_pdp, logged_debug, headers, ignored
+):
     started = start_pdp(data_updater_enabled=False)
 
     _create_user(started, headers)

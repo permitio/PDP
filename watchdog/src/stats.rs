@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
-/// Statistics for the subprocess managed by CommandWatchdog
+/// Statistics for the subprocess managed by `CommandWatchdog`
 #[derive(Debug, Default)]
 pub(crate) struct CommandWatchdogStats {
     /// Counter for how many times the process has been started
@@ -31,7 +31,7 @@ impl CommandWatchdogStats {
     }
 }
 
-/// Statistics for the ServiceWatchdog
+/// Statistics for the `ServiceWatchdog`
 #[derive(Debug, Default)]
 pub(crate) struct ServiceWatchdogStats {
     /// Total number of health checks performed

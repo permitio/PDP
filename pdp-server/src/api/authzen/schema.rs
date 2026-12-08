@@ -58,7 +58,7 @@ pub struct AuthZenAction {
 
 // Common conversion implementations to reduce duplication across search handlers
 
-/// Convert AuthZenSubject to OPA User type
+/// Convert `AuthZenSubject` to OPA User type
 impl From<AuthZenSubject> for User {
     fn from(val: AuthZenSubject) -> Self {
         let mut properties = val.properties.unwrap_or_default();
@@ -85,7 +85,7 @@ impl From<AuthZenSubject> for User {
     }
 }
 
-/// Convert AuthZenResource to OPA Resource type
+/// Convert `AuthZenResource` to OPA Resource type
 impl From<AuthZenResource> for Resource {
     fn from(val: AuthZenResource) -> Self {
         let mut properties = val.properties.unwrap_or_default();

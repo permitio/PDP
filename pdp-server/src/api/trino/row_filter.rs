@@ -56,15 +56,12 @@ async fn get_row_filter_expressions(
     cache_control: &ClientCacheControl,
 ) -> Vec<TrinoRowFilterResponse> {
     // Extract table from resource, return empty if not a table resource
-    let table = match &query.action.resource {
-        TrinoResource::Table { table } => table,
-        _ => {
-            log::warn!(
-                "Row filter request for non-table resource: {}",
-                query.action.resource.to_debug_string()
-            );
-            return vec![];
-        }
+    let TrinoResource::Table { table } = &query.action.resource else {
+        log::warn!(
+            "Row filter request for non-table resource: {}",
+            query.action.resource.to_debug_string()
+        );
+        return vec![];
     };
 
     // Build resource name using same format as checks.rs
@@ -76,25 +73,19 @@ async fn get_row_filter_expressions(
     );
 
     // Check if we have a config loaded
-    let config = match &state.trino_authz_config {
-        Some(config) => config,
-        None => {
-            log::info!("No Trino authz config loaded, returning empty filter list");
-            return vec![];
-        }
+    let Some(config) = &state.trino_authz_config else {
+        log::info!("No Trino authz config loaded, returning empty filter list");
+        return vec![];
     };
 
     // Get filters for this resource
-    let filters = match config.get_filters(&resource_name) {
-        Some(filters) => filters,
-        None => {
-            log::info!(
-                "No row filters configured for resource: {} (user: {})",
-                resource_name,
-                query.context.identity.user
-            );
-            return vec![];
-        }
+    let Some(filters) = config.get_filters(&resource_name) else {
+        log::info!(
+            "No row filters configured for resource: {} (user: {})",
+            resource_name,
+            query.context.identity.user
+        );
+        return vec![];
     };
 
     if filters.is_empty() {
@@ -160,7 +151,7 @@ async fn get_row_filter_expressions(
     expressions
 }
 
-/// Build an AllowedQuery for row filter permission checks
+/// Build an `AllowedQuery` for row filter permission checks
 fn build_row_filter_query(
     query: &TrinoRowFilterQuery,
     resource_name: &str,
@@ -268,8 +259,7 @@ mod tests {
         // Test when config is loaded but no filters for this specific table
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         let test_request = json!({
             "input": {
@@ -307,8 +297,7 @@ mod tests {
         // Test when user has permissions for all filters
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response - user has permissions for both filters
         fixture
@@ -368,8 +357,7 @@ mod tests {
         // Test when user has permissions for only some filters
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response - user has permission for first filter only
         fixture
@@ -428,8 +416,7 @@ mod tests {
         // Test when user has no permissions for any filters
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response - user has no permissions
         fixture
@@ -487,8 +474,7 @@ mod tests {
         // Test with a table that has only one filter
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response - user has permission for the single filter
         fixture
@@ -546,8 +532,7 @@ mod tests {
         // Test when OPA returns an error
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response that returns an error
         fixture
@@ -622,8 +607,7 @@ mod tests {
     async fn test_trino_row_filter_with_cache_headers() {
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response
         fixture

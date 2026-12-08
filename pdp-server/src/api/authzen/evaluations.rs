@@ -12,6 +12,7 @@ use axum::{
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use utoipa::ToSchema;
 
 /// AuthZen Evaluations Request - for batch evaluation of multiple access requests
@@ -85,26 +86,10 @@ fn convert_to_allowed_query(
     evaluation: &IndividualEvaluation,
     defaults: &AccessEvaluationsRequest,
 ) -> Result<AllowedQuery, Vec<&'static str>> {
-    // Get subject from evaluation or default
-    let subject = match (&evaluation.subject, &defaults.subject) {
-        (Some(s), _) => Some(s),
-        (None, Some(s)) => Some(s),
-        _ => None,
-    };
-
-    // Get resource from evaluation or default
-    let resource = match (&evaluation.resource, &defaults.resource) {
-        (Some(r), _) => Some(r),
-        (None, Some(r)) => Some(r),
-        _ => None,
-    };
-
-    // Get action from evaluation or default
-    let action = match (&evaluation.action, &defaults.action) {
-        (Some(a), _) => Some(a),
-        (None, Some(a)) => Some(a),
-        _ => None,
-    };
+    // Each field comes from the evaluation, or from the request-level default
+    let subject = evaluation.subject.as_ref().or(defaults.subject.as_ref());
+    let resource = evaluation.resource.as_ref().or(defaults.resource.as_ref());
+    let action = evaluation.action.as_ref().or(defaults.action.as_ref());
 
     // Merge context from evaluation and default
     let mut context = defaults.context.clone().unwrap_or_default();
@@ -112,28 +97,26 @@ fn convert_to_allowed_query(
         context.extend(eval_context.clone());
     }
 
-    // Check for missing fields
-    let mut missing_fields = Vec::new();
-    if subject.is_none() {
-        missing_fields.push("subject");
-    }
-    if resource.is_none() {
-        missing_fields.push("resource");
-    }
-    if action.is_none() {
-        missing_fields.push("action");
-    }
-
-    // Return error if any required field is missing
-    if !missing_fields.is_empty() {
+    // Return error listing every missing required field
+    let (Some(subject), Some(resource), Some(action)) = (subject, resource, action) else {
+        let mut missing_fields = Vec::new();
+        if subject.is_none() {
+            missing_fields.push("subject");
+        }
+        if resource.is_none() {
+            missing_fields.push("resource");
+        }
+        if action.is_none() {
+            missing_fields.push("action");
+        }
         return Err(missing_fields);
-    }
+    };
 
     // Create a complete AccessEvaluationRequest
     let req = AccessEvaluationRequest {
-        subject: subject.unwrap().clone(),
-        resource: resource.unwrap().clone(),
-        action: action.unwrap().clone(),
+        subject: subject.clone(),
+        resource: resource.clone(),
+        action: action.clone(),
         context: Some(context),
     };
 
@@ -206,12 +189,13 @@ pub async fn access_evaluations_handler(
         for (idx, eval, missing) in missing_details {
             let eval_json = serde_json::to_string_pretty(&eval)
                 .unwrap_or_else(|_| "Unable to serialize".to_string());
-            error_msg.push_str(&format!(
+            let _ = write!(
+                error_msg,
                 "- Evaluation at position {}: Missing required fields: {}\n  Provided evaluation: {}\n",
                 idx,
                 missing.join(", "),
                 eval_json
-            ));
+            );
         }
 
         error_msg.push_str("\nPlease provide all required fields (subject, resource, action) either in individual evaluations or at the request level.");
@@ -246,6 +230,44 @@ mod tests {
     use super::*;
     use crate::test_utils::TestFixture;
     use serde_json::json;
+
+    fn evaluations_request(request: &serde_json::Value) -> AccessEvaluationsRequest {
+        serde_json::from_value(request.clone()).unwrap()
+    }
+
+    #[test]
+    fn test_convert_prefers_the_evaluations_fields_over_the_defaults() {
+        let request = evaluations_request(&json!({
+            "subject": {"type": "user", "id": "default-user"},
+            "resource": {"type": "default-type"},
+            "action": {"name": "default-action"},
+            "evaluations": [
+                {"subject": {"type": "user", "id": "alice"}, "action": {"name": "write"}}
+            ]
+        }));
+
+        let query = convert_to_allowed_query(&request.evaluations[0], &request).unwrap();
+
+        assert_eq!(query.user.key, "alice");
+        assert_eq!(query.resource.r#type, "default-type");
+        assert_eq!(query.action, "write");
+    }
+
+    #[test]
+    fn test_convert_lists_every_missing_field_in_order() {
+        let request = evaluations_request(&json!({
+            "evaluations": [{}, {"resource": {"type": "document"}}]
+        }));
+
+        assert_eq!(
+            convert_to_allowed_query(&request.evaluations[0], &request).err(),
+            Some(vec!["subject", "resource", "action"])
+        );
+        assert_eq!(
+            convert_to_allowed_query(&request.evaluations[1], &request).err(),
+            Some(vec!["subject", "action"])
+        );
+    }
 
     #[tokio::test]
     async fn test_access_evaluations_multiple_requests() {

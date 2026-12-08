@@ -1,0 +1,23 @@
+# Spell-check exceptions for the typos hook. Only real exceptions belong here: package names,
+# field names a spelling fix must not change, accepted spellings and test data. Fix any other
+# finding in the code.
+
+[default]
+extend-ignore-re = [
+  # The SHA-256("abc") hex prefix in a Rust test.
+  "ba7816bf8f01cfea",
+  # Punycode labels in IDNA test data, such as `xn--exmple-cua` for `exämple`.
+  'xn--[a-z0-9-]+',
+  # Test input: the bytes `caf` followed by a Latin-1 `é`, written as a `\xe9` escape.
+  'caf\\+xe9',
+]
+
+[default.extend-words]
+# The certifi CA bundle package. typos matches words case-insensitively, so this also covers
+# the CERTIFI constants.
+certifi = "certifi"
+# A field of KongAuthorizationInputService (horizon/enforcer/schemas_kong.py). Renaming it
+# changes which input the model accepts, which a spelling fix must not do.
+procotol = "procotol"
+# Accepted spelling; the codebase uses it throughout.
+unparseable = "unparseable"

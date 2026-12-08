@@ -102,7 +102,7 @@ pub fn check_cache_health<'a>(
     let cache_clone = state.cache.clone();
     Box::pin(async move {
         match cache_clone.as_ref().health_check().await {
-            Ok(_) => ComponentStatus {
+            Ok(()) => ComponentStatus {
                 status: HealthStatusType::Ok,
                 error: None,
                 details: None,
@@ -180,7 +180,7 @@ mod tests {
     use std::sync::Arc;
     use tokio::time::sleep;
 
-    async fn create_test_app_state(health_timeout_secs: f64) -> AppState {
+    fn create_test_app_state(health_timeout_secs: f64) -> AppState {
         let pdp_config = PDPConfig {
             healthcheck_timeout: health_timeout_secs,
             opa: OpaConfig {
@@ -203,8 +203,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_run_health_check_successful_within_timeout() {
-        let app_state = create_test_app_state(0.1).await;
-
         fn successful_check<'a>(
             _state: &'a AppState,
         ) -> Pin<Box<dyn Future<Output = ComponentStatus> + Send + 'a>> {
@@ -218,6 +216,7 @@ mod tests {
             })
         }
 
+        let app_state = create_test_app_state(0.1);
         let result = run_health_check("FastSuccess", successful_check, app_state).await;
         assert_eq!(result.status, HealthStatusType::Ok);
         assert!(result.error.is_none());
@@ -225,8 +224,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_run_health_check_times_out() {
-        let app_state = create_test_app_state(0.1).await;
-
         fn slow_check<'a>(
             _state: &'a AppState,
         ) -> Pin<Box<dyn Future<Output = ComponentStatus> + Send + 'a>> {
@@ -240,6 +237,7 @@ mod tests {
             })
         }
 
+        let app_state = create_test_app_state(0.1);
         let result = run_health_check("SlowChecker", slow_check, app_state).await;
         assert_eq!(result.status, HealthStatusType::Error);
         assert_eq!(
@@ -250,8 +248,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_run_health_check_fails_within_timeout() {
-        let app_state = create_test_app_state(0.1).await;
-
         fn failing_check<'a>(
             _state: &'a AppState,
         ) -> Pin<Box<dyn Future<Output = ComponentStatus> + Send + 'a>> {
@@ -265,6 +261,7 @@ mod tests {
             })
         }
 
+        let app_state = create_test_app_state(0.1);
         let result = run_health_check("FastFailure", failing_check, app_state).await;
         assert_eq!(result.status, HealthStatusType::Error);
         assert_eq!(result.error, Some("mock failure".to_string()));

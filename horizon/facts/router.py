@@ -352,17 +352,19 @@ async def forward_request_without_local_update(
     path: str,
     query_params: dict[str, Any] | None = None,
 ) -> Response:
-    """Forward a facts write from a PDP whose OPAL data updater is disabled, and return the backend's response.
+    """Forward a facts write from a PDP whose OPAL data updater is disabled.
 
-    Such a PDP applies no data updates, so it has none to publish or wait for, and X-Wait-timeout and
-    X-Timeout-Policy do not apply. The write goes out without the consistent-update header: that
+    Returns the backend's response.
+
+    Such a PDP applies no data updates, so it has none to publish or wait for, and X-Wait-timeout
+    and X-Timeout-Policy do not apply. The write goes out without the consistent-update header: that
     header tells the control plane this PDP publishes the change itself, so the control plane sends
     no data update for it to any PDP in the environment.
     """
     if "X-Wait-timeout" in request.headers:
         logger.debug(
-            "Ignoring X-Wait-timeout: OPAL's data updater is disabled, so this PDP does not apply facts "
-            "updates and has none to wait for"
+            "Ignoring X-Wait-timeout: OPAL's data updater is disabled, so this PDP "
+            "does not apply facts updates and has none to wait for"
         )
     response = await client.send_forward_request(request, path, query_params=query_params)
     return client.convert_response(response)
@@ -381,10 +383,14 @@ async def forward_request_then_wait_for_update(
     query_params: dict[str, Any] | None = None,
 ) -> Response:
     if update_subscriber is None:
-        return await forward_request_without_local_update(client, request, path=path, query_params=query_params)
+        return await forward_request_without_local_update(
+            client, request, path=path, query_params=query_params
+        )
 
     _update_id = update_id or uuid4()
-    response = await client.send_forward_request(request, path, query_params=query_params, is_consistent_update=True)
+    response = await client.send_forward_request(
+        request, path, query_params=query_params, is_consistent_update=True
+    )
     body = client.extract_body(response)
     if body is None:
         return client.convert_response(response)
@@ -394,7 +400,9 @@ async def forward_request_then_wait_for_update(
             list(entries_callback(request, body, _update_id)), update_id=_update_id
         )
     except KeyError as e:
-        logger.warning(f"Missing required field {e.args[0]} in the response body, skipping wait for update.")
+        logger.warning(
+            f"Missing required field {e.args[0]} in the response body, skipping wait for update."
+        )
         return client.convert_response(response)
 
     try:
@@ -434,7 +442,9 @@ async def forward_request_then_wait_for_update(
     methods=["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"],
     include_in_schema=False,
 )
-async def forward_remaining_requests(request: FastApiRequest, client: FactsClientDependency, full_path: str):
+async def forward_remaining_requests(
+    request: FastApiRequest, client: FactsClientDependency, full_path: str
+):
     forward_request = await client.build_forward_request(request, full_path)
     response = await client.send(forward_request, stream=True)
     return client.convert_response(response, stream=True)

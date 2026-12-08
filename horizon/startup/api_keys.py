@@ -1,7 +1,7 @@
 import os
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import requests
 from opal_common.logger import logger
@@ -39,33 +39,42 @@ class EnvApiKeyFetcher:
         if sidecar_config.API_KEY and sidecar_config.API_KEY != MOCK_API_KEY:
             if sidecar_config.ORG_API_KEY or sidecar_config.PROJECT_API_KEY:
                 logger.warning(
-                    "PDP_API_KEY is set, but PDP_ORG_API_KEY or PDP_PROJECT_API_KEY are also set and will be ignored."
+                    "PDP_API_KEY is set, but PDP_ORG_API_KEY or PDP_PROJECT_API_KEY "
+                    "are also set and will be ignored."
                 )
             return ApiKeyLevel.ENVIRONMENT
 
         if sidecar_config.PROJECT_API_KEY:
             if sidecar_config.ORG_API_KEY:
-                logger.warning("PDP_PROJECT_API_KEY is set, but PDP_ORG_API_KEY is also set and will be ignored.")
+                logger.warning(
+                    "PDP_PROJECT_API_KEY is set, but PDP_ORG_API_KEY is also set and "
+                    "will be ignored."
+                )
             if sidecar_config.ACTIVE_PROJECT:
                 logger.warning(
-                    "PDP_PROJECT_API_KEY is set, but PDP_ACTIVE_PROJECT is also set and will be ignored: "
-                    "the project comes from the project API key's own scope."
+                    "PDP_PROJECT_API_KEY is set, but PDP_ACTIVE_PROJECT is also set "
+                    "and will be ignored: the project comes from the project API key's "
+                    "own scope."
                 )
             if not sidecar_config.ACTIVE_ENV:
-                raise ApiKeyError(
-                    "PDP_PROJECT_API_KEY is set, but PDP_ACTIVE_ENV is not. Please set it with Environment ID or Key."
+                msg = (
+                    "PDP_PROJECT_API_KEY is set, but PDP_ACTIVE_ENV is not. Please set "
+                    "it with Environment ID or Key."
                 )
+                raise ApiKeyError(msg)
             return ApiKeyLevel.PROJECT
 
         if sidecar_config.ORG_API_KEY:
             if not sidecar_config.ACTIVE_ENV or not sidecar_config.ACTIVE_PROJECT:
-                raise ApiKeyError(
+                msg = (
                     "PDP_ORG_API_KEY is set, but PDP_ACTIVE_ENV or PDP_ACTIVE_PROJECT are not. "
                     "Please set them with Environment ID/Key and Project ID/Key."
                 )
+                raise ApiKeyError(msg)
             return ApiKeyLevel.ORGANIZATION
 
-        raise ApiKeyError("No API key specified. Please specify one with the PDP_API_KEY environment variable.")
+        msg = "No API key specified. Please specify one with the PDP_API_KEY environment variable."
+        raise ApiKeyError(msg)
 
     def get_env_api_key_by_level(self) -> str:
         api_key_level = self.api_key_level
@@ -80,18 +89,20 @@ class EnvApiKeyFetcher:
             # scope, so PDP_ACTIVE_PROJECT and PDP_ORG_API_KEY play no part here.
             api_key = sidecar_config.PROJECT_API_KEY
             scope = self.fetch_scope(api_key)
-            active_project_id = scope.get("project_id") if scope else None
+            active_project_id = scope.get("project_id") if scope is not None else None
             if not active_project_id:
-                raise ApiKeyError(
-                    f"PDP_PROJECT_API_KEY is set, but {self.scope_url} returned no project_id for it. "
-                    "Check that PDP_PROJECT_API_KEY is a project-level API key and that the control plane "
-                    "is reachable."
+                msg = (
+                    f"PDP_PROJECT_API_KEY is set, but {self.scope_url} returned no "
+                    "project_id for it. Check that PDP_PROJECT_API_KEY is a "
+                    "project-level API key and that the control plane is reachable."
                 )
+                raise ApiKeyError(msg)
         return self._fetch_env_key(api_key, active_project_id, active_env_id)
 
     def _fetch_env_key(self, api_key: str, active_project_key: str, active_env_key: str) -> str:
-        """
-        fetches the active environment's API Key by identifying with the provided Project/Organization API Key.
+        """Fetches the active environment's API Key.
+
+        Identifies with the provided Project/Organization API Key.
         """
         api_key_url = f"{self._backend_url}/v2/api-key/{active_project_key}/{active_env_key}"
         logger.info("Fetching Environment API Key from control plane: {url}", url=api_key_url)
@@ -102,22 +113,22 @@ class EnvApiKeyFetcher:
             ).get(url=api_key_url)
         )
         try:
-            secret = fetch_with_retry().get("secret")
+            # retry(**config) is typed Any, and so is the JSON it returns.
+            secret = cast("str | None", fetch_with_retry().get("secret"))
         except requests.RequestException as e:
             logger.warning(f"Failed to get Environment API Key: {e}")
             raise
         if secret is None:
-            raise ApiKeyError(f"No secret found in the Environment API Key response from {api_key_url}.")
+            msg = f"No secret found in the Environment API Key response from {api_key_url}."
+            raise ApiKeyError(msg)
         return secret
 
     @property
     def scope_url(self) -> str:
         return f"{self._backend_url}/v2/api-key/scope"
 
-    def fetch_scope(self, api_key: str) -> dict | None:
-        """
-        fetches the provided Project/Organization Scope.
-        """
+    def fetch_scope(self, api_key: str) -> dict[str, Any] | None:
+        """Fetches the provided Project/Organization Scope."""
         logger.info("Fetching Scope from control plane: {url}", url=self.scope_url)
         fetch_with_retry = retry(**self._retry_config)(
             lambda: BlockingRequest(
@@ -137,7 +148,7 @@ _env_api_key: str | None = None
 
 def get_env_api_key() -> str:
     global _env_api_key  # noqa: PLW0603 - fetched from the control plane once per process
-    if not _env_api_key:
+    if _env_api_key is None or _env_api_key == "":
         try:
             _env_api_key = EnvApiKeyFetcher().get_env_api_key_by_level()
         except Exception as e:
@@ -184,8 +195,11 @@ def hand_off_env_api_key() -> None:
     env_api_key = get_env_api_key()
     if not env_api_key:
         logger.error(
-            "The Environment API Key is empty, so it was not written to {path} (PDP_API_KEY_HANDOFF_FILE) for "
-            "the PDP front server. Check the API key of the environment PDP_ACTIVE_ENV names.",
+            (
+                "The Environment API Key is empty, so it was not written to {path} "
+                "(PDP_API_KEY_HANDOFF_FILE) for the PDP front server. Check the API key of "
+                "the environment PDP_ACTIVE_ENV names."
+            ),
             path=path,
         )
         raise SystemExit(GUNICORN_EXIT_APP)
@@ -193,8 +207,10 @@ def hand_off_env_api_key() -> None:
         _write_owner_only_file_atomically(Path(path), env_api_key)
     except OSError as e:
         logger.error(
-            "Failed to write the Environment API Key to {path} (PDP_API_KEY_HANDOFF_FILE) for the PDP front "
-            "server: {error_type}: {error}",
+            (
+                "Failed to write the Environment API Key to {path} "
+                "(PDP_API_KEY_HANDOFF_FILE) for the PDP front server: {error_type}: {error}"
+            ),
             path=path,
             error_type=type(e).__name__,
             error=e,

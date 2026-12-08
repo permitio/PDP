@@ -1,0 +1,15 @@
+# cargo audit's configuration, read from the repository root by the `cargo audit` job in
+# .github/workflows/tests.yml and by the scheduled security scan.
+#
+# Ignore an advisory only with a written reachability argument: one advisory per line, ending in
+# `# <reason>; expires YYYY-MM-DD`, for example
+#
+#   ignore = [
+#       "RUSTSEC-2026-0000",  # needs feature x, which nothing enables; expires 2027-01-31
+#   ]
+#
+# The waiver-parity pre-commit hook (.github/scripts/check_waiver_parity.py) fails on an entry
+# without a reason or an expiry, or past its expiry, and the weekly digest warns 30 days ahead.
+# cargo deny's waivers live in deny.toml.
+[advisories]
+ignore = []

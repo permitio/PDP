@@ -4,7 +4,10 @@ import pytest
 from pydantic import TypeAdapter
 
 from horizon.enforcer.schemas import HttpUrlStr, MappingRuleData, UrlTypes
-from horizon.enforcer.utils.mapping_rules_utils import ConflictingQueryParameterError, MappingRulesUtils
+from horizon.enforcer.utils.mapping_rules_utils import (
+    ConflictingQueryParameterError,
+    MappingRulesUtils,
+)
 
 _URL = TypeAdapter(HttpUrlStr)
 
@@ -12,7 +15,9 @@ BASE = "https://api.example.com/documents"
 
 
 def _matches(rule_url: str, request_url: str, url_type: UrlTypes = UrlTypes.DEFAULT) -> bool:
-    rule = MappingRuleData(url=rule_url, http_method="get", resource="document", action="read", url_type=url_type)
+    rule = MappingRuleData(
+        url=rule_url, http_method="get", resource="document", action="read", url_type=url_type
+    )
     url = _URL.validate_python(request_url)  # what UrlAuthorizationQuery.url holds
     return MappingRulesUtils.extract_mapping_rule_by_request([rule], "GET", url) is rule
 
@@ -35,9 +40,12 @@ def _matches(rule_url: str, request_url: str, url_type: UrlTypes = UrlTypes.DEFA
         ("(?P<", UrlTypes.REGEX),
     ],
 )
-def test_a_malformed_rule_url_matches_nothing_and_raises_nothing(rule_url: str, url_type: UrlTypes, request_url: str):
+def test_a_malformed_rule_url_matches_nothing_and_raises_nothing(
+    rule_url: str, url_type: UrlTypes, request_url: str
+):
     """Mapping rules come from OPA data. One malformed rule URL must not make every /allowed_url
-    request with its method fail; it matches no request instead."""
+    request with its method fail; it matches no request instead.
+    """
     assert not _matches(rule_url, request_url, url_type)
 
 
@@ -50,7 +58,13 @@ def test_a_malformed_rule_url_matches_nothing_and_raises_nothing(rule_url: str, 
         ("?team=a", "?team=a&page=2"),
         ("?team={team}", "?team=anything"),
     ],
-    ids=["neither", "only-the-request", "equal", "request-adds-params", "attribute-takes-any-value"],
+    ids=[
+        "neither",
+        "only-the-request",
+        "equal",
+        "request-adds-params",
+        "attribute-takes-any-value",
+    ],
 )
 def test_a_request_matches_a_rule_whose_query_it_satisfies(rule_query: str, request_query: str):
     assert _matches(BASE + rule_query, BASE + request_query)
@@ -87,7 +101,9 @@ def test_a_request_does_not_match_a_rule_whose_query_it_lacks(rule_query: str, r
         "rule-reads-no-query",
     ],
 )
-def test_a_query_parameter_repeated_with_one_value_matches_as_if_given_once(rule_query: str, request_query: str):
+def test_a_query_parameter_repeated_with_one_value_matches_as_if_given_once(
+    rule_query: str, request_query: str
+):
     assert _matches(BASE + rule_query, BASE + request_query)
 
 
@@ -100,11 +116,20 @@ def test_a_query_parameter_repeated_with_one_value_matches_as_if_given_once(rule
         ("?id={id}", "?id=1&id=2"),
         ("?team=a&id=1", "?team=a&id=1&id=2"),
     ],
-    ids=["last-value-is-the-rules", "first-value-is-the-rules", "other-value-blank", "attribute", "with-other-params"],
+    ids=[
+        "last-value-is-the-rules",
+        "first-value-is-the-rules",
+        "other-value-blank",
+        "attribute",
+        "with-other-params",
+    ],
 )
-def test_a_rule_reading_a_query_parameter_with_conflicting_values_raises(rule_query: str, request_query: str):
+def test_a_rule_reading_a_query_parameter_with_conflicting_values_raises(
+    rule_query: str, request_query: str
+):
     """The answer is the same whichever order the values come in: the app behind the URL may read
-    either one, so neither reading decides whether the rule applies."""
+    either one, so neither reading decides whether the rule applies.
+    """
     with pytest.raises(ConflictingQueryParameterError) as raised:
         _matches(BASE + rule_query, BASE + request_query)
     assert raised.value.key == "id"
@@ -119,18 +144,25 @@ def test_a_rule_reading_a_query_parameter_with_conflicting_values_raises(rule_qu
     ],
     ids=["no-value-is-the-rules", "another-param-differs", "another-param-missing"],
 )
-def test_a_rule_no_value_could_satisfy_does_not_match_even_with_conflicting_values(rule_query: str, request_query: str):
+def test_a_rule_no_value_could_satisfy_does_not_match_even_with_conflicting_values(
+    rule_query: str, request_query: str
+):
     assert not _matches(BASE + rule_query, BASE + request_query)
 
 
 def _rule(url: str, priority: int | None = None) -> MappingRuleData:
-    return MappingRuleData(url=url, http_method="get", resource="document", action="read", priority=priority)
+    return MappingRuleData(
+        url=url, http_method="get", resource="document", action="read", priority=priority
+    )
 
 
 @pytest.mark.parametrize("request_query", ["?admin=true&admin=false", "?admin=false&admin=true"])
-def test_conflicting_values_do_not_fall_through_to_a_rule_that_ignores_the_parameter(request_query: str):
+def test_conflicting_values_do_not_fall_through_to_a_rule_that_ignores_the_parameter(
+    request_query: str,
+):
     """Skipping only the rule on ?admin=true would hand the request to the catch-all rule, whatever
-    value the app goes on to read."""
+    value the app goes on to read.
+    """
     rules = [_rule(BASE + "?admin=true", priority=10), _rule(BASE, priority=1)]
     url = _URL.validate_python(BASE + request_query)
 
@@ -162,7 +194,9 @@ def test_a_rule_without_conflicts_that_comes_first_decides_whatever_value_a_lowe
     """tag=x&tag=y could select the tag rule, but the id rule comes first under either reading."""
     url = _URL.validate_python(TAGGED_REQUEST)
 
-    assert MappingRulesUtils.extract_mapping_rule_by_request(rules, "GET", url) is rules[expected_rule]
+    assert (
+        MappingRulesUtils.extract_mapping_rule_by_request(rules, "GET", url) is rules[expected_rule]
+    )
 
 
 @pytest.mark.parametrize(
@@ -172,7 +206,11 @@ def test_a_rule_without_conflicts_that_comes_first_decides_whatever_value_a_lowe
         [_rule(ID_RULE.url, priority=1), _rule(TAG_X_RULE.url, priority=10)],
         [TAG_X_RULE, ID_RULE],
     ],
-    ids=["conflicting-rule-ranks-higher-listed-first", "conflicting-rule-ranks-higher-listed-last", "equal-priority"],
+    ids=[
+        "conflicting-rule-ranks-higher-listed-first",
+        "conflicting-rule-ranks-higher-listed-last",
+        "equal-priority",
+    ],
 )
 def test_a_rule_with_conflicting_values_that_comes_first_raises_over_a_rule_without_conflicts(
     rules: list[MappingRuleData],
@@ -214,10 +252,14 @@ REGEX_BASE = r"^https://api\.example\.com/documents"
         "names-the-first-repeated-param",
     ],
 )
-def test_a_regex_rule_whose_answer_depends_on_the_value_read_raises(rule_regex: str, request_query: str, key: str):
-    """A pattern is matched against the raw URL, so the PDP cannot tell which parameters it reads. It
-    tries the readings of an app taking the first and one taking the last value of each repeated
-    parameter, and a difference in the match or in a named group is a conflict."""
+def test_a_regex_rule_whose_answer_depends_on_the_value_read_raises(
+    rule_regex: str, request_query: str, key: str
+):
+    """A pattern is matched against the raw URL, so the PDP cannot tell which parameters it reads.
+
+    It tries the readings of an app taking the first and one taking the last value of each repeated
+    parameter, and a difference in the match or in a named group is a conflict.
+    """
     with pytest.raises(ConflictingQueryParameterError) as raised:
         _matches(rule_regex, BASE + request_query, UrlTypes.REGEX)
     assert raised.value.key == key
@@ -248,8 +290,12 @@ def test_a_regex_rule_whose_answer_is_the_same_for_every_value_read_matches_as_b
     assert _matches(rule_regex, BASE + request_query, UrlTypes.REGEX) is expected
 
 
-@pytest.mark.parametrize(("regex_priority", "conflict"), [(1, False), (20, True)], ids=["ranks-lower", "ranks-higher"])
-def test_a_regex_rule_with_conflicting_values_matters_only_when_it_comes_first(regex_priority: int, *, conflict: bool):
+@pytest.mark.parametrize(
+    ("regex_priority", "conflict"), [(1, False), (20, True)], ids=["ranks-lower", "ranks-higher"]
+)
+def test_a_regex_rule_with_conflicting_values_matters_only_when_it_comes_first(
+    regex_priority: int, *, conflict: bool
+):
     rules = [
         MappingRuleData(
             url=REGEX_BASE + r".*[?&]tag=x",
@@ -289,7 +335,9 @@ def test_a_regex_rule_with_conflicting_values_matters_only_when_it_comes_first(r
         "request-without-query",
     ],
 )
-def test_query_attributes_come_from_the_parameters_value(rule_url: str, request_url: str, expected: dict):
+def test_query_attributes_come_from_the_parameters_value(
+    rule_url: str, request_url: str, expected: dict[str, str]
+):
     assert MappingRulesUtils.extract_attributes_from_query_params(rule_url, request_url) == expected
 
 
@@ -298,16 +346,26 @@ def test_query_attributes_come_from_the_parameters_value(rule_url: str, request_
     [("?z=1?id=5&id=7", {"doc_id": "7"}), ("?id=1?id=2", {"doc_id": "1?id=2"})],
     ids=["question-mark-in-another-value", "question-mark-in-the-value"],
 )
-def test_query_attributes_come_from_the_query_the_rule_matched(request_query: str, expected: dict):
-    """Everything after the first "?" is the query, both for matching a rule and for reading its attributes."""
+def test_query_attributes_come_from_the_query_the_rule_matched(
+    request_query: str, expected: dict[str, str]
+):
+    """Everything after the first "?" is the query.
+
+    That holds both for matching a rule and for reading its attributes.
+    """
     rule_url = BASE + "?id={doc_id}"
 
     assert _matches(rule_url, BASE + request_query)
-    assert MappingRulesUtils.extract_attributes_from_query_params(rule_url, BASE + request_query) == expected
+    assert (
+        MappingRulesUtils.extract_attributes_from_query_params(rule_url, BASE + request_query)
+        == expected
+    )
 
 
 @pytest.mark.parametrize("request_query", ["?id=7&id=8", "?id=8&id=7", "?id=7&id="])
 def test_query_attributes_raise_for_a_parameter_with_conflicting_values(request_query: str):
     with pytest.raises(ConflictingQueryParameterError) as raised:
-        MappingRulesUtils.extract_attributes_from_query_params(BASE + "?id={doc_id}", BASE + request_query)
+        MappingRulesUtils.extract_attributes_from_query_params(
+            BASE + "?id={doc_id}", BASE + request_query
+        )
     assert raised.value.key == "id"

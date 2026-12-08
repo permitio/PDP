@@ -20,8 +20,13 @@ RUN apk add --no-cache musl-dev openssl-dev zig pkgconf perl make
 # Cache cargo installations
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    cargo install --locked cargo-zigbuild cargo-chef
+    cargo install --locked cargo-zigbuild@0.24.1 cargo-chef@0.1.78
 RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+# `COPY . .` below brings in rust-toolchain.toml, whose rustfmt and clippy (for CI) this
+# minimal-profile image lacks, so rustup would download them on the first cargo call. With
+# auto-install off it builds with the installed Rust, and fails with "toolchain ... is not
+# installed" when the file names a Rust version this image does not ship.
+ENV RUSTUP_AUTO_INSTALL=0
 
 # (2) nothing changed
 FROM rust_chef AS rust_planner
@@ -184,7 +189,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     # permit-opa moved its main package from the repo root to ./cmd/opa
     # (cmd/ + pkg/ layout); build whichever location the tarball provides
     if [ -d cmd/opa ]; then main_pkg=./cmd/opa; else main_pkg=.; fi && \
-    CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -ldflags="-s -w -extldflags=-static" -tags netgo -installsuffix netgo -o /opa $main_pkg && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -extldflags=-static" -tags netgo -installsuffix netgo -o /opa $main_pkg && \
     rm -rf /custom ;; \
   vanilla) \
     case "$TARGETARCH" in \
@@ -324,15 +329,14 @@ RUN mkdir -p /app/backup && chmod -R 777 /app/backup
 # already correct, and a rebuild with no edits clears them. See PER-15358.
 #
 # Two consequences, both load-bearing:
-#   1. Release builds MUST NOT serve this layer from cache. release.yml uses
-#      `cache-from: type=gha`, and the cache key is this instruction text plus the parent
-#      layer - so a release cut months later could replay a months-old apk layer and
-#      re-ship packages upstream has since patched. release.yml therefore passes
-#      `no-cache-filters: main` to force that stage to re-resolve on every release, and
-#      tests.yml passes the same value so the scanned image is not built on a stale
-#      package set either. The release itself is scanned per platform from the exact
-#      archive it then publishes (release.yml, scan-pdp-release), so what ships is what
-#      was scanned (PER-15358).
+#   1. Builds MUST NOT serve this layer from cache. tests.yml uses `cache-from: type=gha`,
+#      and the cache key is this instruction text plus the parent layer - so a build months
+#      later could replay a months-old apk layer and scan packages upstream has since
+#      patched. tests.yml therefore passes `no-cache-filters: main` to force that stage to
+#      re-resolve on every build. release.yml reads no cache at all, and passes the same
+#      filter so a cache added there later still cannot serve this stage. The release
+#      itself is scanned per platform from the exact archive it then publishes
+#      (release.yml, scan-pdp-release), so what ships is what was scanned (PER-15358).
 #   2. A tag that is never rebuilt rots on its own, and no build-time gate can catch that:
 #      a gate can only see the CVEs known on the day it ran, whatever events it runs on.
 #      Detecting drift therefore REQUIRES re-scanning the PUBLISHED tags on a schedule.

@@ -5,6 +5,7 @@ use crate::state::AppState;
 use log::{debug, warn};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -66,7 +67,7 @@ async fn handle_cache_set<T: serde::Serialize + Send + Sync>(
 fn hex_prefix(digest: &[u8]) -> String {
     let mut hex = String::with_capacity(16);
     for byte in digest.iter().take(8) {
-        hex.push_str(&format!("{byte:02x}"));
+        let _ = write!(hex, "{byte:02x}");
     }
     hex
 }
@@ -107,7 +108,7 @@ fn generate_authorized_users_cache_key(query: &AuthorizedUsersQuery) -> Result<S
     ))
 }
 
-/// Cached version of query_allowed with cache control support
+/// Cached version of `query_allowed` with cache control support
 pub async fn query_allowed_cached(
     state: &AppState,
     query: &AllowedQuery,
@@ -131,7 +132,7 @@ pub async fn query_allowed_cached(
     Ok(result)
 }
 
-/// Cached version of query_allowed_bulk with cache control support
+/// Cached version of `query_allowed_bulk` with cache control support
 /// This function leverages the shared cache with individual allowed queries
 pub async fn query_allowed_bulk_cached(
     state: &AppState,
@@ -198,7 +199,7 @@ pub async fn query_allowed_bulk_cached(
     })
 }
 
-/// Cached version of query_user_permissions with cache control support
+/// Cached version of `query_user_permissions` with cache control support
 pub async fn query_user_permissions_cached(
     state: &AppState,
     query: &UserPermissionsQuery,
@@ -223,7 +224,7 @@ pub async fn query_user_permissions_cached(
     Ok(result)
 }
 
-/// Cached version of query_authorized_users with cache control support
+/// Cached version of `query_authorized_users` with cache control support
 pub async fn query_authorized_users_cached(
     state: &AppState,
     query: &AuthorizedUsersQuery,
@@ -257,11 +258,13 @@ mod tests {
         let digest = Sha256::digest(b"abc");
         assert_eq!(hex_prefix(digest.as_slice()), "ba7816bf8f01cfea");
     }
+    use crate::cache::{memory::InMemoryCache, Cache};
     use crate::opa_client::allowed::{Resource, User};
     use crate::test_utils::TestFixture;
     use http::{Method, StatusCode};
     use serde_json::json;
     use std::collections::HashMap;
+    use wiremock::{matchers, Mock, ResponseTemplate};
 
     #[tokio::test]
     async fn test_allowed_cache_respects_no_cache() {
@@ -390,7 +393,6 @@ mod tests {
         let mut fixture = TestFixture::new().await;
 
         // Replace the null cache with an in-memory cache for this test
-        use crate::cache::{memory::InMemoryCache, Cache};
         fixture.state.cache = Arc::new(Cache::InMemory(InMemoryCache::new(60, 128).unwrap()));
 
         let query = AllowedQuery {
@@ -544,7 +546,6 @@ mod tests {
         let mut fixture = TestFixture::new().await;
 
         // Replace with in-memory cache to test actual caching
-        use crate::cache::{memory::InMemoryCache, Cache};
         fixture.state.cache = Arc::new(Cache::InMemory(InMemoryCache::new(60, 128).unwrap()));
 
         // Create three queries where we'll cache the first two
@@ -579,7 +580,6 @@ mod tests {
         let default_control = ClientCacheControl::default();
 
         // Set up a universal mock for individual caching requests
-        use wiremock::{matchers, Mock, ResponseTemplate};
         Mock::given(matchers::method("POST"))
             .and(matchers::path("/v1/data/permit/root"))
             .respond_with(|req: &wiremock::Request| {
@@ -635,11 +635,14 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario: five queries, their mocks and the order checks"
+    )]
     async fn test_bulk_preserves_query_order() {
         let mut fixture = TestFixture::new().await;
 
         // Replace with in-memory cache to test actual caching
-        use crate::cache::{memory::InMemoryCache, Cache};
         fixture.state.cache = Arc::new(Cache::InMemory(InMemoryCache::new(60, 128).unwrap()));
 
         // Create five queries with distinct identifiable results
@@ -682,7 +685,6 @@ mod tests {
         let default_control = ClientCacheControl::default();
 
         // Set up a universal mock that responds differently based on the request content
-        use wiremock::{matchers, Mock, ResponseTemplate};
         Mock::given(matchers::method("POST"))
             .and(matchers::path("/v1/data/permit/root"))
             .respond_with(|req: &wiremock::Request| {

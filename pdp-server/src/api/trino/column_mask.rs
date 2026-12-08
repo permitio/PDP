@@ -49,18 +49,19 @@ pub(super) async fn column_mask_handler(
 }
 
 /// Get the column mask expressions for a given query
+#[expect(
+    clippy::too_many_lines,
+    reason = "PER-20489: burn-down; splitting it is a refactor beyond this lint change"
+)]
 async fn get_column_mask_expressions(
     state: &AppState,
     query: &TrinoColumnMaskQuery,
     cache_control: &ClientCacheControl,
 ) -> Vec<TrinoColumnMaskResponse> {
     // Check if we have a config loaded
-    let config = match &state.trino_authz_config {
-        Some(config) => config,
-        None => {
-            log::info!("No Trino authz config loaded, returning empty mask list");
-            return vec![];
-        }
+    let Some(config) = &state.trino_authz_config else {
+        log::info!("No Trino authz config loaded, returning empty mask list");
+        return vec![];
     };
 
     // Extract columns from filter_resources
@@ -98,16 +99,13 @@ async fn get_column_mask_expressions(
 
     for (table_resource_name, columns) in &table_groups {
         // Get masks for this table
-        let mask_config = match config.get_column_masks(table_resource_name) {
-            Some(config) => config,
-            None => {
-                log::debug!(
-                    "No column masks configured for table: {} (user: {})",
-                    table_resource_name,
-                    query.context.identity.user
-                );
-                continue;
-            }
+        let Some(mask_config) = config.get_column_masks(table_resource_name) else {
+            log::debug!(
+                "No column masks configured for table: {} (user: {})",
+                table_resource_name,
+                query.context.identity.user
+            );
+            continue;
         };
 
         // For each requested column, check if it has a mask configured
@@ -178,13 +176,11 @@ async fn get_column_mask_expressions(
         let table_allowed = allowed_results
             .allow
             .get(table_check_idx)
-            .map(|r| r.allow)
-            .unwrap_or(false);
+            .is_some_and(|r| r.allow);
         let column_allowed = allowed_results
             .allow
             .get(column_check_idx)
-            .map(|r| r.allow)
-            .unwrap_or(false);
+            .is_some_and(|r| r.allow);
 
         if table_allowed || column_allowed {
             masks.push(TrinoColumnMaskResponse {
@@ -207,7 +203,7 @@ async fn get_column_mask_expressions(
     masks
 }
 
-/// Build an AllowedQuery for column mask permission checks
+/// Build an `AllowedQuery` for column mask permission checks
 fn build_column_mask_query(
     query: &TrinoColumnMaskQuery,
     resource_name: &str,
@@ -345,8 +341,7 @@ mod tests {
         // Test when config is loaded but no masks for this specific table
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         let test_request = json!({
             "input": {
@@ -390,8 +385,7 @@ mod tests {
         // Test when user has permissions for all masks
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response - user has permissions for all masks (table and column checks)
         fixture
@@ -478,8 +472,7 @@ mod tests {
         // Test when user has permissions for only some masks
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response - user has permission for first mask only
         fixture
@@ -556,8 +549,7 @@ mod tests {
         // Test when user has no permissions for any masks
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response - user has no permissions
         fixture
@@ -621,8 +613,7 @@ mod tests {
         // Test when user has table-level permission grants access to all column masks
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response - user has table-level permission only
         fixture
@@ -687,8 +678,7 @@ mod tests {
         // Test when user has column-level permission grants access to specific mask
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response - user has column-level permission only
         fixture
@@ -753,8 +743,7 @@ mod tests {
         // Test column with custom action override
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response
         fixture
@@ -823,8 +812,7 @@ mod tests {
         // Test when OPA returns an error
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response that returns an error
         fixture
@@ -907,8 +895,7 @@ mod tests {
     async fn test_trino_column_mask_with_cache_headers() {
         let fixture = TestFixture::new()
             .await
-            .with_trino_authz_config(create_test_trino_authz_config())
-            .await;
+            .with_trino_authz_config(create_test_trino_authz_config());
 
         // Setup mock OPA response
         fixture

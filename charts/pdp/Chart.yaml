@@ -1,7 +1,11 @@
 apiVersion: v2
 name: pdp
 description: An official Helm chart for Permit.io PDP (Policy Decision Point) with OpenShift support and configurable ports
-version: 0.0.7
+version: 0.1.0
+# The PDP release the chart deploys when pdp.image.tag is empty. After each stable release is on
+# Docker Hub, bump it together with the chart version in a PR. helm_release.yml refuses to
+# publish a chart whose appVersion image is not on Docker Hub.
+appVersion: "0.9.17"
 keywords:
   - policy
   - authorization

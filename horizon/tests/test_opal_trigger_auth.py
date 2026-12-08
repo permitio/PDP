@@ -14,10 +14,10 @@ the real (unstarted) updater instances hanging off ``_sidecar._opal`` with an ``
 so the handler runs to completion and the test asserts an actual 200, not just ``!= 401``.
 """
 
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from loguru import logger
 from opal_client.client import OpalClient
@@ -33,6 +33,9 @@ from horizon.config import sidecar_config
 from horizon.debounce import DebouncedTrigger
 from horizon.enforcer.api import stats_manager
 from horizon.pdp import PermitPDP, _warn_if_opal_verifier_disabled
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 VALID_TOKEN = "mock_api_key"
 TRIGGER_ROUTES = ["/policy-updater/trigger", "/data-updater/trigger"]

@@ -62,8 +62,8 @@ dependencies = [
     "starlette>=1.3.1,<2",
     # Pinned exactly because nothing else bounds it (OPAL allows >=10.3) and it sits on the OPAL
     # pub/sub path: during #329 a rebuild would have taken a new major hours after validation. 17.0
-    # is the version pdp-tester validated. Bump it deliberately and let pdp-tester run on the
-    # result - a lock refresh must not pick a major on its own. See PER-15358.
+    # is the version pdp-tester validated. Bump it deliberately and watch pdp-tester's run on main
+    # after the merge (it skips PRs) - a lock refresh must not pick a major on its own. PER-15358.
     "websockets==17.0",
     # OPAL's pub/sub transport. horizon/facts/update_subscriber.py imports exception classes from
     # both, to tell a facts update the PDP could not publish from a bug, so they are declared here
@@ -90,22 +90,28 @@ dependencies = [
 # No ruff here: it runs from the ruff-pre-commit rev in .pre-commit-config.yaml
 # (`prek run ruff-check` / `prek run ruff-format`), so the linter version has one source and
 # Dependabot's pre-commit entry bumps it.
+# Every tool is pinned exactly, so the lock cannot move one on its own; bump them deliberately.
 dev = [
-    "pytest",
-    "pytest-asyncio",
-    # Provides @pytest.mark.timeout, which --strict-markers below would otherwise reject.
-    "pytest-timeout",
-    "aioresponses",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.4.0",
+    # Provides @pytest.mark.timeout and the `timeout` setting below; strict = true rejects both
+    # without it.
+    "pytest-timeout==2.4.0",
+    "aioresponses==0.7.9",
     # Imported by .github/scripts/check_waiver_parity.py, which horizon/tests/test_ci_scripts.py
     # loads at collection time, and by horizon/tests/test_helm_chart.py, so a missing PyYAML fails
     # the whole pytests job. A test and CI-tooling dependency only; no runtime code imports it.
-    "PyYAML",
+    # The same version as the `waiver-parity` hook's and the scheduled workflows' pyyaml pin.
+    "PyYAML==6.0.3",
+    # Runs .pre-commit-config.yaml (`uv run --locked prek run`); keep it at that file's
+    # minimum_prek_version or above.
+    "prek==0.5.12",
     # Here, unlike ruff, because it types third-party imports from the project's .venv; the
     # `ty-check` hook runs it with `uv run`. Pinned exactly: every ty release adds checks, so a
     # lock refresh must not turn the required `pre-commit` check red on its own. Dependabot
     # still proposes each bump, in its own `ty` group (.github/dependabot.yml) so a release
     # that reports new diagnostics fails only that PR; fix what it reports there.
-    "ty==0.0.84",
+    "ty==0.0.113",
 ]
 
 [tool.uv]
@@ -113,6 +119,11 @@ dev = [
 # locked dependencies, so there is no build backend and nothing is built.
 package = false
 required-version = ">=0.12.19"
+# A release must be a week old before `uv lock` (by hand or by Dependabot) can pick it. uv.lock
+# records the span, not a date, so --locked does not fail as time passes. An urgent fix newer
+# than that takes a per-package bypass, removed once the release is 7 days old:
+# exclude-newer-package = { "<package>" = "<a timestamp after the fix was uploaded>" }
+exclude-newer = "7 days"
 # opal-client 0.10.0rc2 (like 0.10.0rc1 and 0.9.6) caps aiofiles<1, which admits only 0.8.0 (Nov 2021). Its tempfile shim
 # raises AttributeError on CPython >= 3.12, so OPAL's offline-mode backup_store() silently stops
 # updating the backup. 24.1.0 is the first release tested on 3.13 (23.2.0, the first with the
@@ -124,71 +135,70 @@ override-dependencies = [
 ]
 
 [tool.pytest.ini_options]
+# Every strictness option pytest has: an unknown setting or mark, an xfail test that passes and a
+# duplicate parametrize id each fail the run. pytest is pinned exactly in the dev group, so a new
+# strictness option arrives only with a deliberate bump; fix what that bump reports.
+strict = true
+# Later entries win: "error" fails the test that raised any warning, and each ignore after it
+# exempts one known warning and says when to drop it.
 filterwarnings = [
-    # starlette 1.x prefers httpx2 for TestClient and warns on the httpx fallback. Drop this once the
-    # dev group installs httpx2. (StarletteDeprecationWarning is a UserWarning, not a DeprecationWarning.)
+    "error",
+    # starlette 1.x prefers httpx2 for TestClient and warns on the httpx fallback. Drop this once
+    # the dev group installs httpx2. (StarletteDeprecationWarning is a UserWarning, not a
+    # DeprecationWarning.)
     "ignore:Using `httpx` with `starlette.testclient` is deprecated:UserWarning",
+    # opal_client builds the FastAPI app with on_event startup and shutdown handlers, and
+    # horizon/pdp.py adds its own to that app the same way (FastAPI's on_event warns again as it
+    # hands each one to the router). Only these three modules are exempt; drop them once
+    # opal-client builds its app with a lifespan handler and pdp.py moves to it.
+    'ignore:\s*on_event is deprecated:DeprecationWarning:opal_client\.client$',
+    'ignore:\s*on_event is deprecated:DeprecationWarning:fastapi\.applications$',
+    'ignore:\s*on_event is deprecated:DeprecationWarning:horizon\.pdp$',
 ]
+# pytest-timeout: a test still running after 60 s fails instead of holding the job.
+timeout = 60
+# The loop scope every async fixture here already gets (they are all function-scoped), set so
+# pytest-asyncio stops warning that the option is unset.
+asyncio_default_fixture_loop_scope = "function"
 # horizon is not installed (package = false above) - the tests import it from the repo root,
 # the way the image runs it from /app.
 pythonpath = ["."]
-# A mark no plugin registers does nothing; fail on it instead of warning.
-addopts = "--strict-markers"
+# A bare `pytest` collects only the suite. watchdog/tests/test_server.py is the HTTP server the
+# Rust watchdog tests start, not a test module; collecting it warns, and "error" above makes that
+# warning fail the run.
+testpaths = ["horizon/tests"]
 
 [tool.ruff]
-line-length = 120
+line-length = 100
 # target-version comes from [project] requires-python (3.13), the interpreter the image ships.
 # The CI helper scripts are the exception: the scheduled jobs run them on the runner's own
 # python3 (3.12 on ubuntu-24.04), so ruff must not suggest 3.13-only idioms there.
 per-file-target-version = { ".github/scripts/*.py" = "py312" }
 
 [tool.ruff.lint]
-select = [
-    "E", # https://docs.astral.sh/ruff/rules/#error-e
-    "W", # https://docs.astral.sh/ruff/rules/#warning-w
-    "F", # https://docs.astral.sh/ruff/rules/#pyflakes-f
-    "N", # https://docs.astral.sh/ruff/rules/#pep8-naming-n
-    "I", # https://docs.astral.sh/ruff/rules/#isort-i
-    "A", # https://docs.astral.sh/ruff/rules/#flake8-builtins-a
-    "S", # https://docs.astral.sh/ruff/rules/#flake8-bandit-s
-    "BLE", # https://docs.astral.sh/ruff/rules/#flake8-blind-except-ble
-    "FBT", # https://docs.astral.sh/ruff/rules/#flake8-boolean-trap-fbt
-    "B", # https://docs.astral.sh/ruff/rules/#flake8-bugbear-b
-    "C4", # https://docs.astral.sh/ruff/rules/#flake8-comprehensions-c4
-    "DTZ", # https://docs.astral.sh/ruff/rules/#flake8-datetimez-dtz
-    "T10", # https://docs.astral.sh/ruff/rules/#flake8-debugger-t10
-    "EXE", # https://docs.astral.sh/ruff/rules/#flake8-executable-exe
-    "ISC", # https://docs.astral.sh/ruff/rules/#flake8-implicit-str-concat-isc
-    "ICN", # https://docs.astral.sh/ruff/rules/#flake8-import-conventions-icn
-    "LOG", # https://docs.astral.sh/ruff/rules/#flake8-logging-log
-    "G", # https://docs.astral.sh/ruff/rules/#flake8-logging-format-g
-    "PIE", # https://docs.astral.sh/ruff/rules/#flake8-pie-pie
-    "T20", # https://docs.astral.sh/ruff/rules/#flake8-print-t20
-    "PT", # https://docs.astral.sh/ruff/rules/#flake8-pytest-style-pt
-    "RSE", # https://docs.astral.sh/ruff/rules/#flake8-raise-rse
-    "RET", # https://docs.astral.sh/ruff/rules/#flake8-return-ret
-    "SLOT", # https://docs.astral.sh/ruff/rules/#flake8-slots-slot
-    "SIM", # https://docs.astral.sh/ruff/rules/#flake8-simplify-sim
-    "TID", # https://docs.astral.sh/ruff/rules/#flake8-tidy-imports-tid
-    "INT", # https://docs.astral.sh/ruff/rules/#flake8-gettext-int
-    "ARG", # https://docs.astral.sh/ruff/rules/#flake8-unused-arguments-arg
-    "PTH", # https://docs.astral.sh/ruff/rules/#flake8-use-pathlib-pth
-    "ASYNC", # https://docs.astral.sh/ruff/rules/#flake8-async-async
-    "FLY", # https://docs.astral.sh/ruff/rules/#flynt-fly
-    "PGH", # https://docs.astral.sh/ruff/rules/#pygrep-hooks-pgh
-    "PL", # https://docs.astral.sh/ruff/rules/#pylint-pl
-    "TRY", # https://docs.astral.sh/ruff/rules/#tryceratops-try
-    "PERF", # https://docs.astral.sh/ruff/rules/#perflint-perf
-    "FURB", # https://docs.astral.sh/ruff/rules/#refurb-furb
-    "UP", # https://docs.astral.sh/ruff/rules/#pyupgrade-up
-    "ERA", # https://docs.astral.sh/ruff/rules/#eradicate-era
-    "C90", # https://docs.astral.sh/ruff/rules/#mccabe-c90
-    "RUF", # https://docs.astral.sh/ruff/rules/#ruff-specific-rules-ruf
-    "FAST", # https://docs.astral.sh/ruff/rules/#fastapi-fast
-    "YTT", # https://docs.astral.sh/ruff/rules/#flake8-2020-ytt
-]
+select = ["ALL"]
+# Every rule ruff has, minus the ones below. Each carries its reason; violations still to be fixed
+# are listed per file under per-file-ignores with their burn-down ticket, never here.
 ignore = [
-    "FAST001", # https://docs.astral.sh/ruff/rules/fast-api-redundant-response-model/#fast-api-redundant-response-model-fast001
+    # Conflicts with `ruff format`, which owns trailing commas (listed as such in ruff's
+    # formatter docs).
+    "COM812",
+    # Per-file license headers: the LICENSE file at the root covers the whole repository.
+    "CPY001",
+    # Module and package docstrings. The PDP is an application, not a library: a module holds
+    # one router, one class or one script, whose own docstrings say what it does, and an
+    # __init__.py only marks a package.
+    "D100",
+    "D104",
+    # Magic-method docstrings would restate the protocol (__eq__, __repr__, __call__).
+    "D105",
+    # Google style documents constructor arguments in the class docstring, so a separate
+    # __init__ docstring would repeat it.
+    "D107",
+    # The routes it flags state response_model beside status_code and dependencies, where the
+    # OpenAPI contract is read. FastAPI derives the same model from the return annotation, so
+    # dropping the argument would only move what a reader has to look for.
+    "FAST001",
     # The `timeout` parameters it flags bound one wait and return False (update_subscriber.py)
     # or become aiohttp's ClientTimeout (proxy/api.py). A caller-side asyncio.timeout() would
     # also cancel the publish or the request around them, which is a different contract.
@@ -196,9 +206,6 @@ ignore = [
     # Counts keyword-only parameters too. PLR0917 enforces the actual limit: at most five
     # positional parameters.
     "PLR0913",
-    # Exception messages here carry the context (what failed, which input, what to do), which
-    # is the point; a subclass per message would not add any.
-    "TRY003",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -207,11 +214,135 @@ ignore = [
 # when a scan fails. T20 (flake8-print) exists to keep stray debugging prints out of the
 # application under horizon/, which is where it still applies.
 ".github/scripts/*.py" = ["T201"]
+# The offline-mode checker runs by path in its own image (test_offline_mode/Dockerfile). Its
+# directory is not a package, so there is no __init__.py to add.
+"test_offline_mode/checker.py" = ["INP001"]
 # Tests assert (S101) against literal expected values (PLR2004), hold fixed fake tokens (S105),
 # use non-crypto randomness for load (S311), run the CI scripts as subprocesses (S603), and
 # read tmp files synchronously inside async tests (ASYNC240), where blocking the test's event
-# loop is harmless.
-"horizon/tests/**" = ["S101", "PLR2004", "S105", "S311", "S603", "ASYNC240"]
+# loop is harmless. The directory is deliberately not a package (INP001): its modules import
+# each other by basename (from test_enforcer_api import ...), which pytest's prepend import
+# mode allows only while horizon/tests has no __init__.py.
+"horizon/tests/**" = ["S101", "PLR2004", "S105", "S311", "S603", "ASYNC240", "INP001"]
+# PER-20489: the horizon violations that predate select = ["ALL"], listed per file. Fix a
+# file's rules, then delete them here; never add a rule to an entry.
+"horizon/authentication.py" = ["ANN201", "D103"]  # PER-20489
+"horizon/config.py" = ["ANN001", "ANN204", "ANN401", "D101", "D102"]  # PER-20489
+"horizon/connectivity/api.py" = ["ANN201", "ANN202", "D101", "D103"]  # PER-20489
+"horizon/debounce.py" = ["ANN401"]  # PER-20489
+"horizon/enforcer/api.py" = ["ANN201", "ANN202", "D103"]  # PER-20489
+"horizon/enforcer/opa/config_maker.py" = ["ANN001", "D103"]  # PER-20489
+"horizon/enforcer/schemas.py" = ["ANN202", "ANN401", "D101", "D102", "D205", "D415"]  # PER-20489
+"horizon/enforcer/schemas_kong.py" = ["D101", "D415"]  # PER-20489
+"horizon/enforcer/schemas_v1.py" = ["D101", "D415"]  # PER-20489
+"horizon/enforcer/utils/headers_utils.py" = ["D103"]  # PER-20489
+"horizon/enforcer/utils/mapping_rules_utils.py" = [  # PER-20489
+    "ANN204", "D101", "D102", "D205", "FIX002", "TD002", "TD003",
+]
+"horizon/enforcer/utils/statistics_utils.py" = ["ANN204", "D101", "D102"]  # PER-20489
+"horizon/facts/client.py" = ["ANN204", "ANN205", "D101", "D102", "D103"]  # PER-20489
+"horizon/facts/dependencies.py" = ["D103"]  # PER-20489
+"horizon/facts/opal_forwarder.py" = ["D103"]  # PER-20489
+"horizon/facts/router.py" = ["ANN201", "D103"]  # PER-20489
+"horizon/facts/timeout_policy.py" = ["D101"]  # PER-20489
+"horizon/facts/update_subscriber.py" = [  # PER-20489
+    "ANN001", "ANN002", "ANN003", "ANN202", "ANN204", "D101", "SLF001",
+]
+"horizon/local/api.py" = ["ANN201", "D103"]  # PER-20489
+"horizon/local/schemas.py" = ["D101", "D415"]  # PER-20489
+"horizon/opal_relay_api.py" = ["ANN201", "ANN202", "ANN204", "D101", "D102"]  # PER-20489
+"horizon/pdp.py" = [  # PER-20489
+    "ANN201", "ANN202", "ANN204", "ANN205", "D102", "FIX002", "SLF001", "TD002", "TD003",
+]
+"horizon/proxy/api.py" = ["ANN201", "D103", "FIX002", "TD002", "TD003"]  # PER-20489
+"horizon/startup/api_keys.py" = ["ANN204", "D101", "D102", "D103"]  # PER-20489
+"horizon/startup/blocking_request.py" = ["ANN001", "ANN204", "D101"]  # PER-20489
+"horizon/startup/exceptions.py" = ["D101"]  # PER-20489
+"horizon/startup/offline_mode.py" = ["ANN201", "ANN204", "D102"]  # PER-20489
+"horizon/startup/remote_config.py" = ["ANN201", "ANN204", "D103"]  # PER-20489
+"horizon/startup/schemas.py" = ["D101"]  # PER-20489
+"horizon/state.py" = [  # PER-20489
+    "ANN201", "ANN202", "ANN204", "ANN206", "D101", "D102", "FIX002", "SLF001", "TD002", "TD003",
+]
+"horizon/system/api.py" = ["ANN201", "ANN202", "D103"]  # PER-20489
+"horizon/system/schemas.py" = ["D101"]  # PER-20489
+"horizon/tests/conftest.py" = ["ANN002", "ANN003", "ANN204"]  # PER-20489
+"horizon/tests/test_api_keys.py" = [  # PER-20489
+    "ANN001", "ANN003", "ANN201", "ANN202", "ANN204", "D101", "D102", "D103",
+]
+"horizon/tests/test_authentication.py" = [  # PER-20489
+    "ANN001", "ANN201", "ANN202", "D101", "D102", "D103",
+]
+"horizon/tests/test_cargo_audit_comment.py" = [  # PER-20489
+    "ANN001", "ANN201", "ANN202", "D103",
+]
+"horizon/tests/test_check_trust_store.py" = [  # PER-20489
+    "ANN001", "ANN201", "ANN202", "D103", "D205", "SLF001",
+]
+"horizon/tests/test_ci_scripts.py" = [  # PER-20489
+    "ANN001", "ANN002", "ANN201", "ANN202", "D103",
+]
+"horizon/tests/test_config.py" = ["ANN001", "ANN201", "D103", "SLF001"]  # PER-20489
+"horizon/tests/test_connectivity_api.py" = [  # PER-20489
+    "ANN001", "ANN201", "ANN202", "D101", "D102",
+]
+"horizon/tests/test_data_updater_disabled.py" = [  # PER-20489
+    "ANN001", "ANN201", "ANN204", "ANN401", "D101", "D102", "D103", "D205", "SLF001",
+]
+"horizon/tests/test_ddtrace_monitoring.py" = ["ANN201", "D205"]  # PER-20489
+"horizon/tests/test_debounce_unit.py" = [  # PER-20489
+    "ANN001", "ANN201", "D102", "D103", "D205", "SLF001",
+]
+"horizon/tests/test_decision_log_setting.py" = ["ANN201", "D103"]  # PER-20489
+"horizon/tests/test_dependabot_alerts.py" = [  # PER-20489
+    "ANN001", "ANN002", "ANN201", "ANN202", "D103",
+]
+"horizon/tests/test_enforcer_api.py" = [  # PER-20489
+    "ANN001", "ANN201", "ANN202", "ANN204", "D101", "D103", "D205", "FIX002", "SLF001",
+    "TD002", "TD003",
+]
+"horizon/tests/test_facts_client.py" = ["ANN201", "ANN202", "D103", "D205"]  # PER-20489
+"horizon/tests/test_facts_router.py" = [  # PER-20489
+    "ANN001", "ANN201", "ANN202", "D101", "D103", "D205", "SLF001",
+]
+"horizon/tests/test_helm_chart.py" = ["ANN001", "ANN201", "D103"]  # PER-20489
+"horizon/tests/test_legacy_update_routes.py" = [  # PER-20489
+    "ANN001", "ANN201", "D103", "SLF001",
+]
+"horizon/tests/test_local_api.py" = ["ANN204", "D101", "D103", "SLF001"]  # PER-20489
+"horizon/tests/test_mapping_rules_utils.py" = ["ANN201", "D103", "D205"]  # PER-20489
+"horizon/tests/test_offline_backup.py" = ["ANN001", "D103", "SLF001"]  # PER-20489
+"horizon/tests/test_opa_config.py" = [  # PER-20489
+    "ANN001", "ANN201", "D101", "D102", "D103", "SLF001",
+]
+"horizon/tests/test_opal_log_patcher.py" = ["ANN201", "D103", "D205"]  # PER-20489
+"horizon/tests/test_opal_relay_api.py" = ["ANN201", "D103", "D205", "SLF001"]  # PER-20489
+"horizon/tests/test_opal_trigger_auth.py" = [  # PER-20489
+    "ANN001", "ANN201", "ANN204", "D101", "D103", "SLF001",
+]
+"horizon/tests/test_proxy_api.py" = ["ANN001", "ANN201", "D103"]  # PER-20489
+"horizon/tests/test_pydantic2_compat.py" = [  # PER-20489
+    "ANN001", "ANN201", "D103", "D205",
+]
+"horizon/tests/test_remote_config.py" = [  # PER-20489
+    "ANN001", "ANN201", "D103", "SLF001",
+]
+"horizon/tests/test_route_auth_audit.py" = [  # PER-20489
+    "ANN201", "ANN202", "ANN204", "D103", "SLF001",
+]
+"horizon/tests/test_security_report.py" = [  # PER-20489
+    "ANN001", "ANN002", "ANN201", "ANN202", "D103", "SLF001",
+]
+"horizon/tests/test_state.py" = ["ANN001", "ANN201", "D103"]  # PER-20489
+"horizon/tests/test_trigger_debounce.py" = [  # PER-20489
+    "ANN001", "ANN003", "ANN201", "D103", "D205", "SLF001",
+]
+"horizon/tests/test_update_subscriber.py" = ["ANN201", "D103", "D205"]  # PER-20489
+
+[tool.ruff.lint.pydocstyle]
+# Also settles the mutually exclusive pairs (D203/D211, D212/D213) and turns off the rules
+# Google style contradicts (D401 imperative mood, D413 and others).
+convention = "google"
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -224,18 +355,15 @@ ban-relative-imports = "all"
 python-version = "3.13"
 # "." resolves `horizon` (not installed, see [tool.uv] package = false). horizon/tests has no
 # __init__.py and its modules import each other by basename (from test_enforcer_api import ...),
-# as pytest's prepend import mode allows.
-root = [".", "horizon/tests"]
+# as pytest's prepend import mode allows. .github/scripts is not a package either: its scripts load
+# each other by path, and format_security_report.py imports them by name for ty under
+# TYPE_CHECKING, so their functions keep their types.
+root = [".", "horizon/tests", ".github/scripts"]
 
 [tool.ty.rules]
-# Off by default, and they report nothing here: a name or attribute bound on only some paths, or
-# a `ty: ignore` without a rule, fails instead of slipping in later.
-possibly-unresolved-reference = "error"
-possibly-missing-attribute = "error"
-possibly-missing-import = "error"
-blanket-ignore-comment = "error"
-# A suppression that outlives the error it hid must go.
-unused-ignore-comment = "error"
+# Every rule is an error, including those ty leaves off or at warn by default. A rule set lower
+# than error goes below with its reason.
+all = "error"
 
 [[tool.ty.overrides]]
 # The offline-mode checker runs in its own image (test_offline_mode/Dockerfile), which installs

@@ -39,7 +39,9 @@ PUBLIC_ROUTE_PATHS: frozenset[str] = frozenset(
 #   * return the PDP's documented 401 (not HTTPBearer's default 403), and
 #   * let enforce_pdp_control_key's "control API disabled" 503 take precedence over the
 #     header check (the security dependency runs before the function body).
-_pdp_bearer = HTTPBearer(auto_error=False, scheme_name="PDP token", description="PDP API key as a bearer token")
+_pdp_bearer = HTTPBearer(
+    auto_error=False, scheme_name="PDP token", description="PDP API key as a bearer token"
+)
 
 PdpCredentials = Annotated[HTTPAuthorizationCredentials | None, Depends(_pdp_bearer)]
 
@@ -55,7 +57,9 @@ def _token_matches(credentials: HTTPAuthorizationCredentials | None, expected_to
     """
     if credentials is None:
         return False
-    return hmac.compare_digest(credentials.credentials.encode("utf-8"), expected_token.encode("utf-8"))
+    return hmac.compare_digest(
+        credentials.credentials.encode("utf-8"), expected_token.encode("utf-8")
+    )
 
 
 def enforce_pdp_token(credentials: PdpCredentials = None):

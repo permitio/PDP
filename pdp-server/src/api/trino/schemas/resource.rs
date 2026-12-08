@@ -131,6 +131,10 @@ pub struct TrinoTable {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema, Clone)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "the fields mirror Trino's catalogName, schemaName and tableName"
+)]
 pub struct TrinoTableRef {
     #[serde(rename = "catalogName")]
     pub catalog_name: String,

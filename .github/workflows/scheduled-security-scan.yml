@@ -11,11 +11,12 @@
 # a rebuild of the untouched Dockerfile scans clean. See PER-15358.
 #
 # So this workflow scans what customers actually pull, on a clock. Each Trivy finding in the
-# report says who has to act on it (a release rebuild, permit-opa, the golang base digest, a
-# uv.lock update, an exact pin, or nobody yet because there is no fix) - the REBUILD/SOURCE
-# split classify_image_cves.py also writes to each scan job's summary. A Python finding is
-# never a rebuild: the report names main's locked version for a human to judge against the fix,
-# or says main's lock still holds the version Trivy flagged, which a release cannot clear.
+# report says who has to act on it (a release rebuild, the OPA build repo, the golang base
+# digest, a uv.lock update, an exact pin, or nobody yet because there is no fix) - the
+# REBUILD/SOURCE split classify_image_cves.py also writes to each scan job's summary. A
+# Python finding is never a rebuild: the report names main's locked version for a human to
+# judge against the fix, or says main's lock still holds the version Trivy flagged, which a
+# release cannot clear.
 #
 # Waivers come from .trivyignore.yaml, which mirrors .docker/scout/pdp-v2.vex.json.
 #
@@ -75,16 +76,8 @@ on:
         required: false
         type: string
 
-# `vulnerability-alerts: read` is the ONLY permission that lets GITHUB_TOKEN call
-# GET /repos/{owner}/{repo}/dependabot/alerts. It is not a synonym for anything older:
-# `security-events: read` covers code scanning and does NOT grant Dependabot alerts, which
-# is why every pre-2026 write-up says the endpoint needs a PAT with the `security_events`
-# scope. It accepts only `read` or `none`. actionlint 1.7.12 does not know the key yet and
-# reports it as an unknown scope; .github/actionlint.yaml carries the suppression and its
-# removal gate.
 permissions:
   contents: read
-  vulnerability-alerts: read
 
 concurrency:
   # Queue rather than cancel: a manual workflow_dispatch and the schedule can race, and a
@@ -92,48 +85,37 @@ concurrency:
   group: scheduled-security-scan
   cancel-in-progress: false
 
+env:
+  IMAGE: permitio/pdp-v2
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
 jobs:
   resolve-tags:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
     steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Resolve which published tags to scan
         id: pick
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAGS: ${{ inputs.tags }}
           REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [ -n "${INPUT_TAGS:-}" ]; then
-            tags="$INPUT_TAGS"
-          else
-            # `latest` is what an unpinned `docker pull` gets. The newest non-prerelease
-            # release tag is what a customer who pinned a version is running, and once a
-            # newer release ships it is no longer `latest`, so scanning only `latest`
-            # would miss it.
-            newest="$(gh release list --repo "$REPO" --limit 30 \
-                        --exclude-drafts --exclude-pre-releases \
-                        --json tagName --jq '.[0].tagName // empty')"
-            tags="latest ${newest}"
-          fi
-          # `read -a` splits on IFS without glob-expanding, which leaving $tags unquoted
-          # would do. `sed '/^$/d'` drops the empty field present when the repo has no
-          # non-prerelease release yet (newest="").
-          read -r -a tag_list <<< "$tags"
-          matrix="$(printf '%s\n' "${tag_list[@]}" | sed '/^$/d' \
-                      | sort -u | jq -R . | jq -cs '{tag: .}')"
-          if [ "$(printf '%s' "$matrix" | jq -r '.tag | length')" -eq 0 ]; then
-            echo "::error::no tags resolved to scan"
-            exit 1
-          fi
-          echo "Scanning: $tags"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/resolve_scan_tags.sh
 
   scan:
     needs: resolve-tags
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       # required to upload the SARIF report to code scanning
@@ -156,7 +138,9 @@ jobs:
       - name: Trivy scan published image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: permitio/pdp-v2:${{ matrix.tag }}
+          image-ref: ${{ env.IMAGE }}:${{ matrix.tag }}
+          # The action's default is Trivy 0.70.0, which predates the 0.74.0 floor for this scan.
+          version: v0.76.2
           scanners: vuln
           severity: CRITICAL,HIGH
           # NOT `pkg-types`. The trivy CLI flag is `--pkg-types`, but the action's input
@@ -177,7 +161,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: permitio/pdp-v2:${{ matrix.tag }}
+          image-ref: ${{ env.IMAGE }}:${{ matrix.tag }}
           scanners: vuln
           severity: CRITICAL,HIGH
           # See the note on the step above: the input is `vuln-type`.
@@ -194,15 +178,16 @@ jobs:
           skip-setup-trivy: true
 
       - name: Upload SARIF report
-        if: always()
+        if: ${{ !cancelled() }}
         uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
         with:
           sarif_file: trivy-${{ matrix.tag }}.sarif
           category: published-image-${{ matrix.tag }}
 
       # Writes the REBUILD/SOURCE triage to this job's summary. Exits 2 when the report is
-      # missing, empty or unparseable - the one case that turns this job red, because then
-      # the scan did not complete. Findings exit 0.
+      # missing, empty or unparseable, or has no os-pkgs result (the scan read no OS
+      # packages). Those cases turn this job red, because the scan did not complete.
+      # Findings exit 0.
       - name: Classify findings (REBUILD vs SOURCE)
         if: ${{ !cancelled() }}
         env:
@@ -215,7 +200,7 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload raw scan report
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: trivy-report-${{ matrix.tag }}
@@ -231,6 +216,7 @@ jobs:
   # `latest` ONLY - see TWO SCANNERS, TWO COVERAGE SETS at the top of this file.
   scout-latest:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       # required to upload the SARIF report to code scanning
@@ -277,7 +263,7 @@ jobs:
           # resolve, and the bare `image://` default would try the local store first and
           # only then fall back. `registry://` says what is meant: read the published
           # manifest that customers actually pull.
-          image: registry://permitio/pdp-v2:latest
+          image: registry://${{ env.IMAGE }}:latest
           exit-code: false
           # All severities, NO VEX filtering, on purpose: this SARIF is what code scanning
           # gets, where a waived CVE should still be visible as a tracked, explained alert.
@@ -295,7 +281,7 @@ jobs:
         uses: docker/scout-action@221e7f4860634eeb1579e3bd7ca232e577bd1864 # v1.25.0
         with:
           command: cves
-          image: registry://permitio/pdp-v2:latest
+          image: registry://${{ env.IMAGE }}:latest
           only-severities: critical,high
           # `false`: findings go to the report, not to a red job. A Scout ERROR (auth,
           # registry, API) still fails this step, which is a scan that did not complete.
@@ -342,7 +328,7 @@ jobs:
             echo '{"version":"2.1.0","runs":[]}' > scout-latest-gate.sarif
           fi
           if ! jq -e '.runs | type == "array"' scout-latest-gate.sarif > /dev/null 2>&1; then
-            echo "::error::Docker Scout produced no readable report for permitio/pdp-v2:latest (scan outcome: ${GATE_OUTCOME:-skipped}). See the steps above."
+            echo "::error::Docker Scout produced no readable report for ${IMAGE}:latest (scan outcome: ${GATE_OUTCOME:-skipped}). See the steps above."
             exit 1
           fi
 
@@ -401,6 +387,16 @@ jobs:
   dependabot:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # `vulnerability-alerts: read` is the ONLY permission that lets GITHUB_TOKEN call
+    # GET /repos/{owner}/{repo}/dependabot/alerts. It is not a synonym for anything older:
+    # `security-events: read` covers code scanning and does NOT grant Dependabot alerts, which
+    # is why every pre-2026 write-up says the endpoint needs a PAT with the `security_events`
+    # scope. It accepts only `read` or `none`. actionlint 1.7.12 does not know the key yet and
+    # reports it as an unknown scope; .github/actionlint.yaml carries the suppression and its
+    # removal gate. This is the only job that calls the alerts API, so it is the only job granted it.
+    permissions:
+      contents: read
+      vulnerability-alerts: read
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -420,20 +416,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # --paginate merges the pages into one JSON array, which is what the scripts
-          # expect. Without it a repo with more than 100 open alerts silently reports
-          # only the first page.
-          if ! gh api --paginate \
-                 "repos/${REPO}/dependabot/alerts?state=open&per_page=100" \
-                 > dependabot-alerts.json; then
-            echo "::error::Could not read Dependabot alerts for ${REPO}. A 403 here means" \
-                 "GITHUB_TOKEN lacks 'vulnerability-alerts: read' - check that this" \
-                 "workflow's permissions block still grants it and that GitHub Advanced" \
-                 "Security/Dependabot alerts are enabled on the repo." >&2
-            exit 1
-          fi
+        run: bash .github/scripts/fetch_dependabot_alerts.sh dependabot-alerts.json
 
       # Exits 2 when the feed is unreadable - a scan that did not complete - and 0 whatever
       # the alerts say. The log lists the unwaived critical/high backlog.
@@ -459,6 +442,7 @@ jobs:
     # Not `success()`: a scanner job that went red is exactly what the report must say.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -501,35 +485,7 @@ jobs:
           MATRIX: ${{ needs.resolve-tags.outputs.matrix }}
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          # One --trivy per tag that was MEANT to be scanned, so a leg that uploaded nothing
-          # reads as "did not complete" instead of disappearing from the message.
-          trivy_args=()
-          while IFS= read -r tag; do
-            trivy_args+=(--trivy "${tag}=reports/trivy-${tag}.json")
-          done < <(printf '%s' "$MATRIX" | jq -r '.tag[]?')
-
-          uv run --no-project --with pyyaml==6.0.3 \
-            python .github/scripts/format_security_report.py \
-            --repo "$REPO" \
-            --run-url "$RUN_URL" \
-            "${trivy_args[@]}" \
-            --scout "latest=reports/scout-latest-gate.sarif" \
-            --cargo reports/cargo-audit.json \
-            --dependabot reports/dependabot-alerts.json \
-            --out security-report.txt \
-            --headline-out security-report-headline.txt \
-            --github-output "$GITHUB_OUTPUT"
-
-          cat security-report.txt >> "$GITHUB_STEP_SUMMARY"
-          # Random heredoc delimiters: the message carries third-party text (CVE titles,
-          # package names), and a fixed delimiter appearing inside it could forge outputs.
-          delim="PDP_REPORT_$(openssl rand -hex 16)"
-          {
-            printf 'headline=%s\n' "$(cat security-report-headline.txt)"
-            printf 'message<<%s\n%s\n%s\n' "$delim" "$(cat security-report.txt)" "$delim"
-          } >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/build_security_report.sh
 
       - name: Record the report status
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

@@ -94,7 +94,9 @@ def logged():
 
 
 def env_api_key() -> str:
-    return api_keys.EnvApiKeyFetcher(backend_url=BACKEND, retry_config=ONE_ATTEMPT).get_env_api_key_by_level()
+    return api_keys.EnvApiKeyFetcher(
+        backend_url=BACKEND, retry_config=ONE_ATTEMPT
+    ).get_env_api_key_by_level()
 
 
 # --------------------------------------------------------------------------- key level
@@ -121,7 +123,11 @@ def test_no_key_at_all_is_an_api_key_error(keys, unset_env_key):
 @pytest.mark.parametrize(
     ("other_keys", "level"),
     [
-        pytest.param({"PROJECT_API_KEY": "project-key", "ACTIVE_ENV": "env"}, ApiKeyLevel.PROJECT, id="project-key"),
+        pytest.param(
+            {"PROJECT_API_KEY": "project-key", "ACTIVE_ENV": "env"},
+            ApiKeyLevel.PROJECT,
+            id="project-key",
+        ),
         pytest.param(
             {"ORG_API_KEY": "org-key", "ACTIVE_PROJECT": "proj", "ACTIVE_ENV": "env"},
             ApiKeyLevel.ORGANIZATION,
@@ -163,12 +169,16 @@ def test_a_project_key_alone_gets_its_project_from_its_own_scope(keys, control_p
     assert logged == []
 
 
-IGNORED_WITH_A_PROJECT_KEY = re.compile(r"^PDP_PROJECT_API_KEY is set, but (PDP_\w+) is also set and will be ignored")
+IGNORED_WITH_A_PROJECT_KEY = re.compile(
+    r"^PDP_PROJECT_API_KEY is set, but (PDP_\w+) is also set and will be ignored"
+)
 
 
 def _ignored_variables(logged: list[str]) -> list[str]:
     """The variable each warning says is ignored; a warning of any other kind is kept whole."""
-    return sorted(m.group(1) if (m := IGNORED_WITH_A_PROJECT_KEY.match(line)) else line for line in logged)
+    return sorted(
+        m.group(1) if (m := IGNORED_WITH_A_PROJECT_KEY.match(line)) else line for line in logged
+    )
 
 
 @pytest.mark.parametrize(
@@ -183,7 +193,9 @@ def _ignored_variables(logged: list[str]) -> list[str]:
         ),
     ],
 )
-def test_a_project_key_warns_about_each_variable_it_ignores(keys, control_plane, logged, ignored, warned):
+def test_a_project_key_warns_about_each_variable_it_ignores(
+    keys, control_plane, logged, ignored, warned
+):
     keys(PROJECT_API_KEY="project-key", ACTIVE_ENV="env", **ignored)
     control_plane.answers[SCOPE_URL, "project-key"] = {"project_id": "p1"}
     control_plane.answers[f"{BACKEND}/v2/api-key/p1/env", "project-key"] = {"secret": "env-secret"}
@@ -196,9 +208,14 @@ def test_a_project_key_warns_about_each_variable_it_ignores(keys, control_plane,
     assert _ignored_variables(logged) == warned
 
 
-def test_a_scope_without_a_project_id_is_an_api_key_error_naming_the_key_and_url(keys, control_plane):
+def test_a_scope_without_a_project_id_is_an_api_key_error_naming_the_key_and_url(
+    keys, control_plane
+):
     keys(PROJECT_API_KEY="org-level-key", ACTIVE_ENV="env")
-    control_plane.answers[SCOPE_URL, "org-level-key"] = {"organization_id": "o1", "project_id": None}
+    control_plane.answers[SCOPE_URL, "org-level-key"] = {
+        "organization_id": "o1",
+        "project_id": None,
+    }
 
     with pytest.raises(ApiKeyError) as exc_info:
         env_api_key()
@@ -261,13 +278,13 @@ def test_a_rejected_key_exits_the_worker_and_logs_the_url_and_the_401(keys, cont
     assert "401" in failure
 
 
-# --------------------------------------------------------------------------- hand-off to the front server
+# ----------------------------------------------------------------- hand-off to the front server
 
 HANDED_OFF_KEY = "Qx7Lm2Vp-handed-off-env-key"
 
 
 @pytest.fixture
-def handoff_file(tmp_path, monkeypatch) -> Path:
+def handoff_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """PDP_API_KEY_HANDOFF_FILE in an owner-only directory, as the front server sets it."""
     directory = tmp_path / "handoff"
     directory.mkdir(mode=0o700)
@@ -403,7 +420,9 @@ def test_an_unwritable_handoff_file_exits_naming_the_path_and_never_logs_the_key
     keys, control_plane, tmp_path, monkeypatch, every_log_line
 ):
     keys(PROJECT_API_KEY="project-key", ACTIVE_ENV="env")
-    control_plane.answers[f"{sidecar_config.CONTROL_PLANE}/v2/api-key/scope", "project-key"] = {"project_id": "p1"}
+    control_plane.answers[f"{sidecar_config.CONTROL_PLANE}/v2/api-key/scope", "project-key"] = {
+        "project_id": "p1"
+    }
     control_plane.answers[f"{sidecar_config.CONTROL_PLANE}/v2/api-key/p1/env", "project-key"] = {
         "secret": HANDED_OFF_KEY
     }
@@ -417,7 +436,8 @@ def test_an_unwritable_handoff_file_exits_naming_the_path_and_never_logs_the_key
     assert isinstance(exc_info.value.__cause__, FileNotFoundError)
     text, serialized = every_log_line
     failure = next(line for line in text if "PDP_API_KEY_HANDOFF_FILE" in line)
-    # The path itself, not only the temporary file beside it (<path>.<suffix>) that the OSError names.
+    # The path itself, not only the temporary file beside it (<path>.<suffix>) that the OSError
+    # names.
     assert re.search(rf"{re.escape(str(path))}(?!\.)", failure)
     assert "FileNotFoundError" in failure
     for line in text + serialized:
@@ -425,9 +445,13 @@ def test_an_unwritable_handoff_file_exits_naming_the_path_and_never_logs_the_key
         assert HANDED_OFF_KEY[:8] not in line
 
 
-def test_an_empty_env_key_exits_without_writing_the_handoff_file(keys, control_plane, handoff_file, logged):
+def test_an_empty_env_key_exits_without_writing_the_handoff_file(
+    keys, control_plane, handoff_file, logged
+):
     keys(ORG_API_KEY="org-key", ACTIVE_PROJECT="proj", ACTIVE_ENV="env")
-    control_plane.answers[f"{sidecar_config.CONTROL_PLANE}/v2/api-key/proj/env", "org-key"] = {"secret": ""}
+    control_plane.answers[f"{sidecar_config.CONTROL_PLANE}/v2/api-key/proj/env", "org-key"] = {
+        "secret": ""
+    }
 
     with pytest.raises(SystemExit) as exc_info:
         api_keys.hand_off_env_api_key()
@@ -452,7 +476,9 @@ def test_a_failed_rename_exits_and_leaves_no_copy_of_the_key_behind(keys, handof
     assert any(str(handoff_file) in line for line in logged)
 
 
-def test_the_pdp_hands_the_key_off_before_it_fetches_its_remote_config(keys, handoff_file, monkeypatch):
+def test_the_pdp_hands_the_key_off_before_it_fetches_its_remote_config(
+    keys, handoff_file, monkeypatch
+):
     keys(API_KEY=HANDED_OFF_KEY)
     handed_off_by_then: list[bytes] = []
 

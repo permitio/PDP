@@ -10,27 +10,27 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    /// Create a new ApiError with a detail message and status code
-    pub fn new<S: ToString>(detail: S, status_code: StatusCode) -> Self {
+    /// Create a new `ApiError` with a detail message and status code
+    pub fn new<S: Into<String>>(detail: S, status_code: StatusCode) -> Self {
         Self {
-            detail: detail.to_string(),
+            detail: detail.into(),
             status_code,
         }
     }
 
     /// Create new Internal Server Error (500) with a detail message
-    pub fn internal<S: ToString>(detail: S) -> Self {
+    pub fn internal<S: Into<String>>(detail: S) -> Self {
         Self::new(detail, StatusCode::INTERNAL_SERVER_ERROR)
     }
 
     /// Create new Bad Request Error (400) with a detail message
     #[allow(dead_code)]
-    pub fn bad_request<S: ToString>(detail: S) -> Self {
+    pub fn bad_request<S: Into<String>>(detail: S) -> Self {
         Self::new(detail, StatusCode::BAD_REQUEST)
     }
 
     /// Create new Bad Gateway (502) with a detail message
-    pub fn bad_gateway<S: ToString>(detail: S) -> Self {
+    pub fn bad_gateway<S: Into<String>>(detail: S) -> Self {
         Self::new(detail, StatusCode::BAD_GATEWAY)
     }
 }

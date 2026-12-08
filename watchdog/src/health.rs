@@ -24,16 +24,19 @@ pub struct HttpHealthChecker {
 
 impl HttpHealthChecker {
     /// Create a new HTTP health checker
+    #[must_use]
     pub fn new(url: String) -> Self {
         Self::with_options(url, 200, Duration::from_secs(5))
     }
 
     /// Create a new HTTP health checker with a specific expected status code
+    #[must_use]
     pub fn with_status(url: String, expected_status: u16) -> Self {
         Self::with_options(url, expected_status, Duration::from_secs(5))
     }
 
     /// Create a new HTTP health checker with custom options
+    #[must_use]
     pub fn with_options(url: String, expected_status: u16, timeout: Duration) -> Self {
         Self {
             client: reqwest::Client::builder()

@@ -26,7 +26,8 @@ def test_opal_patcher_survives_the_pdp_logger_setup():
         configure_logs()
         out = io.StringIO()
         logger.add(out, format="{message}")
-        logger.configure(extra={"pdp_instance_id": "x"})  # what horizon/pdp.py does after OPAL's setup
+        # what horizon/pdp.py does after OPAL's setup
+        logger.configure(extra={"pdp_instance_id": "x"})
         logger.info("fetch failed for https://user:not-a-real-secret@example.com/data")
         print(out.getvalue())
         """
@@ -43,13 +44,16 @@ def test_opal_patcher_survives_the_pdp_logger_setup():
     )
     assert result.returncode == 0, result.stderr
     # The whole line, not a substring check: the host survives, the credentials do not.
-    assert result.stdout.splitlines()[0] == "fetch failed for https://***@example.com/data", result.stdout
+    assert result.stdout.splitlines()[0] == "fetch failed for https://***@example.com/data", (
+        result.stdout
+    )
     assert "not-a-real-secret" not in result.stdout
 
 
 def test_horizon_installs_no_loguru_patcher_of_its_own():
     """A horizon patcher would replace OPAL's (see the module docstring). If one is ever needed,
-    it must call OPAL's scrubber too; update this test when that is done deliberately."""
+    it must call OPAL's scrubber too; update this test when that is done deliberately.
+    """
     offenders = [
         f"{path.relative_to(REPO_ROOT)}"
         for path in (REPO_ROOT / "horizon").rglob("*.py")

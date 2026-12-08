@@ -9,14 +9,22 @@ on:
 permissions:
   contents: read
 
+# Pull requests cancel their superseded runs. Pushes to main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
 jobs:
   # Lints every workflow with actionlint and zizmor (online audits on, the action's
-  # default), and goes red on any finding from either. Advisory only: it is not a required
-  # status check on main, so a red run blocks nothing until someone adds `Workflow
-  # Hardening` to the main branch ruleset.
+  # default), and goes red on any finding from either.
   workflow-hardening:
     name: Workflow Hardening
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,9 +38,29 @@ jobs:
         uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
 
       - name: zizmor
-        uses: zizmorcore/zizmor-action@cc914d7f3750a2d13d75c7f184a1060aa0e9d482 # v0.6.4
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
+          # Same version as the zizmor hook in .pre-commit-config.yaml.
+          version: 1.33.1
           # Findings are uploaded to code scanning by default, which needs
           # Advanced Security. Keep it to the job log and the exit code.
           advanced-security: false
           persona: regular
+
+  # Posts to Slack when this check fails on main, so a broken workflow on main is seen without
+  # opening the Actions tab. Pull requests are left to their own red check.
+  notify-hardening-failure:
+    needs: workflow-hardening
+    if: ${{ failure() && github.event_name == 'push' }}
+    # `contents: read` mirrors what notify-slack.yml declares for itself, as the other
+    # notifier callers do.
+    permissions:
+      contents: read
+    # `./`, not `$/`: actionlint 1.7.12 rejects `$/` in a job-level `uses:`.
+    uses: ./.github/workflows/notify-slack.yml  # zizmor: ignore[self-repository]
+    with:
+      subject: Workflow Hardening on ${{ github.ref_name }}
+      status: fail
+      summary: The workflow lint check failed on commit ${{ github.sha }}. Open the run to see the actionlint or zizmor findings.
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
