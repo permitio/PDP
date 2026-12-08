@@ -12,9 +12,8 @@
 # Otherwise the notice is one line: `permitio/PDP <subject>: <label>. <summary>. <run URL>`.
 #
 # It is a GREEN NO-OP whenever the webhook secret is unset: the send is skipped and
-# the skip is announced as a ::warning:: annotation. Each caller passes the webhook
-# it means by name (SECURITY_SLACK_WEBHOOK_URL for security reports, SLACK_WEBHOOK_URL
-# for release and CI notices).
+# the skip is announced as a ::warning:: annotation. Every caller passes the repository's
+# SLACK_WEBHOOK_URL secret by name.
 name: Slack notification
 
 on:
