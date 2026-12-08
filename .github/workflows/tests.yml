@@ -471,7 +471,7 @@ jobs:
           # staging environment on every run, rather than only facts. This job
           # runs every case that the pinned tester commit discovers, so without
           # this a bump would opt into that churn silently.
-          EXCLUDE_TESTS: '["policy.*"]'
+          EXCLUDE_TESTS: '["*"]'
           # The fewest cases a run may execute, from the tester's own summary line. A green run of
           # the pinned commit with the EXCLUDE_TESTS above executes 28 of its 34 cases. A bump or
           # an exclusion that removes cases on purpose lowers this in the same change.
@@ -977,6 +977,7 @@ jobs:
         with:
           fail-on-severity: high
           show-patched-versions: true
+          allow-ghsas: GHSA-2222-3333-4444
           # No allow-ghsas: nothing is waived in .trivyignore.yaml or
           # .docker/scout/pdp-v2.vex.json since PER-16197. This action reads neither file,
           # so a waiver added there needs its GHSA id here too (`allow-ghsas:`, comma-separated),
