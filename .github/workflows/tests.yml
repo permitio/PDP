@@ -22,13 +22,11 @@ on:
       CLONE_APP_PRIVATE_KEY:
         required: true
       # Consumed by the `notify-gate-failure` and `notify-ci-failure` jobs at the bottom of this
-      # file, which hand it to ./.github/workflows/notify-slack.yml. `required: false` on
-      # purpose: if the secret is ever unset, the notifier is a green no-op that says so in a
-      # ::warning:: rather than failing the caller. Declaring it is not cosmetic - on the
-      # workflow_call path an UNdeclared secret only arrives when the caller says
-      # `secrets: inherit`, so without this line release.yml, which passes secrets by name,
-      # would silently stop the image-gate alert. It is also what keeps
-      # `secrets.SLACK_WEBHOOK_URL` out of actionlint's "not defined in object type" list.
+      # file, which hand it to ./.github/workflows/notify-slack.yml. Both run on pushes only,
+      # so release.yml does not pass it. `required: false` on purpose: if the secret is ever
+      # unset, the notifier is a green no-op that says so in a ::warning:: rather than failing
+      # the caller. Declaring it keeps `secrets.SLACK_WEBHOOK_URL` out of actionlint's "not
+      # defined in object type" list.
       SLACK_WEBHOOK_URL:
         required: false
       # No Docker Hub secret is declared: the docker-scout job logs in through OIDC, so a
@@ -84,8 +82,12 @@ jobs:
           enable-cache: false
       - name: Install the locked dependencies
         run: uv sync --locked
+      # actionlint and zizmor are local hooks only: the Workflow Hardening job already runs both
+      # on every pull request and push, zizmor with its online audits too, and alerts on main.
       - name: Run prek
-        run: uv run --locked prek run --show-diff-on-failure --color=always --all-files
+        run: >-
+          uv run --locked prek run --skip actionlint --skip zizmor
+          --show-diff-on-failure --color=always --all-files
 
   # Scans the commits this run adds for secrets, with .gitleaks.toml: gitleaks' default rules
   # plus a Permit API key rule, which GitHub's push protection does not have. Only the new
@@ -848,16 +850,17 @@ jobs:
     # people to ignore this channel. A build break leaves docker-scout `skipped` and is
     # already a red run on main; it does not need a security alert.
     #
-    # Not on pull_request: a PR-gate failure is already in front of its author as a red
-    # check and the sticky comment. A failure on main or on a release means it got IN,
-    # which is the thing worth interrupting someone for.
+    # Pushes only. A PR-gate failure is already in front of its author as a red check and
+    # the sticky comment. On a release, release.yml's notify-release-failure reports the
+    # failed release tests, so posting here too would alert twice for one failure. A
+    # failure on main means it got IN, which is the thing worth interrupting someone for.
     #
     # A status function is REQUIRED. A job-level `if:` without one gets an implicit
     # `success()`, which is false exactly when docker-scout failed - so without it this job
     # would be skipped on the one outcome it exists for. `!cancelled()` keeps that outcome
     # and still lets a cancelled run stop.
     # A timed-out docker-scout job is `cancelled`, not `failure`, so it counts as well.
-    if: ${{ !cancelled() && (needs.docker-scout.result == 'failure' || needs.docker-scout.result == 'cancelled') && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && (needs.docker-scout.result == 'failure' || needs.docker-scout.result == 'cancelled') && github.event_name == 'push' }}
     # `permissions` IS allowed on a `uses:` job even though `env` and `continue-on-error`
     # are not. It matches this file's workflow-level default today, and is spelled out so
     # the notifier's grant does not follow that default if it ever widens.

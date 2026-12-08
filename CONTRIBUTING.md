@@ -4,17 +4,8 @@ Thanks for helping. This repository is public: read [SECURITY.md](SECURITY.md) b
 vulnerability (do not open a public issue for one), and follow the
 [code of conduct](CODE_OF_CONDUCT.md).
 
-The PDP has two halves that ship in one image:
-
-| Path | What it is |
-| --- | --- |
-| `horizon/` | Python: the FastAPI service with the OPAL client and the endpoints not yet in Rust |
-| `pdp-server/` | Rust: the HTTP API server, the decision cache and the proxy to Horizon |
-| `watchdog/` | Rust: the process supervisor that `pdp-server` uses |
-| `charts/pdp/` | The Helm chart |
-| `Dockerfile` | The image build: Rust, Python, OPA |
-
-[AGENTS.md](AGENTS.md) has the full layout, and the rules below in a form agents read.
+One image ships a Rust API server (`pdp-server/`), a Python service (`horizon/`) and OPA.
+[AGENTS.md](AGENTS.md) has the layout, and the rules below in a form agents read.
 
 ## Prerequisites
 
@@ -65,8 +56,9 @@ uv run --locked prek run --all-files
 
 This is the `pre-commit` check in CI. It runs file hygiene hooks, shfmt, shellcheck, typos,
 actionlint, zizmor, ruff (check and format), rustfmt, cargo check, clippy, the waiver and lock
-checks, the ty type check and gitleaks. gitleaks reads only staged changes, so a CI job scans each
-pull request's commits as well. You can run the parts on their own:
+checks, the ty type check and gitleaks. In CI, actionlint and zizmor run only in the `Workflow
+Hardening` check. gitleaks reads only staged changes, so a CI job scans each pull request's commits
+as well. You can run the parts on their own:
 
 ```bash
 uv run --locked ty check
@@ -112,6 +104,16 @@ CVEs are found, triaged and cleared.
 `make` lists the targets. `VERSION=<tag> make build` builds the image, and
 `PDP_VANILLA=true VERSION=<tag> make build` builds it with upstream OPA, without access to Permit's
 OPA source; the [README](README.md#building-a-custom-pdp-docker-image) has the details.
+
+`make cargo-run` starts the Rust server alone on port 7766. Outside the image it cannot start
+Horizon and OPA, so its `/health` answers 503; for a complete PDP, use the image. Horizon runs on
+its own too, and starts OPA itself, so an `opa` binary must be on your `PATH`:
+
+```bash
+PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload --port=7000
+```
+
+Set `PDP_CONTROL_PLANE` (for example `https://api.permit.io`) to point it at a control plane.
 
 ## Commits and pull requests
 

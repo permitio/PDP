@@ -149,4 +149,4 @@ change them and CI does not check them.
 | `helm-release` | `helm-release` in `helm_release.yml` | `main` only, approval by the R&D team, no admin bypass. |
 
 The names of the other secrets and variables a release reads (the OPA source access, the Docker Hub
-OIDC connection, the Slack webhooks) are in `release.yml` and `tests.yml`.
+OIDC connection, the Slack webhook) are in `release.yml` and `tests.yml`.

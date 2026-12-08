@@ -40,8 +40,9 @@ repos:
     hooks:
       - id: typos
 
-  # actionlint and zizmor also run in the Workflow Hardening job
-  # (.github/workflows/workflow-hardening.yml); keep both at the versions that job uses.
+  # actionlint and zizmor run here for local commits only. CI's pre-commit job skips them, because
+  # the Workflow Hardening job (.github/workflows/workflow-hardening.yml) runs both; keep both at
+  # the versions that job uses.
   - repo: https://github.com/rhysd/actionlint
     rev: 914e7df21a07ef503a81201c76d2b11c789d3fca  # frozen: v1.7.12
     hooks:

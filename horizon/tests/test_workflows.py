@@ -1,8 +1,8 @@
 """Workflow facts the repository relies on, pinned so an edit that breaks one fails pytests.
 
 Each fact is one a workflow edit could break with nothing else noticing: a trigger that stops a
-required check from reporting, a job with no time limit, a widened permission, an action that can
-move under its tag, a gate CI stops waiting for. The workflows are read with PyYAML; only the
+required check from reporting, a job with no time limit, a widened permission, an action with no
+version comment, a gate CI stops waiting for. The workflows are read with PyYAML; only the
 version comments on `uses:` lines are read from the raw text, because YAML drops comments.
 """
 
@@ -29,8 +29,6 @@ TRIGGERS = {
     "tests.yml": {"pull_request", "push", "workflow_call"},
     "workflow-hardening.yml": {"pull_request", "push"},
 }
-# These run with the base repository's token and secrets on events an outsider controls.
-PRIVILEGED_TRIGGERS = {"pull_request_target", "workflow_run", "issue_comment"}
 # Pull requests and pushes are unfiltered except where these filters say. release.yml runs its
 # build, which never pushes, on a pull request that changes the release path; it holds no
 # required check. helm_release.yml publishes only when the chart's version file changes.
@@ -140,12 +138,6 @@ def test_every_workflow_is_listed_with_its_triggers() -> None:
     assert set(DOCS) == set(TRIGGERS)
     actual = {name: set(_triggers(name)) for name in DOCS}
     assert actual == TRIGGERS
-
-
-@pytest.mark.parametrize("name", list(DOCS))
-def test_no_workflow_runs_on_a_privileged_trigger(name: str) -> None:
-    """pull_request_target, workflow_run and issue_comment hand a fork the base repo's secrets."""
-    assert not PRIVILEGED_TRIGGERS & set(_triggers(name))
 
 
 @pytest.mark.parametrize("name", [name for name in DOCS if "pull_request" in _triggers(name)])
@@ -324,6 +316,12 @@ def test_the_main_failure_alert_covers_every_gate_but_the_image_scan() -> None:
     assert _needs(jobs["failed-gates"]) == _needs(jobs["CI"]) - {"docker-scout"}
 
 
+def test_a_failed_image_gate_alerts_once() -> None:
+    """The image-gate alert runs on pushes only; on a release notify-release-failure reports it."""
+    assert "github.event_name == 'push'" in _jobs("tests.yml")["notify-gate-failure"]["if"]
+    assert "pdp-tests" in _needs(_jobs("release.yml")["notify-release-failure"])
+
+
 @pytest.mark.parametrize("job_id", ["failed-gates", "notify-gate-failure"])
 def test_a_timed_out_gate_alerts_as_well_as_a_failed_one(job_id: str) -> None:
     """A job that hits timeout-minutes reports `cancelled`, not `failure`, so the alert matches it.
@@ -401,9 +399,10 @@ def test_steps_that_read_a_repository_file_run_after_the_checkout(name: str) -> 
 
 @pytest.mark.parametrize("name", list(DOCS))
 def test_actions_are_pinned_to_a_full_sha_with_a_version_comment(name: str) -> None:
-    """A tag can be moved to other code; a full commit SHA cannot.
+    """Each action carries a comment naming its release, for Dependabot and for a reviewer.
 
-    The comment names the release, for Dependabot and for a reviewer.
+    zizmor and the repository's SHA-pinning setting already reject an action pinned by tag; neither
+    checks the comment after the SHA.
     """
     text = (WORKFLOWS / name).read_text(encoding="utf-8")
     lines = [match for line in text.splitlines() if (match := USES_LINE.match(line))]

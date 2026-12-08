@@ -127,16 +127,7 @@ to the Rust API server.
 
 ## 5  Repository Layout
 
-| Path                                                                  | Purpose                                                             |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| [`/pdp-server`](https://github.com/permitio/PDP/tree/main/pdp-server) | Rust crate – HTTP API, cache, Horizon proxy                         |
-| [`/horizon`](https://github.com/permitio/PDP/tree/main/horizon)       | Python FastAPI app, OPAL client                                     |
-| [`/watchdog`](https://github.com/permitio/PDP/tree/main/watchdog)     | Process supervisor & health checks                                  |
-| [`charts/pdp`](https://github.com/permitio/PDP/tree/main/charts/pdp)  | Helm chart for Kubernetes deployment                                |
-| `Dockerfile`                                                          | Multi‑stage build – compiles Rust, installs Python deps, embeds OPA |
-| `Makefile`, `build_opal_bundle.sh`                                    | Local image build and run targets; `make` lists them                |
-| `.github/workflows`, `.github/scripts`                                | CI, release and chart-release workflows, and the scripts they call  |
-| `docs`                                                                | Release guide and image vulnerability management                    |
+The layout table is in `AGENTS.md`.
 
 ---
 
@@ -187,28 +178,10 @@ PDP_DEBUG=false
 
 ## 9  Extending & Contributing
 
-1. **Clone the repository**:
-
-   ```bash
-   git clone https://github.com/permitio/PDP.git
-   ```
-2. **Rust API** – add/modify endpoints under `pdp-server/src/api/` (one module per area: `authz`, `authzen`, `trino`, `health`).
-
-   ```bash
-   cd PDP
-   cargo test --all --locked
-   ```
-3. **Python Horizon** – extend the FastAPI routers in `horizon/<area>/api.py` (for example `horizon/enforcer/api.py`) or `horizon/facts/router.py`.
-
-   ```bash
-   cd PDP
-   uv sync --locked
-   uv run --locked pytest horizon/tests/
-   # Horizon starts OPA itself, so this needs an `opa` binary on PATH
-   PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload
-   ```
-4. **Commands and rules** – the build, test and lint commands and the repository's rules are in `AGENTS.md`.
-5. **Pull requests** – follow `CONTRIBUTING.md`; include unit tests and docs updates.
+1. **Rust API** – add/modify endpoints under `pdp-server/src/api/` (one module per area: `authz`, `authzen`, `trino`, `health`).
+2. **Python Horizon** – extend the FastAPI routers in `horizon/<area>/api.py` (for example `horizon/enforcer/api.py`) or `horizon/facts/router.py`.
+3. **Commands and rules** – the setup, build, test and lint commands and the repository's rules are in `AGENTS.md`.
+4. **Pull requests** – follow `CONTRIBUTING.md`; include unit tests and docs updates.
 
 ---
 
