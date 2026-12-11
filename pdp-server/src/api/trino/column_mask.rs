@@ -1,10 +1,11 @@
 use crate::api::trino::schemas::column_mask::{
     TrinoColumnMaskColumn, TrinoColumnMaskQuery, TrinoColumnMaskResponse, ViewExpression,
 };
+use crate::errors::ApiError;
 use crate::headers::ClientCacheControl;
 use crate::opa_client::allowed::{AllowedQuery, Resource, User};
 use crate::opa_client::cached::query_allowed_bulk_cached;
-use crate::opa_client::{OpaRequest, OpaResponse};
+use crate::opa_client::{ForwardingError, OpaRequest, OpaResponse};
 use crate::openapi::TRINO_TAG;
 use crate::state::AppState;
 use axum::{
@@ -23,7 +24,9 @@ use std::collections::HashMap;
     responses(
         (status = 200, description = "Trino column mask check completed successfully", body = OpaResponse<Vec<TrinoColumnMaskResponse>>),
         (status = 422, description = "Invalid request payload"),
-        (status = 500, description = "Internal server error")
+        (status = 500, description = "Internal server error"),
+        (status = 502, description = "The permission check against OPA failed"),
+        (status = 503, description = "The PDP has no API key to present to OPA yet")
     )
 )]
 pub(super) async fn column_mask_handler(
@@ -41,11 +44,22 @@ pub(super) async fn column_mask_handler(
         query.action.filter_resources.len(),
     );
 
-    // Get column mask expressions based on user permissions
-    let masks = get_column_mask_expressions(&state, &query, &cache_control).await;
-
-    let response = OpaResponse { result: masks };
-    (StatusCode::OK, Json(response)).into_response()
+    // Get column mask expressions based on user permissions. A failed permission check fails the
+    // request, so Trino fails the query instead of returning the columns unmasked.
+    match get_column_mask_expressions(&state, &query, &cache_control).await {
+        Ok(masks) => {
+            let response = OpaResponse { result: masks };
+            (StatusCode::OK, Json(response)).into_response()
+        }
+        Err(e) => {
+            log::error!(
+                "Error checking column mask permissions for user {}: {}",
+                query.context.identity.user,
+                e
+            );
+            ApiError::from(e).into_response()
+        }
+    }
 }
 
 /// Get the column mask expressions for a given query
@@ -53,13 +67,13 @@ async fn get_column_mask_expressions(
     state: &AppState,
     query: &TrinoColumnMaskQuery,
     cache_control: &ClientCacheControl,
-) -> Vec<TrinoColumnMaskResponse> {
+) -> Result<Vec<TrinoColumnMaskResponse>, ForwardingError> {
     // Check if we have a config loaded
     let config = match &state.trino_authz_config {
         Some(config) => config,
         None => {
             log::info!("No Trino authz config loaded, returning empty mask list");
-            return vec![];
+            return Ok(vec![]);
         }
     };
 
@@ -74,7 +88,7 @@ async fn get_column_mask_expressions(
 
     if column_requests.is_empty() {
         log::info!("No column resources in request");
-        return vec![];
+        return Ok(vec![]);
     }
 
     // Group columns by table to optimize config lookups
@@ -152,22 +166,11 @@ async fn get_column_mask_expressions(
             "No configured column masks match requested columns for user: {}",
             query.context.identity.user
         );
-        return vec![];
+        return Ok(vec![]);
     }
 
     // Check permissions for all queries in bulk
-    let allowed_results = match query_allowed_bulk_cached(state, &all_queries, cache_control).await
-    {
-        Ok(results) => results,
-        Err(e) => {
-            log::error!(
-                "Error checking column mask permissions for user {}: {}",
-                query.context.identity.user,
-                e
-            );
-            return vec![];
-        }
-    };
+    let allowed_results = query_allowed_bulk_cached(state, &all_queries, cache_control).await?;
 
     // Build response: include mask if EITHER table-level OR column-level permission is granted
     let mut masks = Vec::new();
@@ -204,7 +207,7 @@ async fn get_column_mask_expressions(
         column_requests.len()
     );
 
-    masks
+    Ok(masks)
 }
 
 /// Build an AllowedQuery for column mask permission checks
@@ -871,10 +874,8 @@ mod tests {
             .post("/trino/batch-column-masking", &test_request)
             .await;
 
-        // Should return empty list on OPA error
-        response.assert_ok();
-        let result: OpaResponse<Vec<TrinoColumnMaskResponse>> = response.json_as();
-        assert_eq!(result.result.len(), 0);
+        // An OPA error must fail the request, not return no masks (which shows the raw values)
+        response.assert_status(StatusCode::BAD_GATEWAY);
 
         fixture.opa_mock.verify().await;
     }

@@ -21,7 +21,8 @@ pub async fn check_trino_allowed(
                 // If user has table permissions, allow access regardless of column permissions
                 true
             } else {
-                // If user doesn't have table permissions, check if they have all column permissions
+                // Without table permissions, the user needs every listed column's permission.
+                // An operation with no columns (DELETE, INSERT, DROP, ...) stays denied.
                 check_trino_table_all_columns_allowed(state, query, table, cache_control).await
             }
         }
@@ -110,9 +111,9 @@ async fn check_trino_table_all_columns_allowed(
     table: &TrinoTable,
     cache_control: &ClientCacheControl,
 ) -> bool {
-    let columns = match &table.columns {
-        Some(columns) if !columns.is_empty() => columns,
-        _ => return true,
+    // With no columns to check, there is no column permission that could grant the operation.
+    let Some(columns) = table.columns.as_ref().filter(|columns| !columns.is_empty()) else {
+        return false;
     };
     let queries = columns
         .iter()
@@ -131,7 +132,10 @@ async fn check_trino_table_all_columns_allowed(
         .collect::<Vec<_>>();
     let allowed = query_allowed_bulk_cached(state, &queries, cache_control).await;
     match allowed {
-        Ok(allowed) => allowed.allow.iter().all(|allowed| allowed.allow),
+        Ok(allowed) => {
+            allowed.allow.len() == queries.len()
+                && allowed.allow.iter().all(|allowed| allowed.allow)
+        }
         Err(e) => {
             log::error!("Error checking trino table all columns allowed: {e}");
             false
@@ -679,8 +683,8 @@ mod tests {
             check_trino_table_all_columns_allowed(&fixture.state, &query, &table, &cache_control)
                 .await;
 
-        // Should return true when no columns are specified
-        assert!(result);
+        // No columns means no column permission can grant the operation
+        assert!(!result);
     }
 
     #[tokio::test]
@@ -721,8 +725,8 @@ mod tests {
             check_trino_table_all_columns_allowed(&fixture.state, &query, &table, &cache_control)
                 .await;
 
-        // Should return true when columns list is empty
-        assert!(result);
+        // An empty column list grants nothing either
+        assert!(!result);
     }
 
     #[tokio::test]
@@ -1379,5 +1383,142 @@ mod tests {
         assert!(allowed_query.resource.attributes.is_empty());
         assert!(allowed_query.resource.context.is_empty());
         assert!(allowed_query.context.is_empty());
+    }
+
+    fn table_operation_query(
+        operation: TrinoOperation,
+        columns: Option<Vec<String>>,
+    ) -> TrinoAuthzQuery {
+        TrinoAuthzQuery {
+            context: TrinoContext {
+                identity: TrinoIdentity {
+                    user: "bob".to_string(),
+                    groups: vec![],
+                },
+                software_stack: TrinoStackContext {
+                    trino_version: "476".to_string(),
+                },
+            },
+            action: TrinoAllowAction {
+                operation,
+                resource: Some(TrinoResource::Table {
+                    table: TrinoTable {
+                        catalog_name: "postgres".to_string(),
+                        schema_name: "demo".to_string(),
+                        table_name: "projects".to_string(),
+                        columns,
+                        properties: None,
+                    },
+                }),
+                filter_resources: None,
+                target_resource: None,
+                grantee: None,
+            },
+        }
+    }
+
+    async fn mock_table_check_denied(fixture: &TestFixture) {
+        fixture
+            .add_opa_mock(
+                Method::POST,
+                "/v1/data/permit/root",
+                json!({"result": {"allow": false, "result": false}}),
+                StatusCode::OK,
+                1,
+            )
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_check_trino_allowed_denied_table_operation_without_columns_is_denied() {
+        let operations = [
+            TrinoOperation::DeleteFromTable,
+            TrinoOperation::InsertIntoTable,
+            TrinoOperation::DropTable,
+            TrinoOperation::TruncateTable,
+            TrinoOperation::RenameTable,
+        ];
+        for operation in operations {
+            for columns in [None, Some(vec![])] {
+                let fixture = TestFixture::new().await;
+                mock_table_check_denied(&fixture).await;
+                let query = table_operation_query(operation.clone(), columns.clone());
+
+                let result =
+                    check_trino_allowed(&fixture.state, &query, &ClientCacheControl::default())
+                        .await;
+
+                assert!(
+                    !result,
+                    "{operation:?} with columns {columns:?} must stay denied when the table \
+                     check denies"
+                );
+                fixture.opa_mock.verify().await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_check_trino_allowed_denied_table_with_all_columns_allowed_is_allowed() {
+        let fixture = TestFixture::new().await;
+        mock_table_check_denied(&fixture).await;
+        fixture
+            .add_opa_mock(
+                Method::POST,
+                "/v1/data/permit/bulk",
+                json!({
+                    "result": {
+                        "allow": [
+                            {"allow": true, "result": true},
+                            {"allow": true, "result": true}
+                        ]
+                    }
+                }),
+                StatusCode::OK,
+                1,
+            )
+            .await;
+        let query = table_operation_query(
+            TrinoOperation::SelectFromColumns,
+            Some(vec!["id".to_string(), "name".to_string()]),
+        );
+
+        let result =
+            check_trino_allowed(&fixture.state, &query, &ClientCacheControl::default()).await;
+
+        assert!(result);
+        fixture.opa_mock.verify().await;
+    }
+
+    #[tokio::test]
+    async fn test_check_trino_allowed_denied_table_with_one_column_denied_is_denied() {
+        let fixture = TestFixture::new().await;
+        mock_table_check_denied(&fixture).await;
+        fixture
+            .add_opa_mock(
+                Method::POST,
+                "/v1/data/permit/bulk",
+                json!({
+                    "result": {
+                        "allow": [
+                            {"allow": true, "result": true},
+                            {"allow": false, "result": false}
+                        ]
+                    }
+                }),
+                StatusCode::OK,
+                1,
+            )
+            .await;
+        let query = table_operation_query(
+            TrinoOperation::SelectFromColumns,
+            Some(vec!["id".to_string(), "budget".to_string()]),
+        );
+
+        let result =
+            check_trino_allowed(&fixture.state, &query, &ClientCacheControl::default()).await;
+
+        assert!(!result);
+        fixture.opa_mock.verify().await;
     }
 }
