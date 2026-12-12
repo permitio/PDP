@@ -172,7 +172,7 @@ def test_redoc_page_loads_the_spec_relatively_and_pins_its_script():
     page = REDOC_PAGE.read_text()
     # Relative, so /redoc/ and /api/<version>/redoc/ each load the spec next to them.
     assert 'spec-url="../openapi.json"' in page
-    scripts = re.findall(r"<script\b[^>]*>", page)
+    scripts = re.findall(r"<script\b[^>]*>", page, flags=re.IGNORECASE)
     assert len(scripts) == 1
     assert re.search(
         r'src="https://cdn\.jsdelivr\.net/npm/redoc@\d+\.\d+\.\d+/bundles/redoc\.standalone\.js"', scripts[0]
