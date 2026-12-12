@@ -14,6 +14,27 @@ docker run -it -p 7766:7000 -e PDP_API_KEY=<YOUR_API_KEY> -e PDP_DEBUG=True perm
 ### Deploying PDP to Production
 You can deploy the PDP to production in multiple designs. See the [Permit.io documentation](https://docs.permit.io/concepts/pdp/overview) for more information.
 
+## API reference
+The PDP's OpenAPI spec and a Redoc page are published as static files on this repository's
+GitHub Pages site (the `gh-pages` branch, which also holds the Helm chart repo):
+
+| Path | Content |
+|------|---------|
+| `/openapi.json`, `/redoc/` | the latest release |
+| `/api/v<version>/openapi.json`, `/api/v<version>/redoc/` | one release, e.g. `/api/v0.9.17/redoc/` |
+
+`.github/workflows/api_reference.yml` publishes them on every published release. A pre-release
+gets only its versioned copy. To re-publish or backfill a release, run the workflow by hand with
+its tag, and `update-latest` checked if it should also replace the root copy.
+
+The spec is generated without running a PDP: `.github/scripts/generate_openapi.py` builds the
+FastAPI app and writes `app.openapi()` in the form a running PDP serves at `/openapi.json`.
+To generate it locally:
+```bash
+uv run --frozen python .github/scripts/generate_openapi.py --output openapi.json
+```
+The Redoc page is `docs/api-reference/redoc/index.html`.
+
 ## Contributing
 
 ### Setting up the development environment

@@ -12,6 +12,11 @@ jobs:
     # release API calls and builds its gh-pages push URL from CR_TOKEN (secrets.PAGES).
     permissions:
       contents: read
+    # Shared with api_reference.yml, which also pushes to gh-pages, so the two never push at the
+    # same time. `queue: max` so a waiting run is queued, not cancelled by a newer one.
+    concurrency:
+      group: gh-pages
+      queue: max
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
