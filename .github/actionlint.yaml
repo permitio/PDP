@@ -19,16 +19,23 @@
 # not granted, the API call 403s, and the watcher reports zero alerts.
 #
 # 2. `concurrency.queue` (GitHub changelog, 2026-05-07) is what keeps pdp-tester runs waiting
-# instead of cancelling each other in tests.yml. actionlint 1.7.12 only knows `group` and
+# instead of cancelling each other in tests.yml, and the gh-pages pushes of helm_release.yml and
+# api_reference.yml queued behind each other. actionlint 1.7.12 only knows `group` and
 # `cancel-in-progress` (rhysd/actionlint#657), so it reports the documented key as a syntax
-# error. Scoped to that file and that message, so a misspelled concurrency key still fails.
+# error. Scoped to those files and that message, so a misspelled concurrency key still fails.
 #
-# Removal gate: drop this entry once `actionlint .github/workflows/tests.yml` passes without
-# it after an actionlint upgrade. With both entries gone, delete this file.
+# Removal gate: drop these entries once `actionlint` passes on those three files without them
+# after an actionlint upgrade. With every entry gone, delete this file.
 paths:
   .github/workflows/scheduled-security-scan.yml:
     ignore:
       - 'unknown permission scope "vulnerability-alerts"'
   .github/workflows/tests.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/helm_release.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/api_reference.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'

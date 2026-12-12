@@ -1,0 +1,192 @@
+name: Publish API Reference
+
+# Publishes the PDP API reference (openapi.json + a Redoc page) to the gh-pages branch, which
+# GitHub Pages serves. See "API reference" in README.md for the URLs.
+on:
+  release:
+    types: [published]
+  # Re-publish or backfill one release. Runs this workflow from the chosen branch (normally main)
+  # against the tag's source, so it also works for tags older than this workflow.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish, e.g. 0.9.17
+        required: true
+        type: string
+      update-latest:
+        description: Also replace the root /openapi.json and /redoc/ with this release's
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  # Builds the spec from the release's source. Read-only: it runs the release's own code and
+  # its locked dependencies, so it gets no write token; the publish job below never runs them.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      update-latest: ${{ steps.release.outputs.update-latest }}
+    steps:
+      - name: Resolve the release
+        id: release
+        env:
+          # Through env, never `${{ }}` in the script: the tag is text whoever cut the release chose.
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_UPDATE_LATEST: ${{ inputs.update-latest }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "release" ]; then
+            tag="$RELEASE_TAG"
+            # A pre-release gets its versioned copy only; the root URLs stay on the last release.
+            if [ "$PRERELEASE" = "true" ]; then update_latest=false; else update_latest=true; fi
+          else
+            tag="$INPUT_TAG"
+            update_latest="$INPUT_UPDATE_LATEST"
+          fi
+          # Same pattern stage_api_reference.sh enforces; checked here too because the tag is
+          # used as a git ref below.
+          if ! [[ "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.]*)?$ ]]; then
+            echo "::error::'${tag}' is not a PDP release tag (expected e.g. 0.9.17, v0.9.17 or 0.10.0-rc1)."
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "update-latest=${update_latest}" >> "$GITHUB_OUTPUT"
+
+      # This workflow's own commit: the generator and the Redoc page.
+      - name: Checkout tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tooling
+          persist-credentials: false
+
+      # The release's source, by tag only (refs/tags/ so a branch of the same name can't match).
+      - name: Checkout the release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          path: source
+          persist-credentials: false
+
+      - name: Python setup
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          # The interpreter the image ships; see the pytests job in tests.yml.
+          python-version: '3.13'
+
+      # No uv cache: this runs on releases, where a restored cache is a cache-poisoning surface.
+      - name: Install uv
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: '0.12.19'
+          enable-cache: false
+
+      # The release's own uv.lock, so the spec comes from the dependency set that release ships.
+      - name: Install the release's locked dependencies
+        run: uv sync --frozen --no-dev --project source
+
+      - name: Generate openapi.json
+        run: >-
+          uv run --frozen --no-sync --project source
+          python tooling/.github/scripts/generate_openapi.py
+          --repo-root source
+          --output "$RUNNER_TEMP/api-reference/openapi.json"
+
+      - name: Add the Redoc page
+        run: cp tooling/docs/api-reference/redoc/index.html "$RUNNER_TEMP/api-reference/redoc-index.html"
+
+      - name: Hand the files to the publish job
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: api-reference
+          path: ${{ runner.temp }}/api-reference/
+          if-no-files-found: error
+          retention-days: 1
+
+  # The only job with a write token. It runs no release code: it copies two files into a
+  # gh-pages checkout, checks that nothing else changed, and pushes.
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    # Shared with helm_release.yml, the other workflow that pushes to gh-pages, so the two never
+    # push at the same time. `queue: max` so a waiting run is queued, not cancelled by a newer one.
+    concurrency:
+      group: gh-pages
+      queue: max
+    steps:
+      - name: Checkout tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tooling
+          persist-credentials: false
+
+      - name: Checkout gh-pages
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: gh-pages
+          path: pages
+          persist-credentials: false
+
+      - name: Download the API reference
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        env:
+          # v8.0.1 bundles an unzip library that still calls the deprecated Buffer() constructor,
+          # so every download warns DEP0005 (actions/download-artifact#484). Drop when fixed.
+          NODE_OPTIONS: --disable-warning=DEP0005
+        with:
+          name: api-reference
+          path: ${{ runner.temp }}/api-reference
+
+      - name: Stage the API reference on gh-pages
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          UPDATE_LATEST: ${{ needs.build.outputs.update-latest }}
+        run: >-
+          bash tooling/.github/scripts/stage_api_reference.sh pages
+          "$RUNNER_TEMP/api-reference/openapi.json"
+          "$RUNNER_TEMP/api-reference/redoc-index.html"
+          "$TAG" "$UPDATE_LATEST"
+
+      - name: Commit and push
+        working-directory: pages
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet; then
+            echo "Nothing to publish."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "Publish the PDP API reference for ${TAG}"
+          # The token goes on the push command only, never into .git/config.
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::${auth#AUTHORIZATION: basic }"
+          # The concurrency group keeps helm_release.yml out; a retry covers any other push that
+          # lands between checkout and push. Rebasing cannot conflict: this commit only touches
+          # the API reference paths.
+          for attempt in 1 2 3; do
+            if git -c "http.https://github.com/.extraheader=${auth}" push origin HEAD:refs/heads/gh-pages; then
+              git log -1 --stat --format='Pushed %H'
+              exit 0
+            fi
+            echo "::warning::Push attempt ${attempt} was rejected; rebasing on the current gh-pages."
+            git fetch --quiet origin gh-pages
+            git rebase --quiet FETCH_HEAD
+          done
+          echo "::error::Could not push to gh-pages after 3 attempts; nothing was published."
+          exit 1
