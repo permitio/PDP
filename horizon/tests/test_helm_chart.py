@@ -74,13 +74,20 @@ PROBES = {
     "liveness": {"tcpSocket": {"port": 7000}, "periodSeconds": 10, "failureThreshold": 3},
     "readiness": {"httpGet": {"path": "/healthy", "port": 7000}, "periodSeconds": 5, "failureThreshold": 2},
 }
-POD_SECURITY_CONTEXT = {
+# values.yaml's security example: the user goes in the container's context, because the pod's
+# also applies to the logs-forwarder sidecar, which must run as root.
+POD_SECURITY_CONTEXT = {"seccompProfile": {"type": "RuntimeDefault"}}
+SECURITY_CONTEXT = {
     "runAsNonRoot": True,
     "runAsUser": 1000,
     "runAsGroup": 1001,
-    "seccompProfile": {"type": "RuntimeDefault"},
+    "allowPrivilegeEscalation": False,
+    "capabilities": {"drop": ["ALL"]},
 }
-SECURITY_CONTEXT = {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}
+# On OpenShift the SCC assigns the user, so the example leaves runAsUser and runAsGroup out.
+OPENSHIFT_VALUES_SECURITY_CONTEXT = {
+    key: value for key, value in SECURITY_CONTEXT.items() if key not in {"runAsUser", "runAsGroup"}
+}
 # The optional values other than scheduling and probes: (value under pdp, "pod" or "container",
 # the field it sets there, an example).
 OPTIONAL_FIELDS = [
@@ -150,7 +157,10 @@ def _pdp_env(docs: list[dict[str, Any]], *names: str) -> list[dict[str, Any]]:
         pytest.param({"pdp": USER_PROVIDED_SECRET}, id="user-provided-secret"),
         pytest.param({"pdp": {"userProvidedSecret": True}}, id="user-provided-secret-without-envs"),
         pytest.param({"pdp": EVERY_OPTIONAL_VALUE}, id="every-optional-value"),
-        pytest.param({**OPENSHIFT, "pdp": EVERY_OPTIONAL_VALUE}, id="every-optional-value-openshift"),
+        pytest.param(
+            {**OPENSHIFT, "pdp": {**EVERY_OPTIONAL_VALUE, "securityContext": OPENSHIFT_VALUES_SECURITY_CONTEXT}},
+            id="every-optional-value-openshift",
+        ),
     ],
 )
 def test_chart_lints_clean(tmp_path, values):
@@ -258,11 +268,34 @@ def test_scalar_values_render_whatever_they_are_set_to(tmp_path, value, example)
 def test_security_contexts_set_in_values_replace_the_openshift_ones(tmp_path):
     docs = _render(
         tmp_path,
-        {**OPENSHIFT, "pdp": {"podSecurityContext": POD_SECURITY_CONTEXT, "securityContext": SECURITY_CONTEXT}},
+        {
+            **OPENSHIFT,
+            "pdp": {"podSecurityContext": POD_SECURITY_CONTEXT, "securityContext": OPENSHIFT_VALUES_SECURITY_CONTEXT},
+        },
     )
     pod = _pod_spec(docs)
     assert pod["serviceAccountName"] == "permitio-pdp-sa"
     assert pod["securityContext"] == POD_SECURITY_CONTEXT
+    assert _pdp_container(docs)["securityContext"] == OPENSHIFT_VALUES_SECURITY_CONTEXT
+
+
+def test_the_security_example_leaves_the_logs_forwarder_as_root(tmp_path):
+    """values.yaml's example sets the user on the PDP container only: a user in the pod's context
+    would also reach the fluent-bit sidecar, which then can't open its database under /var/log."""
+    docs = _render(
+        tmp_path,
+        {
+            "pdp": {
+                "logs_forwarder": {"enabled": True},
+                "podSecurityContext": POD_SECURITY_CONTEXT,
+                "securityContext": SECURITY_CONTEXT,
+            }
+        },
+    )
+    pod = _pod_spec(docs)
+    [sidecar] = [c for c in pod["containers"] if c["name"] == "fluentbit"]
+    assert "securityContext" not in sidecar
+    assert not {"runAsUser", "runAsGroup", "runAsNonRoot"} & pod["securityContext"].keys()
     assert _pdp_container(docs)["securityContext"] == SECURITY_CONTEXT
 
 
