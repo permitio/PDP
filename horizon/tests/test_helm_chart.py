@@ -21,7 +21,7 @@ USER_PROVIDED_SECRET = {
     "userProvidedSecret": True,
     "pdpEnvs": [{"name": "PDP_API_KEY", "value": "vault:secret/data/pdp#api-key"}],
 }
-SCHEDULING_KEYS = {"nodeSelector", "tolerations", "affinity"}
+SCHEDULING_KEYS = {"nodeSelector", "tolerations", "affinity", "topologySpreadConstraints"}
 SCHEDULING = {
     "nodeSelector": {"pool": "pdp"},
     "tolerations": [{"key": "dedicated", "operator": "Equal", "value": "pdp", "effect": "NoSchedule"}],
@@ -32,6 +32,68 @@ SCHEDULING = {
             }
         }
     },
+    "topologySpreadConstraints": [
+        {
+            "maxSkew": 1,
+            "topologyKey": "topology.kubernetes.io/zone",
+            "whenUnsatisfiable": "ScheduleAnyway",
+            "labelSelector": {"matchLabels": {"app": "permitio-pdp"}},
+        }
+    ],
+}
+
+# What the chart rendered before its probes and security contexts became values. A default
+# render must keep producing exactly this.
+DEFAULT_POD_FIELDS = {"containers", "volumes"}
+DEFAULT_CONTAINER_FIELDS = {
+    "name",
+    "image",
+    "imagePullPolicy",
+    "ports",
+    "env",
+    "resources",
+    "livenessProbe",
+    "readinessProbe",
+    "volumeMounts",
+}
+DEFAULT_LIVENESS = {"httpGet": {"path": "/health", "port": 7000}, "initialDelaySeconds": 10, "periodSeconds": 10}
+DEFAULT_READINESS = {"httpGet": {"path": "/healthy", "port": 7000}, "initialDelaySeconds": 10, "periodSeconds": 10}
+OPENSHIFT = {"openshift": {"enabled": True}}
+OPENSHIFT_POD_SECURITY_CONTEXT = {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}}
+OPENSHIFT_SECURITY_CONTEXT = {
+    "allowPrivilegeEscalation": False,
+    "capabilities": {"drop": ["ALL"]},
+    "runAsNonRoot": True,
+    "seccompProfile": {"type": "RuntimeDefault"},
+}
+
+# pdp.probes.<name> -> the container field it sets.
+PROBE_FIELDS = {"startup": "startupProbe", "liveness": "livenessProbe", "readiness": "readinessProbe"}
+PROBES = {
+    "startup": {"httpGet": {"path": "/healthy", "port": 7000}, "periodSeconds": 10, "failureThreshold": 30},
+    "liveness": {"tcpSocket": {"port": 7000}, "periodSeconds": 10, "failureThreshold": 3},
+    "readiness": {"httpGet": {"path": "/healthy", "port": 7000}, "periodSeconds": 5, "failureThreshold": 2},
+}
+POD_SECURITY_CONTEXT = {
+    "runAsNonRoot": True,
+    "runAsUser": 1000,
+    "runAsGroup": 1001,
+    "seccompProfile": {"type": "RuntimeDefault"},
+}
+SECURITY_CONTEXT = {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}
+# The optional values other than scheduling and probes: (value under pdp, "pod" or "container",
+# the field it sets there, an example).
+OPTIONAL_FIELDS = [
+    ("podSecurityContext", "pod", "securityContext", POD_SECURITY_CONTEXT),
+    ("automountServiceAccountToken", "pod", "automountServiceAccountToken", False),
+    ("terminationGracePeriodSeconds", "pod", "terminationGracePeriodSeconds", 45),
+    ("securityContext", "container", "securityContext", SECURITY_CONTEXT),
+    ("lifecycle", "container", "lifecycle", {"preStop": {"exec": {"command": ["sleep", "15"]}}}),
+]
+EVERY_OPTIONAL_VALUE = {
+    **SCHEDULING,
+    "probes": PROBES,
+    **{value: example for value, _, _, example in OPTIONAL_FIELDS},
 }
 
 
@@ -69,10 +131,14 @@ def _pod_spec(docs: list[dict[str, Any]]) -> dict[str, Any]:
     return deployment["spec"]["template"]["spec"]
 
 
+def _pdp_container(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    [container] = [c for c in _pod_spec(docs)["containers"] if c["name"] == "permitio-pdp"]
+    return container
+
+
 def _pdp_env(docs: list[dict[str, Any]], *names: str) -> list[dict[str, Any]]:
     """The PDP container's env entries with the given names, in render order."""
-    [container] = [c for c in _pod_spec(docs)["containers"] if c["name"] == "permitio-pdp"]
-    return [entry for entry in container.get("env") or [] if entry["name"] in names]
+    return [entry for entry in _pdp_container(docs).get("env") or [] if entry["name"] in names]
 
 
 @pytest.mark.parametrize(
@@ -83,6 +149,8 @@ def _pdp_env(docs: list[dict[str, Any]], *names: str) -> list[dict[str, Any]]:
         pytest.param({"pdp": EXISTING_SECRET}, id="existing-secret"),
         pytest.param({"pdp": USER_PROVIDED_SECRET}, id="user-provided-secret"),
         pytest.param({"pdp": {"userProvidedSecret": True}}, id="user-provided-secret-without-envs"),
+        pytest.param({"pdp": EVERY_OPTIONAL_VALUE}, id="every-optional-value"),
+        pytest.param({**OPENSHIFT, "pdp": EVERY_OPTIONAL_VALUE}, id="every-optional-value-openshift"),
     ],
 )
 def test_chart_lints_clean(tmp_path, values):
@@ -119,6 +187,114 @@ def test_scheduling_values_sit_beside_the_optional_volumes(tmp_path, values, vol
     pod = _pod_spec(_render(tmp_path, {**values, "pdp": {**values.get("pdp", {}), **SCHEDULING}}))
     assert {key: pod[key] for key in SCHEDULING_KEYS} == SCHEDULING
     assert [volume["name"] for volume in pod["volumes"]] == volumes
+
+
+@pytest.mark.parametrize(
+    ("values", "pod_fields", "container_fields"),
+    [
+        pytest.param(None, set(), set(), id="defaults"),
+        pytest.param(OPENSHIFT, {"serviceAccountName", "securityContext"}, {"securityContext"}, id="openshift"),
+    ],
+)
+def test_default_render_adds_no_optional_fields(tmp_path, values, pod_fields, container_fields):
+    docs = _render(tmp_path, values)
+    assert _pod_spec(docs).keys() == DEFAULT_POD_FIELDS | pod_fields
+    assert _pdp_container(docs).keys() == DEFAULT_CONTAINER_FIELDS | container_fields
+
+
+@pytest.mark.parametrize("values", [pytest.param(None, id="defaults"), pytest.param(OPENSHIFT, id="openshift")])
+def test_default_probes_are_unchanged(tmp_path, values):
+    container = _pdp_container(_render(tmp_path, values))
+    assert container["livenessProbe"] == DEFAULT_LIVENESS
+    assert container["readinessProbe"] == DEFAULT_READINESS
+    assert "startupProbe" not in container
+
+
+def test_openshift_keeps_its_security_contexts_by_default(tmp_path):
+    docs = _render(tmp_path, OPENSHIFT)
+    assert _pod_spec(docs)["securityContext"] == OPENSHIFT_POD_SECURITY_CONTEXT
+    assert _pdp_container(docs)["securityContext"] == OPENSHIFT_SECURITY_CONTEXT
+
+
+@pytest.mark.parametrize("probe", sorted(PROBES))
+def test_a_probe_set_in_values_replaces_only_that_probe_whole(tmp_path, probe):
+    container = _pdp_container(_render(tmp_path, {"pdp": {"probes": {probe: PROBES[probe]}}}))
+    expected = {"livenessProbe": DEFAULT_LIVENESS, "readinessProbe": DEFAULT_READINESS}
+    # Replaced, not merged: a tcpSocket liveness probe must not keep the default's httpGet.
+    expected[PROBE_FIELDS[probe]] = PROBES[probe]
+    assert {field: container[field] for field in PROBE_FIELDS.values() if field in container} == expected
+
+
+def test_probes_set_to_null_render_the_defaults(tmp_path):
+    container = _pdp_container(_render(tmp_path, {"pdp": {"probes": None}}))
+    assert container["livenessProbe"] == DEFAULT_LIVENESS
+    assert container["readinessProbe"] == DEFAULT_READINESS
+    assert "startupProbe" not in container
+
+
+@pytest.mark.parametrize(
+    ("value", "where", "field", "example"),
+    OPTIONAL_FIELDS,
+    ids=[value for value, _, _, _ in OPTIONAL_FIELDS],
+)
+def test_each_optional_value_renders_on_its_own(tmp_path, value, where, field, example):
+    docs = _render(tmp_path, {"pdp": {value: example}})
+    pod, container = _pod_spec(docs), _pdp_container(docs)
+    assert (pod if where == "pod" else container)[field] == example
+    added = (pod.keys() - DEFAULT_POD_FIELDS, container.keys() - DEFAULT_CONTAINER_FIELDS)
+    assert added == (({field}, set()) if where == "pod" else (set(), {field}))
+
+
+@pytest.mark.parametrize(
+    ("value", "example"),
+    [("automountServiceAccountToken", True), ("terminationGracePeriodSeconds", 0)],
+    ids=["automount-true", "grace-period-zero"],
+)
+def test_scalar_values_render_whatever_they_are_set_to(tmp_path, value, example):
+    # 0 here and false in OPTIONAL_FIELDS: a `with` block would drop both.
+    assert _pod_spec(_render(tmp_path, {"pdp": {value: example}}))[value] == example
+
+
+def test_security_contexts_set_in_values_replace_the_openshift_ones(tmp_path):
+    docs = _render(
+        tmp_path,
+        {**OPENSHIFT, "pdp": {"podSecurityContext": POD_SECURITY_CONTEXT, "securityContext": SECURITY_CONTEXT}},
+    )
+    pod = _pod_spec(docs)
+    assert pod["serviceAccountName"] == "permitio-pdp-sa"
+    assert pod["securityContext"] == POD_SECURITY_CONTEXT
+    assert _pdp_container(docs)["securityContext"] == SECURITY_CONTEXT
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        pytest.param(
+            {"automountServiceAccountToken": "false"},
+            'pdp.automountServiceAccountToken must be true or false, got the string "false"',
+            id="automount-string",
+        ),
+        pytest.param(
+            {"terminationGracePeriodSeconds": "30"},
+            'pdp.terminationGracePeriodSeconds must be a whole number of seconds, 0 or more, got the string "30"',
+            id="grace-period-string",
+        ),
+        pytest.param(
+            {"terminationGracePeriodSeconds": -1},
+            "pdp.terminationGracePeriodSeconds must be a whole number of seconds, 0 or more",
+            id="grace-period-negative",
+        ),
+        pytest.param(
+            {"terminationGracePeriodSeconds": 30.5},
+            "pdp.terminationGracePeriodSeconds must be a whole number of seconds, 0 or more",
+            id="grace-period-fraction",
+        ),
+    ],
+)
+def test_pod_values_of_the_wrong_type_fail_to_render(tmp_path, values, message):
+    result = _helm_run(tmp_path, TEMPLATE, {"pdp": values})
+    assert result.returncode != 0
+    assert message in result.stderr
 
 
 @pytest.mark.parametrize(
