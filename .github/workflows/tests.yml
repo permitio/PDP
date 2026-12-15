@@ -851,7 +851,7 @@ jobs:
     # already a red run on main; it does not need a security alert.
     #
     # Pushes only. A PR-gate failure is already in front of its author as a red check and
-    # the sticky comment. On a release, release.yml's notify-release-failure reports the
+    # the sticky comment. On a release, release.yml's notify job reports the
     # failed release tests, so posting here too would alert twice for one failure. A
     # failure on main means it got IN, which is the thing worth interrupting someone for.
     #
@@ -910,6 +910,7 @@ jobs:
       - rust-ci
       - cargo-audit
       - cargo-deny
+      - slack-scripts-test
       - helm_test
     if: ${{ always() && github.event_name == 'push' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
@@ -1275,6 +1276,47 @@ jobs:
       - name: Check advisories, licenses, bans and sources
         run: cargo deny --locked check
 
+  # The Slack scripts' type check and tests (.github/scripts/*-slack.ts, slack.ts and the
+  # previews in testdata/slack-previews), which the scheduled security scan and the release
+  # post through. TypeScript and the Node types come from .github/scripts/pnpm-lock.yaml,
+  # installed with no install scripts (.github/scripts/pnpm-workspace.yaml).
+  slack-scripts-test:
+    name: Slack Script Tests
+    runs-on: ubuntu-24.04
+    # Under a minute.
+    timeout-minutes: 10
+    concurrency:
+      group: tests-slack-scripts-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: .github/scripts
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # corepack runs the pnpm package.json pins, checked against its hash.
+      - name: Install the type check's packages
+        run: |
+          corepack enable pnpm
+          pnpm install --frozen-lockfile
+
+      - name: Type-check
+        run: pnpm exec tsc -p .
+
+      - name: Run the tests
+        run: node --test ./*.test.ts
+
   # Decides whether this pull request changes the chart. helm_test runs only when it does, so
   # the chart gate costs nothing on PRs that leave charts/pdp alone. A failed fetch or diff
   # fails this job, and CI with it, rather than skipping helm_test.
@@ -1380,6 +1422,7 @@ jobs:
       - rust-ci
       - cargo-audit
       - cargo-deny
+      - slack-scripts-test
       - helm_test
     runs-on: ubuntu-24.04
     timeout-minutes: 5

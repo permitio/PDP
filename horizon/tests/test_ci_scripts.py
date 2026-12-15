@@ -1731,6 +1731,46 @@ def test_warn_days_counts_cargo_ignores_too(tmp_path: Path) -> None:
     )
 
 
+def test_json_lists_every_waiver_and_those_expiring_soon(tmp_path: Path) -> None:
+    """`--json` writes each waiver, and the ones inside the window with their days left."""
+    root = _waiver_tree(tmp_path, expires="2030-01-01")
+    _cargo_audit(root, ['"RUSTSEC-2026-0001",  # needs feature x; expires 2026-10-20'])
+    out = tmp_path / "waivers.json"
+    result = _run_parity(
+        "--root", str(root), "--today", "2026-10-01", "--warn-days", "30", "--json", str(out)
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(out.read_text(encoding="utf-8")) == {
+        "waivers": [
+            {"id": "RUSTSEC-2026-0001", "where": ".cargo/audit.toml", "expires": "2026-10-20"},
+            {"id": "CVE-2026-1", "where": ".trivyignore.yaml", "expires": "2030-01-01"},
+        ],
+        "errors": [],
+        "expiring": [
+            {
+                "id": "RUSTSEC-2026-0001",
+                "where": ".cargo/audit.toml",
+                "expires": "2026-10-20",
+                "days": 19,
+            }
+        ],
+        "warn_days": 30,
+    }
+
+
+def test_json_carries_the_problems_and_still_exits_zero(tmp_path: Path) -> None:
+    """With `--json`, an expired waiver is written as a problem for Slack, not an exit code."""
+    root = _waiver_tree(tmp_path, expires="2026-09-01")
+    out = tmp_path / "waivers.json"
+    result = _run_parity("--root", str(root), "--today", "2026-10-01", "--json", str(out))
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(out.read_text(encoding="utf-8"))
+    [error] = report["errors"]
+    assert "CVE-2026-1" in error
+    assert report["expiring"] == []
+    assert report["warn_days"] == 0
+
+
 def test_parity_break_names_the_cve_and_the_file_to_fix():
     errors = parity.parity_errors({"CVE-A"}, {"CVE-A", "CVE-B"})
     assert len(errors) == 1
@@ -2820,7 +2860,7 @@ def test_release_yml_builds_only_after_the_gate_and_publishes_only_on_a_release(
         "pdp-tests",
         "publish-pdp-release",
         "verify-pdp-release",
-        "notify-release-failure",
+        "notify",
         "update-pdp-api-ecs-service",
     ):
         assert "github.event_name == 'release'" in jobs[job]["if"], job
@@ -2839,19 +2879,26 @@ def test_release_yml_jobs_that_run_on_a_pull_request_have_explicit_conditions() 
     deploy_if = jobs["notify-deploy"]["if"]
     assert "github.event_name == 'release'" in deploy_if
     assert "!github.event.release.prerelease" in deploy_if
-    failure_needs = jobs["notify-release-failure"]["needs"]
-    assert "check-release" in failure_needs
-    assert "needs.check-release.result == 'failure'" in jobs["notify-release-failure"]["if"]
+    assert "check-release" in jobs["notify"]["needs"]
+    assert jobs["notify"]["if"] == "${{ always() && github.event_name == 'release' }}"
 
 
 def test_a_release_job_that_times_out_alerts_once() -> None:
-    """A timed-out job ends `cancelled`; the redeploy reports only through notify-deploy."""
+    """A timed-out job ends `cancelled`, which notify reports; the redeploy has its own notice.
+
+    notify waits for every job before the redeploy and runs whatever their results.
+    """
     jobs = _workflow_jobs("release.yml")
-    failure = jobs["notify-release-failure"]
-    assert "contains(needs.*.result, 'cancelled')" in failure["if"]
-    assert "!cancelled()" in failure["if"]
-    assert "update-pdp-api-ecs-service" not in failure["needs"]
-    assert "update-pdp-api-ecs-service" not in failure["with"]["summary"]
+    notify = jobs["notify"]
+    assert set(notify["needs"]) == {
+        "check-release",
+        "pdp-tests",
+        "build-pdp-release",
+        "scan-pdp-release",
+        "publish-pdp-release",
+        "verify-pdp-release",
+    }
+    assert "always()" in notify["if"]
     assert "github.event.release.tag_name" in jobs["notify-deploy"]["with"]["message"]
 
 

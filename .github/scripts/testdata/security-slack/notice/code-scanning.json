@@ -1,0 +1,16 @@
+{
+  "alerts": [
+    {
+      "tool": "CodeQL",
+      "severity": "medium",
+      "rule": "py/clear-text-logging-sensitive-data",
+      "url": "https://github.com/permitio/PDP/security/code-scanning/31"
+    },
+    {
+      "tool": "Trivy",
+      "severity": "high",
+      "rule": "CVE-2026-30002",
+      "url": "https://github.com/permitio/PDP/security/code-scanning/32"
+    }
+  ]
+}

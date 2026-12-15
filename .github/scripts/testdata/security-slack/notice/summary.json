@@ -1,0 +1,150 @@
+{
+  "sources": [
+    {
+      "part": "trivy",
+      "name": "Trivy",
+      "scope": "pdp-v2:latest",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 1,
+        "LOW": 1,
+        "UNKNOWN": 0
+      }
+    },
+    {
+      "part": "trivy",
+      "name": "Trivy",
+      "scope": "pdp-v2:0.9.16",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 1,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    },
+    {
+      "part": "scout",
+      "name": "Docker Scout",
+      "scope": "pdp-v2:latest",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    },
+    {
+      "part": "python-audit",
+      "name": "Trivy",
+      "scope": "uv.lock and requirements files",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    },
+    {
+      "part": "python-audit",
+      "name": "pip-audit",
+      "scope": "uv.lock",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 1
+      }
+    },
+    {
+      "part": "cargo-audit",
+      "name": "cargo audit",
+      "scope": "Cargo.lock",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    },
+    {
+      "part": "dependabot-alerts",
+      "name": "Dependabot",
+      "scope": "open alerts",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    }
+  ],
+  "findings": [
+    {
+      "id": "CVE-2026-41001",
+      "severity": "MEDIUM",
+      "score": 5.3,
+      "title": "busybox: wget follows a redirect to a file: URL",
+      "url": "https://avd.aquasec.com/nvd/cve-2026-41001",
+      "remediation": "fix: 1.37.0-r20, a release rebuild picks it up",
+      "packages": [
+        "busybox@1.37.0-r19"
+      ],
+      "sources": [
+        "Trivy latest",
+        "Trivy 0.9.16"
+      ]
+    },
+    {
+      "id": "GHSA-7c4m-2qv5-xv8w",
+      "severity": "UNKNOWN",
+      "score": null,
+      "title": "Header injection in a redirect response",
+      "url": "https://osv.dev/vulnerability/GHSA-7c4m-2qv5-xv8w",
+      "remediation": "update it in uv.lock",
+      "packages": [
+        "starlette@0.48.0"
+      ],
+      "sources": [
+        "pip-audit"
+      ]
+    },
+    {
+      "id": "CVE-2026-41002",
+      "severity": "LOW",
+      "score": 3.1,
+      "title": "ncurses: out-of-bounds read in terminfo parsing",
+      "url": "https://avd.aquasec.com/nvd/cve-2026-41002",
+      "remediation": "no fix yet",
+      "packages": [
+        "ncurses-libs@6.5_p20250503-r0",
+        "ncurses-terminfo-base@6.5_p20250503-r0"
+      ],
+      "sources": [
+        "Trivy latest"
+      ]
+    }
+  ],
+  "cargo_warnings": 2,
+  "dependabot_waived": 1
+}

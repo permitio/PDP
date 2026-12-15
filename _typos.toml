@@ -21,3 +21,9 @@ certifi = "certifi"
 procotol = "procotol"
 # Accepted spelling; the codebase uses it throughout.
 unparseable = "unparseable"
+
+[files]
+extend-exclude = [
+  # The Slack messages' golden files: text cut to Slack's limits ends mid-word.
+  ".github/scripts/testdata/slack-previews/",
+]

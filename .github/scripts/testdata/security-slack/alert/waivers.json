@@ -1,0 +1,19 @@
+{
+  "waivers": [
+    {
+      "id": "CVE-2026-30002",
+      "where": ".trivyignore.yaml",
+      "expires": "2027-06-30"
+    },
+    {
+      "id": "CVE-2026-30002",
+      "where": ".docker/scout/pdp-v2.vex.json",
+      "expires": null
+    }
+  ],
+  "errors": [
+    "CVE-2026-30003 in .trivyignore.yaml expired on 2026-12-01"
+  ],
+  "expiring": [],
+  "warn_days": 30
+}

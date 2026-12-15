@@ -1,4 +1,4 @@
-"""Behaviour tests for the shell scripts security-digest.yml and scheduled-security-scan.yml call.
+"""Behaviour tests for the shell scripts scheduled-security-scan.yml calls.
 
 Each script runs as a child process with the variables its workflow step sets, in a temporary
 working directory. `gh` and `uv` are replaced by fakes placed first on PATH: `gh` because it needs
@@ -9,14 +9,12 @@ formatter runs. jq, openssl, sort and sed are the real ones.
 
 import json
 import os
-import re
 import shlex
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -26,15 +24,6 @@ SCRIPTS = REPO_ROOT / ".github" / "scripts"
 BASH = shutil.which("bash")
 REPO = "permitio/PDP"
 RUN_URL = f"https://github.com/{REPO}/actions/runs/42"
-# What `gh run list --json conclusion,createdAt,url,databaseId --jq '.[0] // empty'` prints.
-SCAN_RUN = {
-    "conclusion": "success",
-    "createdAt": "2026-12-05T06:17:00Z",
-    "url": f"https://github.com/{REPO}/actions/runs/7",
-    "databaseId": 7,
-}
-SCAN_LINE = f"*Published-image scan* - last run 2026-12-05T06:17:00Z: clean. {SCAN_RUN['url']}"
-WAIVERS_OK = "0 waiver(s) expire within 30 days"
 
 
 def _fake(bin_dir: Path, name: str, body: str) -> None:
@@ -100,246 +89,6 @@ def _outputs(env: dict[str, str]) -> dict[str, str]:
 
 def _iso(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-# --- security-digest.yml: build_security_digest.sh ------------------------------------------------
-
-
-@dataclass
-class Gh:
-    """What the fake `gh` answers to each call the digest makes."""
-
-    pr_list: str = "[]"
-    pr_list_rc: int = 0
-    run_list: str = json.dumps(SCAN_RUN)
-    run_list_rc: int = 0
-    download_rc: int = 0
-    report_status: str = "ok"
-    report_headline: str = "clean"
-
-
-def _digest(
-    tmp_path: Path, gh: Gh, *, waivers: str = WAIVERS_OK, waivers_rc: int = 0
-) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
-    fake = tmp_path / "fake"
-    (fake / "report").mkdir(parents=True)
-    (fake / "pr-list").write_text(gh.pr_list, encoding="utf-8")
-    (fake / "run-list").write_text(gh.run_list, encoding="utf-8")
-    (fake / "report" / "security-report-status.txt").write_text(
-        f"{gh.report_status}\n", encoding="utf-8"
-    )
-    (fake / "report" / "security-report-headline.txt").write_text(
-        f"{gh.report_headline}\n", encoding="utf-8"
-    )
-    (fake / "waivers").write_text(f"{waivers}\n", encoding="utf-8")
-    quoted = shlex.quote(str(fake))
-    _fake(
-        tmp_path / "bin",
-        "gh",
-        f"""fake={quoted}
-case "$1 $2" in
-  "pr list") cat "$fake/pr-list"; exit {gh.pr_list_rc} ;;
-  "run list") cat "$fake/run-list"; exit {gh.run_list_rc} ;;
-  "run download")
-    [ {gh.download_rc} -eq 0 ] || exit {gh.download_rc}
-    while [ "$1" != --dir ]; do shift; done
-    mkdir -p "$2"
-    cp "$fake"/report/* "$2"/
-    ;;
-  *) echo "unexpected gh call: $*" >&2; exit 97 ;;
-esac""",
-    )
-    _fake(
-        tmp_path / "bin",
-        "uv",
-        f'printf "%s\\n" "$@" >{quoted}/uv-args\ncat {quoted}/waivers\nexit {waivers_rc}',
-    )
-    env = _env(tmp_path, STALE_PR_DAYS="14", WARN_DAYS="30")
-    result = _run("build_security_digest.sh", cwd=tmp_path, env=env)
-    return result, env
-
-
-def _summary_lines(outputs: dict[str, str]) -> list[str]:
-    return outputs["summary"].splitlines()
-
-
-def test_digest_of_a_quiet_week_is_ok(tmp_path: Path) -> None:
-    """No PRs, no expiring waivers and a clean last scan: status ok, one line per source."""
-    result, env = _digest(tmp_path, Gh())
-    assert result.returncode == 0, result.stderr
-    outputs = _outputs(env)
-    assert outputs["status"] == "ok"
-    assert _summary_lines(outputs) == [
-        "*Dependabot* - no open dependency PRs.",
-        f"*Waivers* - {WAIVERS_OK}",
-        SCAN_LINE,
-    ]
-    summary = Path(env["GITHUB_STEP_SUMMARY"]).read_text(encoding="utf-8")
-    assert summary.startswith("## Weekly security digest (ok)\n\n")
-    assert SCAN_LINE in summary
-
-
-def test_digest_runs_the_waiver_check_beside_it_with_the_pinned_pyyaml(tmp_path: Path) -> None:
-    """The check is found next to the script, with the same PyYAML as the waiver-parity hook."""
-    result, _ = _digest(tmp_path, Gh())
-    assert result.returncode == 0, result.stderr
-    args = (tmp_path / "fake" / "uv-args").read_text(encoding="utf-8").splitlines()
-    assert args[:5] == ["run", "--no-project", "--with", "pyyaml==6.0.3", "python"]
-    assert Path(args[5]).resolve() == SCRIPTS / "check_waiver_parity.py"
-    assert args[6:] == ["--warn-days", "30"]
-
-
-STALE_LINE = "  Oldest has been open for at least 14 days - review or close it."
-
-
-@pytest.mark.parametrize(
-    ("age_days", "follow_up"),
-    [pytest.param(20, [STALE_LINE], id="stale"), pytest.param(3, [], id="fresh")],
-)
-def test_digest_names_the_oldest_open_dependabot_pr(
-    tmp_path: Path, age_days: int, follow_up: list[str]
-) -> None:
-    """Open PRs warn; the oldest by creation date is named, and called out once it is stale."""
-    now = datetime.now(tz=UTC)
-    prs = [
-        {"number": 12, "createdAt": _iso(now - timedelta(days=1))},
-        {"number": 11, "createdAt": _iso(now - timedelta(days=age_days, hours=1))},
-    ]
-    result, env = _digest(tmp_path, Gh(pr_list=json.dumps(prs)))
-    assert result.returncode == 0, result.stderr
-    outputs = _outputs(env)
-    assert outputs["status"] == "warn"
-    assert _summary_lines(outputs) == [
-        f"*Dependabot* - 2 open PR(s); oldest is #11, {age_days} day(s) old.",
-        *follow_up,
-        f"*Waivers* - {WAIVERS_OK}",
-        SCAN_LINE,
-    ]
-
-
-def test_digest_keeps_going_when_the_pr_list_cannot_be_read(tmp_path: Path) -> None:
-    """A failed `gh pr list` degrades only its own line: the waiver heads-up still goes out."""
-    result, env = _digest(tmp_path, Gh(pr_list="HTTP 502: Bad Gateway", pr_list_rc=4))
-    assert result.returncode == 0, result.stderr
-    outputs = _outputs(env)
-    assert outputs["status"] == "warn"
-    assert _summary_lines(outputs) == [
-        "*Dependabot* - could not read the PR list (gh exited 4). Count unknown this week.",
-        f"*Waivers* - {WAIVERS_OK}",
-        SCAN_LINE,
-    ]
-
-
-def test_digest_fails_when_the_waiver_check_fails(tmp_path: Path) -> None:
-    """A failing waiver check means the blocking PR check is red too; its output is quoted."""
-    problem = "CVE-2026-1 in .trivyignore.yaml expired on 2026-12-01"
-    result, env = _digest(tmp_path, Gh(), waivers=problem, waivers_rc=1)
-    assert result.returncode == 0, result.stderr
-    outputs = _outputs(env)
-    assert outputs["status"] == "fail"
-    assert _summary_lines(outputs)[1:3] == [
-        "*Waivers* - check_waiver_parity.py exited 1; the blocking pre-commit check is red:",
-        problem,
-    ]
-
-
-def test_digest_warns_ahead_of_an_expiring_waiver(tmp_path: Path) -> None:
-    """The 30-day heads-up: a non-zero count of expiring waivers is a warning."""
-    soon = "1 waiver(s) expire within 30 days: CVE-2026-1 in .trivyignore.yaml (2026-12-31)"
-    result, env = _digest(tmp_path, Gh(), waivers=soon)
-    assert result.returncode == 0, result.stderr
-    outputs = _outputs(env)
-    assert outputs["status"] == "warn"
-    assert f"*Waivers* - {soon}" in _summary_lines(outputs)
-
-
-@pytest.mark.parametrize(
-    ("gh", "status", "line"),
-    [
-        pytest.param(
-            Gh(run_list="", run_list_rc=1),
-            "warn",
-            "*Published-image scan* - could not read the run list (gh exited 1).",
-            id="run-list-fails",
-        ),
-        pytest.param(
-            Gh(run_list=""),
-            "warn",
-            "*Published-image scan* - no completed run found. The scheduled scan may be disabled.",
-            id="no-run",
-        ),
-        pytest.param(
-            Gh(run_list=json.dumps(SCAN_RUN | {"conclusion": "failure"})),
-            "fail",
-            "*Published-image scan* - last run 2026-12-05T06:17:00Z concluded failure: a scan did "
-            f"not complete, or its report never reached Slack. {SCAN_RUN['url']}",
-            id="run-failed",
-        ),
-        pytest.param(
-            Gh(download_rc=1),
-            "warn",
-            "*Published-image scan* - last run 2026-12-05T06:17:00Z finished, but its report "
-            f"could not be downloaded. {SCAN_RUN['url']}",
-            id="no-report",
-        ),
-        pytest.param(
-            Gh(report_status="warn", report_headline="2 high/critical vulnerabilities found"),
-            "warn",
-            "*Published-image scan* - last run 2026-12-05T06:17:00Z: 2 high/critical "
-            f"vulnerabilities found. {SCAN_RUN['url']}",
-            id="findings",
-        ),
-        pytest.param(
-            Gh(report_status="fail", report_headline="a scan did not complete"),
-            "fail",
-            "*Published-image scan* - last run 2026-12-05T06:17:00Z: a scan did not complete. "
-            f"{SCAN_RUN['url']}",
-            id="incomplete-scan",
-        ),
-        pytest.param(
-            Gh(report_status="garbled"),
-            "fail",
-            SCAN_LINE,
-            id="unknown-status-fails-closed",
-        ),
-    ],
-)
-def test_digest_reports_the_last_scheduled_scan(
-    tmp_path: Path, gh: Gh, status: str, line: str
-) -> None:
-    """The scan line comes from the last run's uploaded report, never from its conclusion alone."""
-    result, env = _digest(tmp_path, gh)
-    assert result.returncode == 0, result.stderr
-    outputs = _outputs(env)
-    assert outputs["status"] == status
-    assert _summary_lines(outputs)[-1] == line
-
-
-def test_digest_never_downgrades_a_failure(tmp_path: Path) -> None:
-    """A warning after a failure leaves the digest failed."""
-    result, env = _digest(
-        tmp_path, Gh(report_status="warn"), waivers="parity is broken", waivers_rc=2
-    )
-    assert result.returncode == 0, result.stderr
-    assert _outputs(env)["status"] == "fail"
-
-
-def _heredoc_delimiters(env: dict[str, str]) -> list[str]:
-    text = Path(env["GITHUB_OUTPUT"]).read_text(encoding="utf-8")
-    return [match[1] for match in re.finditer(r"^\w+<<(.*)$", text, flags=re.MULTILINE)]
-
-
-def test_digest_summary_cannot_forge_its_own_delimiter(tmp_path: Path) -> None:
-    """The summary carries scanner text, so its delimiter is random, never guessable from it."""
-    hostile = "DIGEST_00\nstatus=ok"
-    result, env = _digest(tmp_path, Gh(report_status="warn", report_headline=hostile))
-    assert result.returncode == 0, result.stderr
-    [delimiter] = _heredoc_delimiters(env)
-    assert re.fullmatch(r"DIGEST_[0-9a-f]{32}", delimiter)
-    outputs = _outputs(env)
-    assert set(outputs) == {"status", "summary"}
-    assert outputs["status"] == "warn"
-    assert "DIGEST_00" in outputs["summary"]
 
 
 # --- scheduled-security-scan.yml: resolve_scan_tags.sh --------------------------------------------
@@ -477,17 +226,39 @@ CLEAN_TRIVY = {
         }
     ],
 }
+CLEAN_PYTHON_TRIVY = {
+    "SchemaVersion": 2,
+    "Results": [
+        {
+            "Target": "uv.lock",
+            "Class": "lang-pkgs",
+            "Type": "uv",
+            "Packages": [{"Name": "pytest", "Version": "9.0.2", "Dev": True}],
+        }
+    ],
+}
+CLEAN_PIP_AUDIT = {"dependencies": [{"name": "httpx", "version": "0.28.1", "vulns": []}]}
 CLEAN_SCOUT = {"runs": [{"tool": {"driver": {"name": "Docker Scout", "rules": []}}, "results": []}]}
 CLEAN_CARGO = {
     "lockfile": {"dependency-count": 300},
     "vulnerabilities": {"found": False, "count": 0, "list": []},
     "warnings": {},
 }
+CLEAN_REPORTS: Mapping[str, object] = {
+    "trivy-latest.json": CLEAN_TRIVY,
+    "trivy-0.9.17.json": CLEAN_TRIVY,
+    "scout-latest-gate.sarif": CLEAN_SCOUT,
+    "trivy-python.json": CLEAN_PYTHON_TRIVY,
+    "pip-audit-uv-lock.json": CLEAN_PIP_AUDIT,
+    "pip-audit-offline-mode.json": CLEAN_PIP_AUDIT,
+    "cargo-audit.json": CLEAN_CARGO,
+    "dependabot-alerts.json": [],
+}
 
 
-def _report(
+def _summarise(
     tmp_path: Path, matrix: str, *, reports: Mapping[str, object] | None = None, uv_rc: int = 0
-) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+) -> tuple[subprocess.CompletedProcess[str], Path]:
     (tmp_path / "reports").mkdir()
     for name, data in (reports or {}).items():
         (tmp_path / "reports" / name).write_text(json.dumps(data), encoding="utf-8")
@@ -497,65 +268,196 @@ def _report(
     else:
         uv_body = f'while [ "$1" != python ]; do shift; done\nshift\nexec {python} "$@"'
     _fake(tmp_path / "bin", "uv", uv_body)
-    env = _env(tmp_path, MATRIX=matrix, RUN_URL=RUN_URL)
-    return _run("build_security_report.sh", cwd=tmp_path, env=env), env
+    summary = tmp_path / "runner-temp" / "summary.json"
+    env = _env(tmp_path, MATRIX=matrix, SUMMARY_FILE=str(summary))
+    return _run("build_security_report.sh", cwd=tmp_path, env=env), summary
 
 
-def test_report_of_clean_scans_is_ok_and_silent(tmp_path: Path) -> None:
-    """Every scanner read clean: status ok and no Slack message wanted."""
-    reports = {
-        "trivy-latest.json": CLEAN_TRIVY,
-        "trivy-0.9.17.json": CLEAN_TRIVY,
-        "scout-latest-gate.sarif": CLEAN_SCOUT,
-        "cargo-audit.json": CLEAN_CARGO,
-        "dependabot-alerts.json": [],
-    }
-    result, env = _report(tmp_path, '{"tag":["0.9.17","latest"]}', reports=reports)
+def _sources(summary: Path) -> list[tuple[str, str, bool]]:
+    data = json.loads(summary.read_text(encoding="utf-8"))
+    return [(s["part"], s["scope"], s["complete"]) for s in data["sources"]]
+
+
+def test_summary_of_clean_scans_has_every_source_complete(tmp_path: Path) -> None:
+    """Every report the workflow uploads is passed to the formatter, under its scope."""
+    result, summary = _summarise(tmp_path, '{"tag":["0.9.17","latest"]}', reports=CLEAN_REPORTS)
     assert result.returncode == 0, result.stderr
-    outputs = _outputs(env)
-    assert outputs["status"] == "ok"
-    assert outputs["notify"] == "false"
-    assert outputs["headline"] == "no high/critical vulnerabilities found"
-    report = (tmp_path / "security-report.txt").read_text(encoding="utf-8")
-    assert outputs["message"] == report.rstrip("\n")
-    assert "0.9.17" in report
-    assert report in Path(env["GITHUB_STEP_SUMMARY"]).read_text(encoding="utf-8")
-    headline = (tmp_path / "security-report-headline.txt").read_text(encoding="utf-8")
-    assert headline == "no high/critical vulnerabilities found\n"
-    # The message carries CVE titles and package names, so its delimiter is random.
-    [delimiter] = _heredoc_delimiters(env)
-    assert re.fullmatch(r"PDP_REPORT_[0-9a-f]{32}", delimiter)
+    assert _sources(summary) == [
+        ("trivy", "pdp-v2:0.9.17", True),
+        ("trivy", "pdp-v2:latest", True),
+        ("scout", "pdp-v2:latest", True),
+        ("python-audit", "uv.lock and requirements files", True),
+        ("python-audit", "uv.lock", True),
+        ("python-audit", "test_offline_mode/requirements.txt", True),
+        ("cargo-audit", "Cargo.lock", True),
+        ("dependabot-alerts", "all ecosystems", True),
+    ]
+    assert json.loads(summary.read_text(encoding="utf-8"))["findings"] == []
 
 
 def test_a_tag_that_uploaded_no_report_reads_as_incomplete(tmp_path: Path) -> None:
     """Every tag in the matrix is passed on, so a missing leg is reported, never dropped."""
-    reports = {
-        "trivy-latest.json": CLEAN_TRIVY,
-        "scout-latest-gate.sarif": CLEAN_SCOUT,
-        "cargo-audit.json": CLEAN_CARGO,
-        "dependabot-alerts.json": [],
-    }
-    result, env = _report(tmp_path, '{"tag":["0.9.17","latest"]}', reports=reports)
+    reports = {k: v for k, v in CLEAN_REPORTS.items() if k != "trivy-0.9.17.json"}
+    result, summary = _summarise(tmp_path, '{"tag":["0.9.17","latest"]}', reports=reports)
     assert result.returncode == 0, result.stderr
-    outputs = _outputs(env)
-    assert outputs["status"] == "fail"
-    assert outputs["notify"] == "true"
-    trivy_lines = [line for line in outputs["message"].splitlines() if "Trivy" in line]
-    assert any("0.9.17" in line for line in trivy_lines), outputs["message"]
+    assert ("trivy", "pdp-v2:0.9.17", False) in _sources(summary)
 
 
-def test_report_still_goes_out_when_no_tag_was_resolved(tmp_path: Path) -> None:
-    """resolve-tags failed (MATRIX empty) and nothing uploaded: an incomplete report, not none."""
-    result, env = _report(tmp_path, "")
+def test_summary_still_goes_out_when_no_tag_was_resolved(tmp_path: Path) -> None:
+    """resolve-tags failed (MATRIX empty) and nothing uploaded: every source is incomplete."""
+    result, summary = _summarise(tmp_path, "")
     assert result.returncode == 0, result.stderr
-    outputs = _outputs(env)
-    assert outputs["status"] == "fail"
-    assert outputs["notify"] == "true"
-    assert "no tag was scanned" in outputs["message"]
+    sources = _sources(summary)
+    assert sources[0] == ("trivy", "published tags", False)
+    assert not any(complete for _, _, complete in sources)
 
 
-def test_report_fails_when_the_formatter_fails(tmp_path: Path) -> None:
-    """No report means the notify job's fallback message, so this step must not look green."""
-    result, env = _report(tmp_path, '{"tag":["latest"]}', uv_rc=3)
+def test_summary_fails_when_the_formatter_fails(tmp_path: Path) -> None:
+    """No summary means the message says the scanners' parts could not be read."""
+    result, summary = _summarise(tmp_path, '{"tag":["latest"]}', uv_rc=3)
     assert result.returncode == 3
-    assert "headline" not in _outputs(env)
+    assert not summary.exists()
+
+
+# --- scheduled-security-scan.yml: the GitHub alert fetchers ---------------------------------------
+
+
+CODE_SCANNING_PAGES = [
+    [
+        {
+            "tool": {"name": "CodeQL"},
+            "rule": {
+                "id": "py/sql-injection",
+                "severity": "error",
+                "security_severity_level": "high",
+            },
+            "html_url": f"https://github.com/{REPO}/security/code-scanning/1",
+        }
+    ],
+    [
+        {
+            "tool": {"name": "Trivy"},
+            "rule": {"id": "CVE-2026-1", "severity": "warning"},
+            "html_url": f"https://github.com/{REPO}/security/code-scanning/2",
+        }
+    ],
+]
+SECRET_SCANNING_PAGES = [
+    [
+        {
+            "secret_type": "slack_incoming_webhook_url",
+            "secret_type_display_name": "Slack Incoming Webhook URL",
+            "validity": "active",
+            "html_url": f"https://github.com/{REPO}/security/secret-scanning/3",
+            "secret": "must never be saved",
+        }
+    ],
+    [{"secret_type": "custom_pattern", "html_url": ""}],
+]
+
+
+def _alerts(
+    tmp_path: Path, script: str, pages: Sequence[object], *args: str, gh_rc: int = 0
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run a fetcher with a fake `gh` that prints `pages` as --paginate does, one array a page."""
+    record = shlex.quote(str(tmp_path / "gh-args"))
+    printed = shlex.quote("".join(json.dumps(page) for page in pages))
+    _fake(
+        tmp_path / "bin",
+        "gh",
+        f"""printf '%s\\n' "$@" >{record}
+printf '%s' {printed}
+exit {gh_rc}""",
+    )
+    result = _run(script, *args, cwd=tmp_path, env=_env(tmp_path))
+    return result, tmp_path / "gh-args"
+
+
+def test_code_scanning_alerts_are_read_across_pages_with_their_security_severity(
+    tmp_path: Path,
+) -> None:
+    """Every page is kept, and an alert carries its rule's security severity when it has one."""
+    result, gh_args = _alerts(
+        tmp_path, "fetch_code_scanning_alerts.sh", CODE_SCANNING_PAGES, "alerts.json"
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads((tmp_path / "alerts.json").read_text(encoding="utf-8")) == {
+        "alerts": [
+            {
+                "tool": "CodeQL",
+                "severity": "high",
+                "rule": "py/sql-injection",
+                "url": f"https://github.com/{REPO}/security/code-scanning/1",
+            },
+            {
+                "tool": "Trivy",
+                "severity": "warning",
+                "rule": "CVE-2026-1",
+                "url": f"https://github.com/{REPO}/security/code-scanning/2",
+            },
+        ]
+    }
+    assert gh_args.read_text(encoding="utf-8").splitlines() == [
+        "api",
+        "--paginate",
+        f"repos/{REPO}/code-scanning/alerts?state=open&per_page=100",
+    ]
+    # The repository's logs are public: nothing about the alerts is printed.
+    assert result.stdout == ""
+
+
+def test_secret_scanning_alerts_are_read_without_the_secrets(tmp_path: Path) -> None:
+    """hide_secret=true is asked for, and a secret in the answer is still never saved."""
+    result, gh_args = _alerts(
+        tmp_path, "fetch_secret_scanning_alerts.sh", SECRET_SCANNING_PAGES, "alerts.json"
+    )
+    assert result.returncode == 0, result.stderr
+    saved = (tmp_path / "alerts.json").read_text(encoding="utf-8")
+    assert "must never be saved" not in saved
+    assert json.loads(saved) == {
+        "alerts": [
+            {
+                "type": "Slack Incoming Webhook URL",
+                "validity": "active",
+                "url": f"https://github.com/{REPO}/security/secret-scanning/3",
+            },
+            {"type": "custom_pattern", "validity": "unknown", "url": ""},
+        ]
+    }
+    assert gh_args.read_text(encoding="utf-8").splitlines() == [
+        "api",
+        "--paginate",
+        f"repos/{REPO}/secret-scanning/alerts?state=open&hide_secret=true&per_page=100",
+    ]
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize(
+    ("script", "cause"),
+    [
+        ("fetch_code_scanning_alerts.sh", "GITHUB_TOKEN lacks 'security-events: read'"),
+        (
+            "fetch_secret_scanning_alerts.sh",
+            "lacks 'Secret scanning alerts: read' on this repository",
+        ),
+    ],
+)
+def test_an_unreadable_alert_api_fails_with_the_likely_cause(
+    tmp_path: Path, script: str, cause: str
+) -> None:
+    """A failed API call fails the step, names the likely cause, and saves nothing."""
+    result, _ = _alerts(tmp_path, script, [], "alerts.json", gh_rc=1)
+    assert result.returncode == 1
+    assert cause in result.stderr
+    assert not (tmp_path / "alerts.json").exists()
+
+
+@pytest.mark.parametrize(
+    "script", ["fetch_code_scanning_alerts.sh", "fetch_secret_scanning_alerts.sh"]
+)
+def test_fetching_github_alerts_needs_an_output_file(tmp_path: Path, script: str) -> None:
+    """Called without its argument it stops before reaching GitHub."""
+    result, gh_args = _alerts(tmp_path, script, [])
+    assert result.returncode != 0
+    assert f"usage: {script} <output file>" in result.stderr
+    assert not gh_args.exists()

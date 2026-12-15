@@ -1,0 +1,10 @@
+{
+  "findings": [
+    {
+      "audit": "excessive-permissions",
+      "severity": "Medium",
+      "confidence": "High",
+      "url": "https://docs.zizmor.sh/audits/#excessive-permissions"
+    }
+  ]
+}

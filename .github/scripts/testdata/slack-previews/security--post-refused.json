@@ -1,0 +1,170 @@
+{
+  "message": "security",
+  "case": "post-refused",
+  "channel": "security",
+  "when": "Slack refuses the alert, here because the webhook was removed, so the step fails and the run shows red.",
+  "payload": {
+    "text": ":rotating_light: Security alert: the security scan of permitio/PDP (main): 3 HIGH/CRITICAL findings; 1 cargo deny error; 1 open secret scanning alert; 1 code scanning alert at critical, high or error; 1 High zizmor finding; 1 waiver problem; 1 finding below HIGH; 1 other code scanning alert; 1 zizmor finding below High; 2 accepted waivers.",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": ":rotating_light: Security alert: permitio/PDP (main)",
+          "emoji": true
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Security scan*: 3 HIGH/CRITICAL findings; 1 cargo deny error; 1 open secret scanning alert; 1 code scanning alert at critical, high or error; 1 High zizmor finding; 1 waiver problem; 1 finding below HIGH; 1 other code scanning alert; 1 zizmor finding below High; 2 accepted waivers."
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Images*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *Trivy* · published tags\n`pdp-v2:latest`: 1 critical, 1 high, 1 medium\n`pdp-v2:0.9.16`: 1 high"
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *Docker Scout*\n`pdp-v2:latest`: 1 critical"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Dependencies*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *Python audit*\nTrivy on uv.lock and requirements files: 1 high\npip-audit on uv.lock: 1 unknown"
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *cargo audit*\nCargo.lock: clean"
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *cargo deny* · Cargo.lock\nadvisories: 1 error"
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *Dependabot alerts*\nopen alerts: 1 high"
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":inbox_tray: *Dependabot pull requests*\n2 open pull requests, the oldest 3 days old."
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Secrets*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *gitleaks* · whole history\nNo finding in the history."
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *TruffleHog* · verified secrets, whole history\nNo verified secret in the history."
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *GitHub secret scanning* · open alerts\n1 open alert: 1 active.\n• <https://github.com/permitio/PDP/security/secret-scanning/3|Slack Incoming Webhook URL>, active"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Code and workflows*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *GitHub code scanning* · open alerts, default branch\n2 open alerts: 1 critical, 1 high.\n1 of them from Trivy, Docker Scout or gitleaks, which their own parts report.\n• <https://github.com/permitio/PDP/security/code-scanning/41|py/path-injection> (CodeQL, high)"
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *zizmor* · workflows\n2 findings: 1 high, 1 medium.\n• <https://docs.zizmor.sh/audits/#known-vulnerable-actions|known-vulnerable-actions>, confidence high"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Waivers*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *Waiver check*\n2 waivers accepted.\n1 problem, listed below."
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*4 findings*, worst first\n• *CRITICAL 9.8* <https://avd.aquasec.com/nvd/cve-2026-51001|CVE-2026-51001> `libssl3@3.5.7-r0, libcrypto3@3.5.7-r0` — openssl: buffer overflow in X.509 name checks. fix: 3.5.8-r0, a release rebuild picks it up. _(Trivy latest, Docker Scout latest)_\n• *HIGH 8.1* <https://github.com/advisories/GHSA-4f6p-9x2r-c8hq|GHSA-4f6p-9x2r-c8hq> `aiohttp@3.13.2` — Path traversal when serving static files. fixed in 3.13.4; update it in uv.lock. _(Trivy, pip-audit, Dependabot)_\n• *HIGH 7.5* <https://avd.aquasec.com/nvd/cve-2026-51002|CVE-2026-51002> `golang.org/x/net@v0.46.0` — golang.org/x/net: excessive memory use parsing HTTP/2 headers. bump it in the OPA build repo's go.mod, then move its pin in tests.yml and release.yml, unless main's pin already has the fix. _(Trivy 0.9.16)_\n• *MEDIUM 5.9* <https://avd.aquasec.com/nvd/cve-2026-51003|CVE-2026-51003> `sqlite-libs@3.50.4-r0` — sqlite: integer overflow in a JSON function. fix: 3.50.4-r1, a release rebuild picks it up. _(Trivy latest)_"
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Waivers to fix or renew*\n:x: CVE-2026-30003 in .trivyignore.yaml expired on 2026-12-01"
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Branch `main` · Commit <https://github.com/permitio/PDP/commit/0123456789abcdef0123456789abcdef01234567|0123456> · <https://github.com/permitio/PDP/actions/runs/42|View the run>"
+          }
+        ]
+      }
+    ],
+    "unfurl_links": false,
+    "unfurl_media": false
+  },
+  "slackAnswer": {
+    "status": 404,
+    "body": "no_service"
+  },
+  "log": [
+    "::error title=Slack post failed::Slack answered 404 (no_service). Check the SECURITY_SLACK_WEBHOOK_URL secret."
+  ]
+}

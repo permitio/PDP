@@ -398,6 +398,37 @@ def expiring_soon(waivers: Iterable[Waiver], today: date, warn_days: int) -> lis
     ]
 
 
+def summary(
+    waivers: Iterable[Waiver], errors: list[str], today: date, warn_days: int
+) -> dict[str, object]:
+    """The waivers, their problems and those expiring within `warn_days`, as JSON values."""
+    ordered = sorted(waivers, key=lambda w: (w.expires or date.max, w.id, str(w.where)))
+    expiring = [
+        {
+            "id": waiver.id,
+            "where": str(waiver.where),
+            "expires": waiver.expires.isoformat(),
+            "days": (waiver.expires - today).days,
+        }
+        for waiver in ordered
+        if waiver.expires is not None
+        and today <= waiver.expires <= today + timedelta(days=warn_days)
+    ]
+    return {
+        "waivers": [
+            {
+                "id": waiver.id,
+                "where": str(waiver.where),
+                "expires": waiver.expires.isoformat() if waiver.expires else None,
+            }
+            for waiver in ordered
+        ],
+        "errors": errors,
+        "expiring": expiring,
+        "warn_days": warn_days,
+    }
+
+
 def parse_args() -> argparse.Namespace:
     """Parse the command line."""
     ap = argparse.ArgumentParser(description=__doc__)
@@ -406,6 +437,14 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=0,
         help="Print a one-line warning for waivers expiring within N days (exit stays 0).",
+    )
+    ap.add_argument(
+        "--json",
+        type=Path,
+        help=(
+            "Write every waiver, every problem and the waivers expiring within --warn-days to "
+            "this file, for the security scan's Slack message, and exit 0 whatever they say."
+        ),
     )
     # For tests: point at a temp tree and pin "today", so the unit tests never depend on
     # the real waiver files or on the calendar date.
@@ -433,6 +472,11 @@ def main() -> int:
     errors = (
         parity_errors(trivy, vex_ids) + ghsa_errors(trivy, allowed) + waiver_errors(waivers, today)
     )
+    if args.json is not None:
+        report = summary(waivers, errors, today, args.warn_days)
+        args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote {len(waivers)} waiver(s) and {len(errors)} problem(s) to {args.json}.")
+        return 0
     if errors:
         print(f"Waiver check failed ({len(errors)} problem(s)):")
         for error in errors:

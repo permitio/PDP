@@ -25,7 +25,6 @@ TRIGGERS = {
     "notify-slack.yml": {"workflow_call"},
     "release.yml": {"release", "pull_request"},
     "scheduled-security-scan.yml": {"schedule", "workflow_dispatch"},
-    "security-digest.yml": {"schedule", "workflow_dispatch"},
     "tests.yml": {"pull_request", "push", "workflow_call"},
     "workflow-hardening.yml": {"pull_request", "push"},
 }
@@ -63,7 +62,11 @@ NOT_GATES = {
 ALWAYS = {
     ("tests.yml", "CI"): "a cancelled run must fail CI, never leave it skipped (skipped passes)",
     ("tests.yml", "failed-gates"): "the main-failure alert must name failed gates (NOTIF-3)",
+    ("release.yml", "notify"): "a failed or cancelled release still posts its outcome (NOTIF-5)",
     ("release.yml", "notify-deploy"): "an interrupted production redeploy is reported (NOTIF-5)",
+    ("scheduled-security-scan.yml", "notify"): (
+        "a cancelled or failed scan still posts its security message, or that it failed (NOTIF-1)"
+    ),
 }
 
 # Every write permission a job holds. Workflows default to read-only; a new grant goes here.
@@ -317,9 +320,9 @@ def test_the_main_failure_alert_covers_every_gate_but_the_image_scan() -> None:
 
 
 def test_a_failed_image_gate_alerts_once() -> None:
-    """The image-gate alert runs on pushes only; on a release notify-release-failure reports it."""
+    """The image-gate alert runs on pushes only; on a release, release.yml's notify reports it."""
     assert "github.event_name == 'push'" in _jobs("tests.yml")["notify-gate-failure"]["if"]
-    assert "pdp-tests" in _needs(_jobs("release.yml")["notify-release-failure"])
+    assert "pdp-tests" in _needs(_jobs("release.yml")["notify"])
 
 
 @pytest.mark.parametrize("job_id", ["failed-gates", "notify-gate-failure"])

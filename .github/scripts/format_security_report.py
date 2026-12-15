@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
-"""Build the scheduled security scan's single Slack report.
+"""Summarise the scheduled security scan for its Slack message, as JSON.
 
-Four sources feed it: Trivy over each published tag, Docker Scout over `latest`, and the
+Its sources: Trivy over each published tag, Docker Scout over `latest`, and the
 repository's open Dependabot alerts - each reporting CRITICAL/HIGH findings that the
-waiver list (.trivyignore.yaml / the OpenVEX doc) does not already answer - plus cargo
-audit over Cargo.lock, which reports every RustSec advisory. The same advisory seen by
-several sources or tags is ONE line, naming every source that saw it, so agreeing
+waiver list (.trivyignore.yaml / the OpenVEX doc) does not already answer - plus Trivy and
+pip-audit over uv.lock and the requirements files, and cargo audit over Cargo.lock, which
+report every advisory they know. The same advisory seen by
+several sources or tags is ONE finding, naming every source that saw it, so agreeing
 scanners never read as several problems.
 
-The layout follows Permit's other security reports: a headline count, one line per
-source, then the high/critical findings with package, advisory link and remediation, and
-an "Unscored" list for advisories with no CVSS v3 score.
+The summary holds one entry per source (its part of the message, its findings by severity,
+or why it did not complete) and the merged findings, worst first, each with its packages,
+advisory link and remediation. .github/scripts/security-slack.ts words the Slack message
+from it, and escapes every scanner-supplied string there: this script writes them as the
+scanners gave them.
 
-A source whose report is missing or unreadable is shown as "did not complete" and the
-report never claims a clean result while one is missing. Findings are not failures:
-this script always exits 0 once it has written a report, and the workflow keeps the run
-green when the scans ran. Only a usage error exits non-zero.
-
-Every scanner-supplied string (package names, titles, ids, URLs) is untrusted and is
-escaped exactly once, here. The notifier sends the result verbatim.
+A source whose report is missing or unreadable is marked incomplete, never clean. Findings
+are not failures: this script exits 0 once it has written the summary, and the workflow
+keeps the run green when the scans ran. Only a usage error exits non-zero.
 """
 
 import argparse
 import importlib.util
+import json
 import re
 import sys
 from dataclasses import dataclass, field, replace
@@ -33,13 +33,15 @@ from typing import TYPE_CHECKING, Any, cast
 SCRIPTS = Path(__file__).resolve().parent
 
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unscored": 4}
-SEVERE = ("critical", "high")
-MAX_LISTED = 15
-MAX_TITLE = 120
-WAIVER_FILE = ".trivyignore.yaml"
+# The severity names the summary uses: security-slack.ts's Severity.
+SEVERITY_LABEL = {
+    "critical": "CRITICAL",
+    "high": "HIGH",
+    "medium": "MEDIUM",
+    "low": "LOW",
+    "unscored": "UNKNOWN",
+}
 
-_HTTPS_URL = re.compile(r"^https://[^\s<>|]+$")
-_WHITESPACE = re.compile(r"\s+")
 _SCOUT_FIELD = re.compile(r"^\s*([A-Za-z][A-Za-z ]*?)\s*:(.*)$")
 _PURL = re.compile(r"^pkg:(?P<type>[^/]+)/(?P<name>[^@?#]+)(?:@(?P<version>[^?#]+))?")
 _MARKDOWN_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
@@ -113,30 +115,18 @@ class Finding:
 
 @dataclass
 class Source:
-    """One scanner run: its findings, or why it has none to give."""
+    """One scanner run: its findings, or why it has none to give.
 
+    `part` is the part of the Slack message it belongs to: trivy, scout, python-audit,
+    cargo-audit or dependabot-alerts.
+    """
+
+    part: str
     name: str
     scope: str
     findings: list[Finding] = field(default_factory=list)
     complete: bool = True
     note: str = ""
-
-
-def escape_slack(text: str) -> str:
-    """Escape text for Slack mrkdwn: `&` first, then `<` and `>`."""
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def truncate(text: str, limit: int = MAX_TITLE) -> str:
-    """Collapse whitespace and cut to `limit` characters, marking the cut."""
-    flat = _WHITESPACE.sub(" ", text).strip()
-    return flat if len(flat) <= limit else f"{flat[: limit - 1]}…"
-
-
-def link(url: str, label: str) -> str:
-    """A Slack link for an https URL, or the escaped label alone for anything else."""
-    safe_label = escape_slack(label).replace("|", "¦")
-    return f"<{url}|{safe_label}>" if _HTTPS_URL.match(url) else safe_label
 
 
 def normalise_severity(value: object, score: float | None = None) -> str:
@@ -195,7 +185,7 @@ def trivy_source(tag: str, report: Path, pins: set[str], locked: dict[str, set[s
     (classify_image_cves.require_scanned()). Skipping what does not fit would report a broken
     scan as "no high/critical vulnerabilities found" and keep Slack quiet.
     """
-    source = Source(name="Trivy", scope=f"pdp-v2:{tag}")
+    source = Source(part="trivy", name="Trivy", scope=f"pdp-v2:{tag}")
     data, error = scan_report.read_json(report)
     if data is None:
         source.complete, source.note = False, _unreadable(report, error)
@@ -297,7 +287,7 @@ def _unreadable(path: Path, reason: str) -> str:
 
 def scout_source(tag: str, sarif: Path) -> Source:
     """Findings from Docker Scout's VEX-filtered gate SARIF on `permitio/pdp-v2:<tag>`."""
-    source = Source(name="Docker Scout", scope=f"pdp-v2:{tag}")
+    source = Source(part="scout", name="Docker Scout", scope=f"pdp-v2:{tag}")
     data, error = scan_report.read_json(sarif)
     if data is None:
         source.complete, source.note = False, _unreadable(sarif, error)
@@ -351,7 +341,7 @@ def _alert_score(advisory: dict[str, Any]) -> float | None:
 
 def dependabot_source(alerts: Path | None, waived: set[str]) -> tuple[Source, int]:
     """Unwaived open critical/high Dependabot alerts, and how many the waivers answered."""
-    source = Source(name="Dependabot alerts", scope="all ecosystems")
+    source = Source(part="dependabot-alerts", name="Dependabot alerts", scope="all ecosystems")
     if alerts is None:
         source.complete, source.note = False, "the alert feed was not fetched"
         return source, 0
@@ -395,7 +385,7 @@ def dependabot_source(alerts: Path | None, waived: set[str]) -> tuple[Source, in
 
 def cargo_source(report: Path | None) -> tuple[Source, int]:
     """Vulnerable crates from `cargo audit --json`, and its count of unmaintained or yanked ones."""
-    source = Source(name="cargo audit", scope="Cargo.lock")
+    source = Source(part="cargo-audit", name="cargo audit", scope="Cargo.lock")
     if report is None:
         source.complete, source.note = False, "no report"
         return source, 0
@@ -433,7 +423,133 @@ def cargo_source(report: Path | None) -> tuple[Source, int]:
     return source, sum(len(items) for items in warnings.values() if isinstance(items, list))
 
 
-# --- Merge and render ----------------------------------------------------------------
+# --- Python audit --------------------------------------------------------------------
+
+PYTHON_SCOPE = "uv.lock and requirements files"
+
+
+def _has_uv_dev_dependencies(data: dict[str, Any]) -> bool:
+    """Whether Trivy listed uv.lock's dev group, so it read the whole lockfile."""
+    for result in data.get("Results") or []:
+        if not isinstance(result, dict) or result.get("Type") != "uv":
+            continue
+        packages = result.get("Packages") or []
+        if any(isinstance(pkg, dict) and pkg.get("Dev") is True for pkg in packages):
+            return True
+    return False
+
+
+def python_trivy_source(report: Path | None, pins: set[str]) -> Source:
+    """Findings from Trivy's filesystem scan of uv.lock and the requirements files.
+
+    The scan runs with `list-all-pkgs` and the dev dependencies included, as the python audit
+    gate in tests.yml does, so a report without uv.lock's dev group read only part of the lock
+    and is incomplete.
+    """
+    source = Source(part="python-audit", name="Trivy", scope=PYTHON_SCOPE)
+    if report is None:
+        source.complete, source.note = False, "no report"
+        return source
+    data, error = scan_report.read_json(report)
+    if data is None:
+        source.complete, source.note = False, _unreadable(report, error)
+        return source
+    try:
+        rows = list(classifier.vulnerabilities(data, report))
+        classifier.require_scanned(data, report, classifier.LANGUAGE_PACKAGES)
+    except classifier.ReportUnreadableError as exc:
+        source.complete, source.note = False, _unreadable(report, str(exc))
+        return source
+    if not _has_uv_dev_dependencies(data):
+        source.complete = False
+        source.note = (
+            f"{report.name} lists no uv.lock dev dependencies, so Trivy did not read the whole "
+            "lockfile."
+        )
+        return source
+    for result, vuln in rows:
+        pkg = str(vuln.get("PkgName") or "?")
+        fixed = str(vuln.get("FixedVersion") or "")
+        action = classifier.classify({"pkg": pkg, "fixed": fixed, "type": "python-pkg"}, pins)
+        score = _trivy_score(vuln)
+        source.findings.append(
+            Finding(
+                id=str(vuln.get("VulnerabilityID") or "?"),
+                severity=normalise_severity(vuln.get("Severity"), score),
+                score=score,
+                title=str(vuln.get("Title") or ""),
+                url=str(vuln.get("PrimaryURL") or ""),
+                remediation=_remediation(fixed, _ACTION_HINT.get(action, "")),
+                packages=[f"{pkg}@{vuln.get('InstalledVersion') or '?'}"],
+                sources=[f"Trivy {result.get('Target') or 'filesystem'}"],
+                action=action,
+            )
+        )
+    return source
+
+
+_SUMMARY_HEADING = re.compile(r"^#+\s*(?:summary\b)?\s*", re.IGNORECASE)
+
+
+def _first_prose_line(text: str) -> str:
+    """The first line of an advisory's Markdown description, without a `### Summary` heading.
+
+    pip-audit sometimes flattens the description onto one line, so the heading is dropped from
+    the start of a line rather than the whole line being skipped.
+    """
+    for line in text.splitlines():
+        prose = _SUMMARY_HEADING.sub("", line.strip()).strip()
+        if prose:
+            return prose
+    return ""
+
+
+def pip_audit_source(scope: str, report: Path, waived: set[str]) -> Source:
+    """Findings from one `pip-audit --format json` report, over the requirements of `scope`.
+
+    pip-audit reads the PyPI advisory database and OSV, which Trivy does not, and gives no
+    severity: a finding stays unscored unless another source reports the same advisory. An
+    advisory waived in .trivyignore.yaml, under its own id or an alias, is left out, as Trivy
+    leaves it out.
+    """
+    source = Source(part="python-audit", name="pip-audit", scope=scope)
+    data, error = scan_report.read_json(report)
+    if data is None:
+        source.complete, source.note = False, _unreadable(report, error)
+        return source
+    dependencies = data.get("dependencies")
+    if not isinstance(dependencies, list) or not dependencies:
+        source.complete = False
+        source.note = f"{report.name} has no audited dependencies, so pip-audit read nothing."
+        return source
+    for dependency in dependencies:
+        if not isinstance(dependency, dict):
+            continue
+        package = f"{dependency.get('name') or '?'}@{dependency.get('version') or '?'}"
+        for vuln in dependency.get("vulns") or []:
+            if not isinstance(vuln, dict):
+                continue
+            advisory_id = str(vuln.get("id") or "?")
+            aliases = {str(alias) for alias in vuln.get("aliases") or [] if alias}
+            if waived & (aliases | {advisory_id}):
+                continue
+            source.findings.append(
+                Finding(
+                    id=advisory_id,
+                    severity="unscored",
+                    score=None,
+                    title=_first_prose_line(str(vuln.get("description") or "")),
+                    url=f"https://osv.dev/vulnerability/{advisory_id}",
+                    remediation=_remediation(", ".join(vuln.get("fix_versions") or [])),
+                    packages=[package],
+                    sources=["pip-audit"],
+                    aliases=aliases,
+                )
+            )
+    return source
+
+
+# --- Merge and summarise --------------------------------------------------------------
 
 
 def _work_rank(finding: Finding) -> tuple[int, int]:
@@ -493,85 +609,38 @@ def merge(sources: list[Source]) -> list[Finding]:
     return sorted(merged, key=lambda f: (SEVERITY_ORDER[f.severity], -(f.score or 0), f.id))
 
 
-def _count_line(findings: list[Finding]) -> str:
-    counts = {s: sum(1 for f in findings if f.severity == s) for s in SEVERITY_ORDER}
-    parts = [f"{n} {s}" for s, n in counts.items() if n]
-    return ", ".join(parts) if parts else "clean"
+def _counts(findings: list[Finding]) -> dict[str, int]:
+    """How many findings of each severity, under the summary's severity names."""
+    return {
+        label: sum(1 for f in findings if f.severity == severity)
+        for severity, label in SEVERITY_LABEL.items()
+    }
 
 
-def source_line(source: Source, extra: str = "") -> str:
-    """One line per source: its findings by severity plus `extra`, or why it did not complete."""
-    label = f"*{escape_slack(source.name)}* (`{escape_slack(source.scope)}`)"
-    if not source.complete:
-        note = f": {escape_slack(truncate(source.note))}" if source.note else ""
-        return f"• {label}: :warning: did not complete{note}"
-    return f"• {label}: {_count_line(source.findings)}{extra}"
+def source_entry(source: Source) -> dict[str, Any]:
+    """One source in the summary: its part, what it scanned, and its findings or why none."""
+    return {
+        "part": source.part,
+        "name": source.name,
+        "scope": source.scope,
+        "complete": source.complete,
+        "note": source.note,
+        "counts": _counts(source.findings),
+    }
 
 
-def finding_line(finding: Finding) -> str:
-    """One line per finding: severity, packages, title, advisory link, remediation, sources."""
-    label = finding.severity if finding.score is None else f"{finding.severity} {finding.score:.1f}"
-    packages = escape_slack(", ".join(finding.packages) or "?").replace("`", "'")
-    pieces = [f"*{label}*", f"`{packages}`"]
-    if finding.title:
-        pieces.append(escape_slack(truncate(finding.title)))
-    pieces.append(link(finding.url, finding.id))
-    pieces.append(escape_slack(finding.remediation))
-    sources = escape_slack(", ".join(finding.sources))
-    return f"• {' — '.join(pieces)} _({sources})_"
-
-
-def headline(severe: int, unscored: int, *, incomplete: bool) -> str:
-    """Plain-text one-liner for the weekly digest; never carries scanner text."""
-    if severe:
-        noun = "vulnerability" if severe == 1 else "vulnerabilities"
-        suffix = " (some scans did not complete)" if incomplete else ""
-        return f"{severe} high/critical {noun} found{suffix}"
-    if incomplete:
-        return "security scan incomplete"
-    if unscored:
-        return f"no high/critical vulnerabilities; {unscored} unscored to triage"
-    return "no high/critical vulnerabilities found"
-
-
-def _list_section(title: str, findings: list[Finding]) -> list[str]:
-    if not findings:
-        return []
-    lines = ["", title, *(finding_line(f) for f in findings[:MAX_LISTED])]
-    if len(findings) > MAX_LISTED:
-        lines.append(f"• …and {len(findings) - MAX_LISTED} more (see the run)")
-    return lines
-
-
-def render(
-    repo: str, run_url: str, lines: list[str], findings: list[Finding], *, incomplete: bool
-) -> str:
-    """Assemble the Slack message: headline, one line per source, then the findings to triage."""
-    severe = [f for f in findings if f.severity in SEVERE]
-    unscored = [f for f in findings if f.severity == "unscored"]
-    name = escape_slack(repo)
-    if severe:
-        top = f":rotating_light: *{name}: {headline(len(severe), 0, incomplete=False)}*"
-    elif incomplete:
-        top = f":warning: *{name}: security scan incomplete*"
-    elif unscored:
-        top = f":large_yellow_circle: *{name}: {headline(0, len(unscored), incomplete=False)}*"
-    else:
-        top = f":white_check_mark: *{name}: no high/critical vulnerabilities found*"
-    body = [top]
-    if incomplete:
-        body.append(":warning: Some scans did not complete, so the results are partial.")
-    note = (
-        "_Image scanners and Dependabot: critical/high only, after the waivers in "
-        "`.trivyignore.yaml` and the OpenVEX doc. cargo audit: every RustSec advisory._"
-    )
-    body += ["", note, *lines]
-    body += _list_section("*High / critical*", severe)
-    body += _list_section(
-        "*Unscored* (the advisory has no CVSS v3 score; triage manually)", unscored
-    )
-    body += ["", link(run_url, "Workflow run")]
-    return "\n".join(body)
+def finding_entry(finding: Finding) -> dict[str, Any]:
+    """One merged finding in the summary, with the text the scanners gave."""
+    return {
+        "id": finding.id,
+        "severity": SEVERITY_LABEL[finding.severity],
+        "score": finding.score,
+        "title": finding.title,
+        "url": finding.url,
+        "remediation": finding.remediation,
+        "packages": finding.packages,
+        "sources": finding.sources,
+    }
 
 
 # --- CLI -----------------------------------------------------------------------------
@@ -588,10 +657,8 @@ def _tag_path(value: str) -> tuple[str, Path]:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse the command line; `argv` None reads sys.argv."""
     ap = argparse.ArgumentParser(
-        description="Build the scheduled security scan's single Slack report."
+        description="Summarise the scheduled security scan for its Slack message, as JSON."
     )
-    ap.add_argument("--repo", required=True, help="owner/name, shown in the headline.")
-    ap.add_argument("--run-url", required=True, help="Link to the workflow run.")
     ap.add_argument(
         "--trivy",
         action="append",
@@ -605,89 +672,90 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument(
         "--scout", type=_tag_path, help="TAG=gate.sarif from the VEX-filtered Scout gate."
     )
+    ap.add_argument(
+        "--python-trivy",
+        type=Path,
+        help="Trivy filesystem JSON report over uv.lock and the requirements files.",
+    )
+    ap.add_argument(
+        "--pip-audit",
+        action="append",
+        type=_tag_path,
+        default=[],
+        help="SCOPE=pip-audit.json, once per requirements set pip-audit read.",
+    )
     ap.add_argument("--cargo", type=Path, help="`cargo audit --json` report for Cargo.lock.")
     ap.add_argument(
         "--dependabot", type=Path, help="Open Dependabot alerts JSON (gh api --paginate)."
     )
-    ap.add_argument("--out", type=Path, required=True, help="Write the Slack mrkdwn message here.")
-    ap.add_argument("--headline-out", type=Path, help="Write the plain one-line headline here.")
-    ap.add_argument("--github-output", type=Path, help="Append notify/status/severe/unscored here.")
+    ap.add_argument("--json", type=Path, required=True, help="Write the summary here.")
     return ap.parse_args(argv)
 
 
-@dataclass
-class Report:
-    """The rendered message and the counts the workflow branches on."""
-
-    message: str
-    headline: str
-    severe: int
-    unscored: int
-    incomplete: bool
-
-
-def build(args: argparse.Namespace) -> Report:
-    """Read every source's report and build the message and the counts the workflow uses."""
+def build(args: argparse.Namespace) -> dict[str, Any]:
+    """Read every source's report and return the summary security-slack.ts words."""
     pins = classifier.exact_pins()
     locked = classifier.locked_versions()
     sources = [trivy_source(tag, path, pins, locked) for tag, path in args.trivy]
     if not sources:
         sources.append(
-            Source(name="Trivy", scope="published tags", complete=False, note="no tag was scanned")
+            Source(
+                part="trivy",
+                name="Trivy",
+                scope="published tags",
+                complete=False,
+                note="no tag was scanned",
+            )
         )
     if args.scout:
         sources.append(scout_source(*args.scout))
     else:
         sources.append(
-            Source(name="Docker Scout", scope="pdp-v2:latest", complete=False, note="no report")
+            Source(
+                part="scout",
+                name="Docker Scout",
+                scope="pdp-v2:latest",
+                complete=False,
+                note="no report",
+            )
+        )
+    waived_ids = dependabot.waived_cve_ids()
+    sources.append(python_trivy_source(args.python_trivy, pins))
+    if args.pip_audit:
+        sources += [pip_audit_source(scope, path, waived_ids) for scope, path in args.pip_audit]
+    else:
+        sources.append(
+            Source(
+                part="python-audit",
+                name="pip-audit",
+                scope="uv.lock",
+                complete=False,
+                note="no report",
+            )
         )
     cargo, warnings = cargo_source(args.cargo)
-    alerts, waived = dependabot_source(args.dependabot, dependabot.waived_cve_ids())
-
-    lines = [source_line(s) for s in sources]
-    lines.append(
-        source_line(
-            cargo, f" · {warnings} warning(s): unmaintained or yanked crates" if warnings else ""
-        )
-    )
-    lines.append(source_line(alerts, f" · {waived} waived in {WAIVER_FILE}" if waived else ""))
+    alerts, waived = dependabot_source(args.dependabot, waived_ids)
     sources += [cargo, alerts]
-    findings = merge(sources)
-    incomplete = any(not s.complete for s in sources)
-    severe = sum(1 for f in findings if f.severity in SEVERE)
-    unscored = sum(1 for f in findings if f.severity == "unscored")
-    return Report(
-        message=render(args.repo, args.run_url, lines, findings, incomplete=incomplete),
-        headline=headline(severe, unscored, incomplete=incomplete),
-        severe=severe,
-        unscored=unscored,
-        incomplete=incomplete,
-    )
+    return {
+        "sources": [source_entry(source) for source in sources],
+        "findings": [finding_entry(finding) for finding in merge(sources)],
+        "cargo_warnings": warnings,
+        "dependabot_waived": waived,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Write the Slack message, its headline and the workflow outputs.
+    """Write the summary.
 
     Args:
         argv: The command-line arguments; None reads sys.argv.
 
     Returns:
-        Always 0 once the report is written: findings are not failures.
+        Always 0 once the summary is written: findings are not failures.
     """
     args = parse_args(argv)
-    report = build(args)
-    args.out.write_text(report.message + "\n", encoding="utf-8")
-    if args.headline_out:
-        args.headline_out.write_text(report.headline + "\n", encoding="utf-8")
-    if args.github_output:
-        attention = report.severe or report.unscored
-        status = "fail" if report.incomplete else ("warn" if attention else "ok")
-        notify = "true" if attention or report.incomplete else "false"
-        with args.github_output.open("a", encoding="utf-8") as fh:
-            fh.write(
-                f"notify={notify}\nstatus={status}\nsevere={report.severe}\nunscored={report.unscored}\n"
-            )
-    print(report.message)
+    summary = build(args)
+    args.json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return 0
 
 

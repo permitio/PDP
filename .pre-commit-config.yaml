@@ -16,9 +16,12 @@ repos:
       - id: check-case-conflict
       - id: check-executables-have-shebangs
       - id: check-json
+        # tsc reads tsconfig.json as JSON with comments.
+        exclude: "^\\.github/scripts/tsconfig\\.json$"
       - id: check-toml
       - id: check-yaml
-        exclude: "^charts/.*"
+        # pnpm writes its lock file as more than one YAML document; pnpm reads it in CI.
+        exclude: "^(charts/.*|\\.github/scripts/pnpm-lock\\.yaml)$"
       - id: check-xml
       - id: check-merge-conflict
       - id: mixed-line-ending

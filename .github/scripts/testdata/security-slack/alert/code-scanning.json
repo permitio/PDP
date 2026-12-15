@@ -1,0 +1,16 @@
+{
+  "alerts": [
+    {
+      "tool": "CodeQL",
+      "severity": "high",
+      "rule": "py/path-injection",
+      "url": "https://github.com/permitio/PDP/security/code-scanning/41"
+    },
+    {
+      "tool": "Trivy",
+      "severity": "critical",
+      "rule": "CVE-2026-51001",
+      "url": "https://github.com/permitio/PDP/security/code-scanning/42"
+    }
+  ]
+}

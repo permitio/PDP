@@ -1,0 +1,149 @@
+{
+  "message": "security",
+  "case": "job-failed",
+  "channel": "security",
+  "when": "Every scan found nothing, but the cargo deny job failed and the zizmor job was cancelled, each before it wrote its report.",
+  "payload": {
+    "text": ":rotating_light: Security alert: the security scan of permitio/PDP (main): a cargo deny job that failed; a zizmor job that was cancelled.",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": ":rotating_light: Security alert: permitio/PDP (main)",
+          "emoji": true
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Security scan*: a cargo deny job that failed; a zizmor job that was cancelled."
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Images*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *Trivy* · published tags\n`pdp-v2:latest`: clean\n`pdp-v2:0.9.16`: clean"
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *Docker Scout*\n`pdp-v2:latest`: clean"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Dependencies*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *Python audit*\nTrivy on uv.lock and requirements files: clean\npip-audit on uv.lock: clean"
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *cargo audit*\nCargo.lock: clean"
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":x: *cargo deny* · Cargo.lock\nNo report: the job failed. The run's log says why."
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *Dependabot alerts*\nopen alerts: clean"
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":inbox_tray: *Dependabot pull requests*\n2 open pull requests, the oldest 3 days old."
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Secrets*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *gitleaks* · whole history\nNo finding in the history."
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *TruffleHog* · verified secrets, whole history\nNo verified secret in the history."
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *GitHub secret scanning* · open alerts\nclean"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Code and workflows*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *GitHub code scanning* · open alerts, default branch\nclean"
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":x: *zizmor* · workflows\nNo report: the job was cancelled. The run's log says why."
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Waivers*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *Waiver check*\nNo waiver."
+          }
+        ]
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Branch `main` · Commit <https://github.com/permitio/PDP/commit/0123456789abcdef0123456789abcdef01234567|0123456> · <https://github.com/permitio/PDP/actions/runs/42|View the run>"
+          }
+        ]
+      }
+    ],
+    "unfurl_links": false,
+    "unfurl_media": false
+  }
+}
