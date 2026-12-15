@@ -65,7 +65,8 @@ flowchart LR
 | `publish-pdp-release` | Runs in the `dockerhub-release` environment. Logs in to Docker Hub through OIDC with a 10-minute token, copies the scanned archive byte for byte to `permitio/pdp-v2:<tag>` (and to `latest` for a stable release), checks that the registry serves the index that was scanned, then writes a build provenance attestation for the index and an SBOM attestation for each platform. |
 | `verify-pdp-release` | Runs `gh attestation verify` on what was published: the provenance of the index and the SBOM of each platform, against this workflow file, this commit and a GitHub-hosted runner. |
 | `update-pdp-api-ecs-service` | Stable releases only. Runs in the `production` environment, assumes the AWS role from the `PDP_CICD_AWS_ROLE` secret through OIDC and forces a new deployment of the PDP fleet's ECS service. |
-| `notify-release`, `notify-deploy`, `notify-release-failure` | One Slack line per outcome. The notice for a stable release includes a reminder to bump the chart's `appVersion`. |
+| `notify` | Once every job above has ended, posts the release's outcome to R&D (`SLACK_WEBHOOK_URL`, `.github/scripts/release-slack.ts`): the tag, the Docker Hub link, the image index digest and whether `latest` moved, with a reminder to bump the chart's `appVersion` for a stable release; or that the release failed, what the first job that stopped means, and how each job ended. When that message cannot be posted, its last step posts that the run failed. |
+| `notify-deploy` | One Slack line for the ECS redeploy, passed, failed or timed out. |
 
 A pre-release publishes `permitio/pdp-v2:<tag>` only: it does not move `latest` and does not
 redeploy anything.
