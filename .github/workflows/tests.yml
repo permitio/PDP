@@ -375,7 +375,7 @@ jobs:
     # Pushes to main and releases only, for now: it stays off pull requests until PER-20486 turns
     # it on there. On a pull request this check reports as skipped, and check_needed_jobs.sh
     # expects that there.
-    if: github.event_name != 'pull_request'
+    if: always() && needs.build-pdp-image.result == 'success'
     # Each run tests against its own scratch environment in production, which it creates first
     # and deletes last, so runs no longer queue for a shared one and need no concurrency group.
     # The tester step has its own 15-minute cap, so a hung tester fails fast and still leaves the
