@@ -2920,6 +2920,17 @@ def test_release_yml_keeps_the_account_id_and_the_service_description_out_of_the
     assert "--query" in redeploy["run"]
 
 
+def test_release_yml_ecs_redeploy_session_lasts_15_minutes() -> None:
+    """The ECS redeploy asks AWS for the shortest role session, not the default hour."""
+    jobs = _workflow_jobs("release.yml")
+    [configure] = [
+        step
+        for step in jobs["update-pdp-api-ecs-service"]["steps"]
+        if str(step.get("uses", "")).startswith("aws-actions/configure-aws-credentials@")
+    ]
+    assert configure["with"]["role-duration-seconds"] == 900
+
+
 def test_release_scan_uploads_overwrite_so_a_re_run_leg_can_upload_again() -> None:
     """A failed scan leg leaves its artifacts behind; a re-run must not fail on the same names."""
     scan = _workflow_jobs("release.yml")["scan-pdp-release"]

@@ -617,6 +617,8 @@ jobs:
         with:
           role-to-assume: ${{ secrets.PDP_CICD_AWS_ROLE }}
           aws-region: ${{ env.AWS_REGION }}
+          # The shortest session AWS allows (the default is an hour). The redeploy is one call.
+          role-duration-seconds: 900
           # Off by default. The ARNs the ECS call prints carry the account ID, and masking the
           # role secret alone does not hide it there.
           mask-aws-account-id: true
