@@ -1,0 +1,95 @@
+# One-off check, not to be merged. It asks the Permit API which organization, project and
+# environment each CI test key belongs to, and posts the answer to the R&D Slack channel.
+# The log shows no part of the answer.
+name: CI key scope check (do not merge)
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  scope:
+    # Secrets reach pull requests from this repository only, not from forks.
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Look up each key's scope and post it to Slack
+        env:
+          TESTER_KEY: ${{ secrets.PDP_TESTER_API_KEY }}
+          HELM_KEY: ${{ secrets.PDP_API_KEY }}
+          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+
+          # GET <key> <api> <path>: the response body, or nothing when the call fails.
+          get() {
+            curl --silent --fail --proto '=https' --max-time 15 \
+              --header "Authorization: Bearer $1" "$2$3" 2>/dev/null || true
+          }
+
+          # line <label> <id> <json>: one line naming a level of the key's scope.
+          line() {
+            if [[ -z $2 ]]; then
+              printf '%s: none (the key is not limited to one)\n' "$1"
+            elif [[ -n $3 ]]; then
+              jq -r --arg label "$1" --arg id "$2" '
+                def inert: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
+                "\($label): \((.name // "?") | inert) (key \((.key // "?") | inert), id \($id))"' <<<"$3"
+            else
+              printf '%s: id %s (its name is not readable with this key)\n' "$1" "$2"
+            fi
+          }
+
+          # describe <secret name> <key> <api>...: the key's organization, project and
+          # environment, from the first API that knows the key.
+          describe() {
+            local name=$1 key=$2 api scope="" org proj env
+            shift 2
+            if [[ -z $key ]]; then
+              printf '*%s*: the secret is empty.\n' "$name"
+              return
+            fi
+            for api in "$@"; do
+              scope=$(get "$key" "$api" /v2/api-key/scope)
+              if [[ -n $scope ]]; then
+                break
+              fi
+            done
+            if [[ -z $scope ]]; then
+              printf '*%s*: no API knew this key (%s).\n' "$name" "$*"
+              return
+            fi
+            org=$(jq -r '.org_id // empty' <<<"$scope")
+            proj=$(jq -r '.project_id // empty' <<<"$scope")
+            env=$(jq -r '.env_id // empty' <<<"$scope")
+            printf '*%s* (%s)\n' "$name" "$api"
+            line "• Organization" "$org" "$(if [[ -n $org ]]; then get "$key" "$api" "/v2/orgs/$org"; fi)"
+            line "• Project" "$proj" "$(if [[ -n $proj ]]; then get "$key" "$api" "/v2/projects/$proj"; fi)"
+            line "• Environment" "$env" "$(if [[ -n $proj && -n $env ]]; then get "$key" "$api" "/v2/projects/$proj/envs/$env"; fi)"
+          }
+
+          if [[ -z $WEBHOOK ]]; then
+            echo "::error::PERMITIO_RND_SLACK_WEBHOOK_URL is not set, so there is nowhere to post."
+            exit 1
+          fi
+
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          text=$(
+            printf 'permitio/PDP: which Permit organization, project and environment the CI test keys belong to (one-off check).\n\n'
+            describe PDP_TESTER_API_KEY "$TESTER_KEY" https://permitio.api.stg.permit.io
+            printf '\n'
+            describe PDP_API_KEY "$HELM_KEY" https://api.permit.io https://api.eu.permit.io
+            printf '\n<%s|View the run>\n' "$run_url"
+          )
+          payload="${RUNNER_TEMP}/slack-payload.json"
+          jq -n --arg text "$text" '{text: $text, unfurl_links: false, unfurl_media: false}' >"$payload"
+          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
+            --header 'Content-Type: application/json' --data-binary "@${payload}" \
+            "$WEBHOOK" >/dev/null; then
+            echo "::error::Slack did not take the message."
+            exit 1
+          fi
+          echo "Posted to Slack."
