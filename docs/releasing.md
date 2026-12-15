@@ -51,7 +51,8 @@ flowchart LR
    approve. The approver must be on the R&D team. Whoever cut the release may approve it: the
    approval comes after the build and the scan, so it is a check on an image that has already
    passed.
-6. When the run is green, confirm the tag on Docker Hub and the release notice in Slack.
+6. When the run is green, confirm the tag on Docker Hub and the release announcement in Slack;
+   for a stable release, also the notice that the production redeploy passed.
 7. For a stable release, bump the chart (below).
 
 ## What each job does
@@ -65,8 +66,8 @@ flowchart LR
 | `publish-pdp-release` | Runs in the `dockerhub-release` environment. Logs in to Docker Hub through OIDC with a 10-minute token, copies the scanned archive byte for byte to `permitio/pdp-v2:<tag>` (and to `latest` for a stable release), checks that the registry serves the index that was scanned, then writes a build provenance attestation for the index and an SBOM attestation for each platform. |
 | `verify-pdp-release` | Runs `gh attestation verify` on what was published: the provenance of the index and the SBOM of each platform, against this workflow file, this commit and a GitHub-hosted runner. |
 | `update-pdp-api-ecs-service` | Stable releases only. Runs in the `production` environment, assumes the AWS role from the `PDP_CICD_AWS_ROLE` secret through OIDC and forces a new deployment of the PDP fleet's ECS service. |
-| `notify` | Once every job above has ended, posts the release's outcome to R&D (`SLACK_WEBHOOK_URL`, `.github/scripts/release-slack.ts`): the tag, the Docker Hub link, the image index digest and whether `latest` moved, with a reminder to bump the chart's `appVersion` for a stable release; or that the release failed, what the first job that stopped means, and how each job ended. When that message cannot be posted, its last step posts that the run failed. |
-| `notify-deploy` | One Slack line for the ECS redeploy, passed, failed or timed out. |
+| `notify` | Once every job above but the redeploy has ended, posts the release's outcome to R&D (`PERMITIO_RND_SLACK_WEBHOOK_URL`, `.github/scripts/release-slack.ts`): the tag, the Docker Hub link, the image index digest and whether `latest` moved, with a reminder to bump the chart's `appVersion` for a stable release; or that the release failed, what the first job that stopped means, and how each job ended. When that message cannot be posted, its last step posts that the run failed. |
+| `notify-deploy` | Stable releases only, once `update-pdp-api-ecs-service` has ended. Posts the redeploy's outcome to R&D (`PERMITIO_RND_SLACK_WEBHOOK_URL`, `.github/scripts/deploy-slack.ts`): that the redeploy of `permitio/pdp-v2:<tag>` passed, or that it failed or was cancelled or timed out, with the run's link. When that message cannot be posted, its last step posts that the run failed and how the redeploy ended. |
 
 A pre-release publishes `permitio/pdp-v2:<tag>` only: it does not move `latest` and does not
 redeploy anything.
@@ -150,4 +151,8 @@ change them and CI does not check them.
 | `helm-release` | `helm-release` in `helm_release.yml` | `main` only, approval by the R&D team, no admin bypass. |
 
 The names of the other secrets and variables a release reads (the OPA source access, the Docker Hub
-OIDC connection, the Slack webhook) are in `release.yml` and `tests.yml`.
+OIDC connection) are in `release.yml` and `tests.yml`. The release tests' `pdp-tester` job creates
+and deletes a scratch Permit environment with the organization secret
+`PERMITIO_SDK_CI_PROJECT_API_KEY` (CONTRIBUTING.md, "Leftover scratch environments"). Both Slack
+messages post to the R&D channel's webhook, the organization secret
+`PERMITIO_RND_SLACK_WEBHOOK_URL`, which this repository must be able to read.

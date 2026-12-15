@@ -17,7 +17,9 @@ Four places can waive an advisory, and each scanner reads only its own:
 
 Every waiver needs a reason (a `.trivyignore.yaml` `statement`, the cargo comment's reason) and
 an expiry date; a missing or past one is an error, so no waiver becomes permanent by accident.
-`--warn-days` gives the weekly digest its heads-up line, counting every surface.
+`--warn-days` names the waivers that expire within that many days, on every surface. The
+scheduled security scan runs it with `--json`, so its Slack message lists each waiver, whether
+the check accepts it, and those to fix or renew.
 """
 
 import argparse
@@ -71,6 +73,24 @@ class Waiver:
     expires: date | None
     ghsas: frozenset[str] = frozenset()
 
+    @property
+    def key(self) -> tuple[str, Path]:
+        """The waiver's id and the file it is in, which together tell it from every other."""
+        return (self.id, self.where)
+
+
+@dataclass(frozen=True)
+class Problem:
+    """One problem the check reports, and the keys of the waivers it is about.
+
+    A waiver a problem is about is not accepted. A problem can be about no waiver in
+    `.trivyignore.yaml` or `.cargo/audit.toml`: an id only the VEX doc waives, or a GHSA only
+    `allow-ghsas` allows.
+    """
+
+    message: str
+    waivers: frozenset[tuple[str, Path]] = frozenset()
+
 
 def repo_root() -> Path:
     """Return the repository root, derived from this script's location."""
@@ -116,7 +136,7 @@ def load_trivyignore(path: Path) -> dict[str, Waiver]:
         `expired_at` as no expiry, which the caller reports.
 
     Raises:
-        SystemExit: The file is missing, is not YAML, or has the wrong shape.
+        SystemExit: The file is missing, is not YAML, has the wrong shape, or lists an id twice.
     """
     if not path.is_file():
         msg = f"{path} does not exist - the Trivy waiver list is required."
@@ -136,6 +156,13 @@ def load_trivyignore(path: Path) -> dict[str, Waiver]:
             msg = f"{path} has a waiver entry without an `id:` - fix it: {entry!r}"
             raise SystemExit(msg)
         cve = str(entry["id"])
+        if cve in waivers:
+            msg = (
+                f"{path} lists {cve} more than once. Keep one entry per id: Trivy honours each "
+                "one, so a second entry without a `statement` or an `expired_at` would waive it "
+                "for good while this check read only the last."
+            )
+            raise SystemExit(msg)
         ghsas = _ghsas(entry.get("ghsa"), path, cve)
         if _GHSA.match(cve):
             ghsas |= {cve}
@@ -310,23 +337,37 @@ def load_cargo_ignores(path: Path) -> dict[str, Waiver]:
     return waivers
 
 
-def parity_errors(trivy_ids: Iterable[str], vex_ids: set[str]) -> list[str]:
-    """Name every id that only one of the two image waiver files knows about."""
+def parity_errors(trivy_ids: Iterable[str], vex_ids: set[str]) -> list[Problem]:
+    """Name every id that only one of the two image waiver files knows about.
+
+    Args:
+        trivy_ids: The ids `.trivyignore.yaml` waives.
+        vex_ids: The ids the VEX doc carries a statement for, from :func:`load_vex`.
+
+    Returns:
+        One problem per id in one file only; one in `.trivyignore.yaml` alone is about that
+        waiver.
+    """
     trivy = set(trivy_ids)
-    errors = [
-        f"{cve} is waived in {VEX} but missing from {TRIVYIGNORE}. Add it under "
-        f"`vulnerabilities:` with a short `statement:` and an `expired_at:`."
+    problems = [
+        Problem(
+            f"{cve} is waived in {VEX} but missing from {TRIVYIGNORE}. Add it under "
+            f"`vulnerabilities:` with a short `statement:` and an `expired_at:`."
+        )
         for cve in sorted(vex_ids - trivy)
     ]
-    errors += [
-        f"{cve} is waived in {TRIVYIGNORE} but missing from {VEX}. Add a matching "
-        f"statement with its `status`, `justification` and `impact_statement`."
+    problems += [
+        Problem(
+            f"{cve} is waived in {TRIVYIGNORE} but missing from {VEX}. Add a matching "
+            f"statement with its `status`, `justification` and `impact_statement`.",
+            frozenset({(cve, TRIVYIGNORE)}),
+        )
         for cve in sorted(trivy - vex_ids)
     ]
-    return errors
+    return problems
 
 
-def ghsa_errors(trivy: Mapping[str, Waiver], allowed: Iterable[str]) -> list[str]:
+def ghsa_errors(trivy: Mapping[str, Waiver], allowed: Iterable[str]) -> list[Problem]:
     """Name every GHSA that dependency-review allows or a Trivy waiver names, but not both.
 
     Args:
@@ -334,38 +375,47 @@ def ghsa_errors(trivy: Mapping[str, Waiver], allowed: Iterable[str]) -> list[str
         allowed: The dependency-review step's `allow-ghsas`, from :func:`load_allow_ghsas`.
 
     Returns:
-        One message per GHSA in only one of the two places, or named by two Trivy waivers.
+        One problem per GHSA in only one of the two places, about the waiver that names it, or
+        named by two Trivy waivers, about both.
     """
-    errors: list[str] = []
+    problems: list[Problem] = []
     owner: dict[str, str] = {}
     for cve, waiver in sorted(trivy.items()):
         for ghsa in sorted(waiver.ghsas):
             if ghsa in owner:
-                errors.append(
-                    f"{ghsa} is named by both {owner[ghsa]} and {cve} in {TRIVYIGNORE}. "
-                    f"Keep it on the one entry it belongs to."
+                problems.append(
+                    Problem(
+                        f"{ghsa} is named by both {owner[ghsa]} and {cve} in {TRIVYIGNORE}. "
+                        f"Keep it on the one entry it belongs to.",
+                        frozenset({trivy[owner[ghsa]].key, waiver.key}),
+                    )
                 )
             owner.setdefault(ghsa, cve)
     allowed_ids = set(allowed)
-    errors += [
-        f"{ghsa} is allowed by the dependency-review step's `allow-ghsas` in {WORKFLOW}, but no "
-        f"{TRIVYIGNORE} entry waives it. Add one with the CVE as `id:` and `ghsa: {ghsa}` (or "
-        f"the GHSA as `id:`), a `statement:` and an `expired_at:`, and the matching statement "
-        f"in {VEX}; or drop it from `allow-ghsas`."
+    problems += [
+        Problem(
+            f"{ghsa} is allowed by the dependency-review step's `allow-ghsas` in {WORKFLOW}, but "
+            f"no {TRIVYIGNORE} entry waives it. Add one with the CVE as `id:` and `ghsa: {ghsa}` "
+            f"(or the GHSA as `id:`), a `statement:` and an `expired_at:`, and the matching "
+            f"statement in {VEX}; or drop it from `allow-ghsas`."
+        )
         for ghsa in sorted(allowed_ids - set(owner))
     ]
-    errors += [
-        f"{owner[ghsa]} in {TRIVYIGNORE} names {ghsa}, but the dependency-review step in "
-        f"{WORKFLOW} does not allow it. Add {ghsa} to its `allow-ghsas:`, or a pull request that "
-        f"touches the package fails there on a CVE every other gate treats as waived."
+    problems += [
+        Problem(
+            f"{owner[ghsa]} in {TRIVYIGNORE} names {ghsa}, but the dependency-review step in "
+            f"{WORKFLOW} does not allow it. Add {ghsa} to its `allow-ghsas:`, or a pull request "
+            f"that touches the package fails there on a CVE every other gate treats as waived.",
+            frozenset({trivy[owner[ghsa]].key}),
+        )
         for ghsa in sorted(set(owner) - allowed_ids)
     ]
-    return errors
+    return problems
 
 
-def waiver_errors(waivers: Iterable[Waiver], today: date) -> list[str]:
+def waiver_errors(waivers: Iterable[Waiver], today: date) -> list[Problem]:
     """Name every waiver with no reason, with no expiry date, or past its expiry date."""
-    errors = []
+    problems = []
     for waiver in sorted(waivers, key=lambda w: (str(w.where), w.id)):
         missing = [
             what
@@ -376,16 +426,23 @@ def waiver_errors(waivers: Iterable[Waiver], today: date) -> list[str]:
             if absent
         ]
         if missing:
-            errors.append(
-                f"{waiver.id} in {waiver.where} has no {' and no '.join(missing)}: a waiver "
-                f"without them never gets re-checked. {_HOW_TO_FIX[waiver.where]}"
+            problems.append(
+                Problem(
+                    f"{waiver.id} in {waiver.where} has no {' and no '.join(missing)}: a waiver "
+                    f"without them never gets re-checked. {_HOW_TO_FIX[waiver.where]}",
+                    frozenset({waiver.key}),
+                )
             )
         if waiver.expires is not None and waiver.expires < today:
-            errors.append(
-                f"{waiver.id} in {waiver.where} expired on {waiver.expires.isoformat()}. Re-check "
-                f"whether the fix is reachable now, then push the date out or delete the waiver."
+            problems.append(
+                Problem(
+                    f"{waiver.id} in {waiver.where} expired on {waiver.expires.isoformat()}. "
+                    f"Re-check whether the fix is reachable now, then push the date out or "
+                    f"delete the waiver.",
+                    frozenset({waiver.key}),
+                )
             )
-    return errors
+    return problems
 
 
 def expiring_soon(waivers: Iterable[Waiver], today: date, warn_days: int) -> list[str]:
@@ -399,9 +456,15 @@ def expiring_soon(waivers: Iterable[Waiver], today: date, warn_days: int) -> lis
 
 
 def summary(
-    waivers: Iterable[Waiver], errors: list[str], today: date, warn_days: int
+    waivers: Iterable[Waiver], problems: list[Problem], today: date, warn_days: int
 ) -> dict[str, object]:
-    """The waivers, their problems and those expiring within `warn_days`, as JSON values."""
+    """The waivers, their problems and those expiring within `warn_days`, as JSON values.
+
+    Each waiver carries its reason, and whether the check accepts it: it does when no problem
+    is about it, so it has a reason and an expiry date that has not passed, and the other
+    files agree with it.
+    """
+    unaccepted = {key for problem in problems for key in problem.waivers}
     ordered = sorted(waivers, key=lambda w: (w.expires or date.max, w.id, str(w.where)))
     expiring = [
         {
@@ -420,10 +483,12 @@ def summary(
                 "id": waiver.id,
                 "where": str(waiver.where),
                 "expires": waiver.expires.isoformat() if waiver.expires else None,
+                "accepted": waiver.key not in unaccepted,
+                "reason": waiver.reason,
             }
             for waiver in ordered
         ],
-        "errors": errors,
+        "errors": [problem.message for problem in problems],
         "expiring": expiring,
         "warn_days": warn_days,
     }
@@ -442,8 +507,9 @@ def parse_args() -> argparse.Namespace:
         "--json",
         type=Path,
         help=(
-            "Write every waiver, every problem and the waivers expiring within --warn-days to "
-            "this file, for the security scan's Slack message, and exit 0 whatever they say."
+            "Write every waiver, with its reason and whether it is accepted, every problem and "
+            "the waivers expiring within --warn-days to this file, for the security scan's Slack "
+            "message, and exit 0 whatever they say."
         ),
     )
     # For tests: point at a temp tree and pin "today", so the unit tests never depend on
@@ -454,11 +520,11 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    """Check every waiver surface, and print the result.
+    """Check every waiver surface, and print the result or write it to `--json`'s file.
 
     Returns:
-        1 when the surfaces disagree or a waiver lacks a reason or an expiry, or has expired,
-        else 0.
+        0 once `--json`'s file is written, whatever it says. Without `--json`, 1 when the
+        surfaces disagree or a waiver lacks a reason or an expiry, or has expired, else 0.
     """
     args = parse_args()
     root = args.root or repo_root()
@@ -469,18 +535,18 @@ def main() -> int:
     today = args.today or datetime.now(UTC).date()
     waivers = [*trivy.values(), *cargo.values()]
 
-    errors = (
+    problems = (
         parity_errors(trivy, vex_ids) + ghsa_errors(trivy, allowed) + waiver_errors(waivers, today)
     )
     if args.json is not None:
-        report = summary(waivers, errors, today, args.warn_days)
+        report = summary(waivers, problems, today, args.warn_days)
         args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        print(f"Wrote {len(waivers)} waiver(s) and {len(errors)} problem(s) to {args.json}.")
+        print(f"Wrote {len(waivers)} waiver(s) and {len(problems)} problem(s) to {args.json}.")
         return 0
-    if errors:
-        print(f"Waiver check failed ({len(errors)} problem(s)):")
-        for error in errors:
-            print(f"  - {error}")
+    if problems:
+        print(f"Waiver check failed ({len(problems)} problem(s)):")
+        for problem in problems:
+            print(f"  - {problem.message}")
         return 1
 
     if args.warn_days > 0:

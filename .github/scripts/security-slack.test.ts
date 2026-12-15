@@ -86,6 +86,11 @@ const ALERT_TEXT = ":rotating_light: Security alert: the security scan of permit
 const NOTICE_TEXT =
   ":information_source: Security notice: the security scan of permitio/PDP (main): ";
 const RUN_URL = "https://github.com/permitio/PDP/actions/runs/42";
+const SECRET_SCANNING_LINK =
+  "<https://github.com/permitio/PDP/security/secret-scanning|Secret scanning>";
+// The reason of the accepted waiver CVE-2026-30002 in the notice and alert runs.
+const BUILD_TOOL_ONLY =
+  "Only a build tool uses the affected module, and the image does not ship it.";
 
 /** The notify step's environment for a run that wrote `scenario`'s files, every job passed. */
 function scanEnv(scenario: Scenario): Record<string, string> {
@@ -93,7 +98,7 @@ function scanEnv(scenario: Scenario): Record<string, string> {
     ...RUNNER_ENV,
     GITHUB_EVENT_NAME: "schedule",
     SLACK_NOTICE: "scan",
-    SECURITY_SLACK_WEBHOOK_URL: WEBHOOK,
+    PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL: WEBHOOK,
     GITLEAKS_FINDINGS: "0",
     TRUFFLEHOG_VERIFIED: "0",
     TRUFFLEHOG_LOCATIONS_POST: "skipped",
@@ -159,6 +164,18 @@ function codeAlert(tool: string, severity: string | null, rule = "py/sql-injecti
     severity,
     rule,
     url: "https://github.com/permitio/PDP/security/code-scanning/1",
+  };
+}
+
+/** A `.trivyignore.yaml` waiver as the waiver check writes it: accepted, unless `changes` say. */
+function trivyWaiver(id: string, expires: string | null, changes: Json = {}): Json {
+  return {
+    id,
+    where: ".trivyignore.yaml",
+    expires,
+    accepted: true,
+    reason: `${id} is not reachable from the PDP.`,
+    ...changes,
   };
 }
 
@@ -302,7 +319,7 @@ describe("the scan's message: a notice", () => {
       payload.text,
       `${NOTICE_TEXT}3 findings below HIGH; 2 cargo audit warnings; 3 cargo deny warnings; ` +
         "1 waived Dependabot alert; 2 other code scanning alerts; 1 zizmor finding below " +
-        "High; 3 accepted waivers; 1 waiver expiring within 30 days.",
+        "High; 1 accepted waiver; 1 waiver expiring within 30 days.",
     );
     assert.deepEqual(emojis(payload), {
       ...CLEAN_EMOJIS,
@@ -319,24 +336,35 @@ describe("the scan's message: a notice", () => {
       field(payload, "Trivy").body,
       "`pdp-v2:latest`: 1 medium, 1 low\n`pdp-v2:0.9.16`: 1 medium",
     );
+    // Each source on a line of its own, its scope as written: a path keeps its underscores.
     assert.equal(
       field(payload, "Python audit").body,
-      "Trivy on uv.lock and requirements files: clean\npip-audit on uv.lock: 1 unknown",
+      "Trivy on `uv.lock and requirements files`: clean\npip-audit on `uv.lock`: 1 unknown\n" +
+        "pip-audit on `test_offline_mode/requirements.txt`: clean",
     );
     assert.equal(
       field(payload, "cargo audit").body,
       "Cargo.lock: clean\n2 warnings: unmaintained or yanked crates.",
     );
     assert.equal(field(payload, "cargo deny").body, "advisories: 2 warnings\nbans: 1 warning");
-    assert.equal(field(payload, "Dependabot alerts").body, "open alerts: clean\n1 alert waived.");
+    assert.equal(
+      field(payload, "Dependabot alerts").body,
+      "all ecosystems: clean\n1 alert waived.",
+    );
     assert.equal(
       field(payload, "Waiver check").body,
-      "3 waivers accepted, 1 expiring within 30 days.",
+      "1 waiver accepted, 1 expiring within 30 days.",
     );
     assert.equal(
       section(payload, "*Waivers to fix or renew*"),
       "*Waivers to fix or renew*\n" +
         "• `CVE-2026-30001` in `.trivyignore.yaml` expires 2027-01-02, in 18 days",
+    );
+    // The expiring waiver is listed once, above, and not again as accepted.
+    assert.equal(
+      section(payload, "*Accepted waivers*"),
+      "*Accepted waivers*\n• `CVE-2026-30002` until 2027-06-30, in `.trivyignore.yaml` — " +
+        BUILD_TOOL_ONLY,
     );
   });
 
@@ -388,10 +416,7 @@ describe("the scan's message: a notice", () => {
       "an accepted waiver",
       {
         files: {
-          WAIVERS_FILE: {
-            ...CLEAN_WAIVERS,
-            waivers: [{ id: "CVE-2026-1", where: ".trivyignore.yaml", expires: null }],
-          },
+          WAIVERS_FILE: { ...CLEAN_WAIVERS, waivers: [trivyWaiver("CVE-2026-1", "2027-06-30")] },
         },
       },
       "Waiver check",
@@ -419,7 +444,8 @@ describe("the scan's message: a notice", () => {
       "Dependabot alerts",
       "2 waived Dependabot alerts",
     ],
-    ...(["medium", "warning", "low", "note", null] as const).map(
+    // GitHub gives a rule with no severity as null or as "none".
+    ...(["medium", "warning", "low", "note", "none", null] as const).map(
       (severity): [string, Run, PartName, string] => [
         `a ${severity ?? "null"} CodeQL alert`,
         { files: { CODE_SCANNING_FILE: { alerts: [codeAlert("CodeQL", severity)] } } },
@@ -427,9 +453,10 @@ describe("the scan's message: a notice", () => {
         "1 other code scanning alert",
       ],
     ),
-    ...(["Trivy", "docker scout", "Docker Scout", "gitleaks"] as const).map(
+    // `Trivy` and `Docker Scout` as GitHub names them on this repository, then as it might.
+    ...(["Trivy", "Docker Scout", "TRIVY", " docker scout "] as const).map(
       (tool): [string, Run, PartName, string] => [
-        `a critical alert from ${tool}, which its own part reports`,
+        `a critical alert from ${JSON.stringify(tool)}, which its own part reports`,
         { files: { CODE_SCANNING_FILE: { alerts: [codeAlert(tool, "critical", "CVE-1")] } } },
         "GitHub code scanning",
         "1 other code scanning alert",
@@ -485,18 +512,26 @@ describe("the scan's message: an alert", () => {
     );
     assert.equal(
       section(payload, "*Waivers to fix or renew*"),
-      "*Waivers to fix or renew*\n:x: CVE-2026-30003 in .trivyignore.yaml expired on 2026-12-01",
+      "*Waivers to fix or renew*\n:x: CVE-2026-30003 in .trivyignore.yaml expired on " +
+        "2026-12-01. Re-check whether the fix is reachable now, then push the date out or " +
+        "delete the waiver.",
     );
+    // The expired waiver is a problem, not an accepted waiver.
+    assert.equal(
+      section(payload, "*Accepted waivers*"),
+      "*Accepted waivers*\n• `CVE-2026-30002` until 2027-06-30, in `.trivyignore.yaml` — " +
+        BUILD_TOOL_ONLY,
+    );
+    // Each type once, and no link to a single alert: GitHub lists them.
     assert.equal(
       field(payload, "GitHub secret scanning").body,
-      "1 open alert: 1 active.\n" +
-        "• <https://github.com/permitio/PDP/security/secret-scanning/3|Slack Incoming Webhook " +
-        "URL>, active",
+      "3 open alerts, 1 active: Slack Incoming Webhook URL and GitHub Personal Access " +
+        `Token.\n${SECRET_SCANNING_LINK} lists each one.`,
     );
     assert.equal(
       field(payload, "GitHub code scanning").body,
-      "2 open alerts: 1 critical, 1 high.\n" +
-        "1 of them from Trivy, Docker Scout or gitleaks, which their own parts report.\n" +
+      "3 open alerts: 2 critical, 1 high.\n" +
+        "2 of them from Trivy or Docker Scout, which their own parts report.\n" +
         "• <https://github.com/permitio/PDP/security/code-scanning/41|py/path-injection> " +
         "(CodeQL, high)",
     );
@@ -505,6 +540,53 @@ describe("the scan's message: an alert", () => {
       "2 findings: 1 high, 1 medium.\n" +
         "• <https://docs.zizmor.sh/audits/#known-vulnerable-actions|known-vulnerable-actions>, " +
         "confidence high",
+    );
+  });
+
+  it("counts the open secret scanning alerts and names each type once, at most five", async () => {
+    const alerts = ["A", "B", "A", "C", "D", "E", "F", "G"].map((name, index) => ({
+      type: `Type ${name}`,
+      validity: index < 2 ? "active" : "unknown",
+      url: `https://github.com/permitio/PDP/security/secret-scanning/${index}`,
+    }));
+    const payload = await posts({ files: { SECRET_SCANNING_FILE: { alerts } } });
+    assert.equal(
+      field(payload, "GitHub secret scanning").body,
+      "8 open alerts, 2 active: Type A, Type B, Type C, Type D, Type E and 2 more.\n" +
+        `${SECRET_SCANNING_LINK} lists each one.`,
+    );
+    assert.ok(!JSON.stringify(payload).includes("secret-scanning/0"), "an alert's own link");
+  });
+
+  it("reads a secret scanning report whose alerts have no link", async () => {
+    const payload = await posts({
+      files: {
+        SECRET_SCANNING_FILE: {
+          alerts: [
+            { type: "GitHub Personal Access Token", validity: "inactive" },
+            { type: "Slack Incoming Webhook URL", validity: "unknown" },
+          ],
+        },
+      },
+    });
+    assert.equal(
+      field(payload, "GitHub secret scanning").body,
+      "2 open alerts, none active: GitHub Personal Access Token and Slack Incoming Webhook " +
+        `URL.\n${SECRET_SCANNING_LINK} lists each one.`,
+    );
+  });
+
+  it("says how to see where gitleaks found something, which stays in the job", async () => {
+    const payload = await posts({ env: { GITLEAKS_FINDINGS: "2" } });
+    assert.equal(
+      field(payload, "gitleaks").body,
+      "2 findings in the history. Run `gitleaks git --redact -v` in a clone to see where.",
+    );
+    assert.ok(!JSON.stringify(payload).includes("code scanning to review"));
+    const cancelled = await posts({ env: { GITLEAKS_RESULT: "cancelled" } });
+    assert.equal(
+      field(cancelled, "gitleaks").body,
+      "No finding in the history.\nThe job was cancelled after counting; the run's log says why.",
     );
   });
 
@@ -575,6 +657,8 @@ describe("the scan's message: an alert", () => {
         ["CodeQL", "high"],
         ["CodeQL", "error"],
         ["Semgrep OSS", "high"],
+        // gitleaks uploads nothing, so an alert under its name has no part to report it.
+        ["gitleaks", "error"],
       ] as const
     ).map(([tool, severity]): [string, Run, PartName, string] => [
       `a ${severity} alert from ${tool}`,
@@ -659,7 +743,7 @@ describe("the scan's message: a part with no result", () => {
       (result) => `a Dependabot alerts job that ${ended(result)}`,
     ],
     ["ZIZMOR_RESULT", "zizmor", (result) => `a zizmor job that ${ended(result)}`],
-    ["GITLEAKS_RESULT", "gitleaks", () => "a gitleaks upload to code scanning that did not finish"],
+    ["GITLEAKS_RESULT", "gitleaks", (result) => `a gitleaks job that ${ended(result)}`],
     ["TRUFFLEHOG_RESULT", "TruffleHog", () => "a TruffleHog scan that did not complete"],
   ];
   for (const [variable, part, phrase] of jobs) {
@@ -767,6 +851,26 @@ describe("the scan's message: a part with no result", () => {
       "WAIVERS_FILE",
       { ...CLEAN_WAIVERS, errors: [1] },
       "The waiver report has a errors that is not all text.",
+    ],
+    [
+      "WAIVERS_FILE",
+      { ...CLEAN_WAIVERS, waivers: [trivyWaiver("CVE-1", "2027-06-30", { accepted: "yes" })] },
+      "waivers[0] has no true or false accepted.",
+    ],
+    [
+      "WAIVERS_FILE",
+      { ...CLEAN_WAIVERS, waivers: [trivyWaiver("CVE-1", "2027-06-30", { reason: null })] },
+      "waivers[0] has no text reason.",
+    ],
+    [
+      "WAIVERS_FILE",
+      { ...CLEAN_WAIVERS, waivers: [trivyWaiver("CVE-1", null)] },
+      "waivers[0] is accepted without an expiry date and a reason.",
+    ],
+    [
+      "WAIVERS_FILE",
+      { ...CLEAN_WAIVERS, waivers: [trivyWaiver("CVE-1", "2027-06-30", { reason: " " })] },
+      "waivers[0] is accepted without an expiry date and a reason.",
     ],
     [
       "CARGO_DENY_FILE",
@@ -1146,6 +1250,164 @@ describe("the scan's message: its layout", () => {
     assert.equal(text.split("\n").at(-1), "…and 3 more.");
   });
 
+  it("lists each accepted waiver with its expiry date and reason, ten at most", async () => {
+    const waivers = Array.from({ length: 12 }, (_, index) =>
+      index === 11
+        ? {
+            id: "RUSTSEC-2026-0001",
+            where: ".cargo/audit.toml",
+            expires: "2027-01-21",
+            accepted: true,
+            reason: "needs a feature nothing enables",
+          }
+        : trivyWaiver(`CVE-2026-${index}`, `2027-01-${String(index + 10)}`),
+    );
+    const payload = await posts({
+      files: { WAIVERS_FILE: { ...CLEAN_WAIVERS, waivers } },
+    });
+    assert.equal(field(payload, "Waiver check").body, "12 waivers accepted.");
+    const lines = section(payload, "*Accepted waivers*").split("\n");
+    assert.equal(lines.length, 12);
+    assert.equal(
+      lines[1],
+      "• `CVE-2026-0` until 2027-01-10, in `.trivyignore.yaml` — CVE-2026-0 is not reachable " +
+        "from the PDP.",
+    );
+    assert.equal(lines.at(-1), "…and 2 more.");
+  });
+
+  it("cuts a long reason to fit its line", async () => {
+    const reason = `Not reachable: ${"the PDP never calls it ".repeat(20)}`;
+    const payload = await posts({
+      files: {
+        WAIVERS_FILE: {
+          ...CLEAN_WAIVERS,
+          waivers: [trivyWaiver("CVE-2026-1", "2027-06-30", { reason })],
+        },
+      },
+    });
+    const [, line] = section(payload, "*Accepted waivers*").split("\n");
+    assert.ok(line !== undefined && line.length < 300, line);
+    assert.ok(line.includes("— Not reachable: the PDP never calls it"), line);
+    assert.ok(line.endsWith("…"), line);
+  });
+
+  it("lists only the waivers the waiver check accepts, whatever its problems say", async () => {
+    // What check_waiver_parity.py --json writes for these waivers on 2026-12-15.
+    const yamlFix =
+      "Give it a `statement:` saying why the CVE does not affect the PDP and an " +
+      "`expired_at: YYYY-MM-DD`.";
+    const errors = [
+      "CVE-2026-4 is waived in .trivyignore.yaml but missing from .docker/scout/pdp-v2.vex.json. " +
+        "Add a matching statement with its `status`, `justification` and `impact_statement`.",
+      "GHSA-aaaa-bbbb-cccc is named by both CVE-2026-5 and CVE-2026-6 in .trivyignore.yaml. " +
+        "Keep it on the one entry it belongs to.",
+      "CVE-2026-10 in .trivyignore.yaml expired on 2026-12-01. Re-check whether the fix is " +
+        "reachable now, then push the date out or delete the waiver.",
+      "CVE-2026-2 in .trivyignore.yaml has no expiry date: a waiver without them never gets " +
+        `re-checked. ${yamlFix}`,
+      "CVE-2026-3 in .trivyignore.yaml has no reason: a waiver without them never gets " +
+        `re-checked. ${yamlFix}`,
+    ];
+    const unaccepted = { accepted: false };
+    const payload = await posts({
+      files: {
+        WAIVERS_FILE: {
+          waivers: [
+            trivyWaiver("CVE-2026-10", "2026-12-01", unaccepted),
+            trivyWaiver("CVE-2026-3", "2027-06-30", { ...unaccepted, reason: "" }),
+            trivyWaiver("CVE-2026-4", "2027-07-31", unaccepted),
+            trivyWaiver("CVE-2026-5", "2027-07-31", unaccepted),
+            trivyWaiver("CVE-2026-6", "2027-07-31", unaccepted),
+            trivyWaiver("CVE-2026-1", "2027-08-31"),
+            {
+              id: "RUSTSEC-2026-0001",
+              where: ".cargo/audit.toml",
+              expires: "2027-09-30",
+              accepted: true,
+              reason: "needs a feature nothing enables",
+            },
+            trivyWaiver("CVE-2026-2", null, unaccepted),
+          ],
+          errors,
+          expiring: [],
+          warn_days: 30,
+        },
+      },
+    });
+    assert.equal(
+      field(payload, "Waiver check").body,
+      "2 waivers accepted.\n5 problems, listed below.",
+    );
+    const toFix = section(payload, "*Waivers to fix or renew*").split("\n").slice(1);
+    assert.deepEqual(
+      toFix.map((line) => line.split(" ").slice(0, 2).join(" ")),
+      [
+        ":x: CVE-2026-4",
+        ":x: GHSA-aaaa-bbbb-cccc",
+        ":x: CVE-2026-10",
+        ":x: CVE-2026-2",
+        ":x: CVE-2026-3",
+      ],
+    );
+    // CVE-2026-5 and CVE-2026-6 are not accepted though no problem starts with their ids, and
+    // the problem with CVE-2026-10 says nothing of CVE-2026-1.
+    assert.equal(
+      section(payload, "*Accepted waivers*"),
+      "*Accepted waivers*\n" +
+        "• `CVE-2026-1` until 2027-08-31, in `.trivyignore.yaml` — CVE-2026-1 is not " +
+        "reachable from the PDP.\n" +
+        "• `RUSTSEC-2026-0001` until 2027-09-30, in `.cargo/audit.toml` — needs a feature " +
+        "nothing enables",
+    );
+    assert.ok(payload.text.includes("; 2 accepted waivers"), payload.text);
+  });
+
+  it("accepts no waiver when every one has a problem", async () => {
+    const payload = await posts({
+      files: {
+        WAIVERS_FILE: {
+          ...CLEAN_WAIVERS,
+          waivers: [trivyWaiver("CVE-2026-1", null, { accepted: false })],
+          errors: ["CVE-2026-1 in .trivyignore.yaml has no expiry date"],
+        },
+      },
+    });
+    assert.equal(
+      field(payload, "Waiver check").body,
+      "No waiver accepted.\n1 problem, listed below.",
+    );
+    assert.ok(!blockTexts(payload).some((text) => text.startsWith("*Accepted waivers*")));
+    assert.ok(!payload.text.includes("accepted waiver"), payload.text);
+  });
+
+  it("says how many waivers expire soon when every accepted one does", async () => {
+    const expiring = (id: string, days: number) => ({
+      id,
+      where: ".trivyignore.yaml",
+      expires: "2027-01-02",
+      days,
+    });
+    const payload = await posts({
+      files: {
+        WAIVERS_FILE: {
+          ...CLEAN_WAIVERS,
+          waivers: ["CVE-2026-1", "CVE-2026-2"].map((id) => trivyWaiver(id, "2027-01-02")),
+          expiring: ["CVE-2026-1", "CVE-2026-2"].map((id) => expiring(id, 18)),
+        },
+      },
+    });
+    assert.equal(field(payload, "Waiver check").body, "2 waivers expiring within 30 days.");
+    assert.ok(!blockTexts(payload).some((text) => text.startsWith("*Accepted waivers*")));
+    assert.equal(payload.text, `${NOTICE_TEXT}2 waivers expiring within 30 days.`);
+  });
+
+  it("lists no accepted waiver when there is none", async () => {
+    const payload = await posts({ scenario: "alert", files: { WAIVERS_FILE: CLEAN_WAIVERS } });
+    assert.equal(field(payload, "Waiver check").body, "No waiver.");
+    assert.ok(!blockTexts(payload).some((text) => text.startsWith("*Accepted waivers*")));
+  });
+
   it("says when an expiring waiver expires today", async () => {
     const payload = await posts({
       files: {
@@ -1167,7 +1429,7 @@ describe("the scan's message: its layout", () => {
       { scenario: "alert" },
       { scenario: "notice" },
       { env: { DOWNLOAD_OUTCOME: "failure", GITLEAKS_FINDINGS: "", TRUFFLEHOG_VERIFIED: "" } },
-      { env: { SECURITY_SLACK_WEBHOOK_URL: "" } },
+      { env: { PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL: "" } },
       {},
     ];
     for (const run of runs) {
@@ -1216,7 +1478,15 @@ describe("the scan's message: untrusted text", () => {
     dependabot_waived: 0,
   };
   const waivers = {
-    waivers: [{ id: hostile("waiver"), where: hostile("where"), expires: null }],
+    waivers: [
+      {
+        id: hostile("waiver"),
+        where: hostile("where"),
+        expires: hostile("wexpires"),
+        accepted: true,
+        reason: hostile("reason"),
+      },
+    ],
     errors: [hostile("error")],
     expiring: [
       { id: hostile("expiring"), where: hostile("ewhere"), expires: hostile("date"), days: 3 },
@@ -1271,6 +1541,10 @@ describe("the scan's message: untrusted text", () => {
       "remediation0",
       "package0",
       "source0",
+      "waiver",
+      "where",
+      "wexpires",
+      "reason",
       "error",
       "expiring",
       "ewhere",
@@ -1322,10 +1596,10 @@ describe("the scan's message: untrusted text", () => {
 });
 
 describe("the step", () => {
-  it("posts the alert to SECURITY_SLACK_WEBHOOK_URL alone", async () => {
+  it("posts the alert to PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL alone", async () => {
     const result = await scan({
       scenario: "alert",
-      env: { SLACK_WEBHOOK_URL: "https://hooks.slack.com/services/T0/B0/other" },
+      env: { PERMITIO_RND_SLACK_WEBHOOK_URL: "https://hooks.slack.com/services/T0/B0/other" },
     });
     assert.equal(result.status, 0);
     assert.equal(result.calls, 1);
@@ -1339,25 +1613,28 @@ describe("the step", () => {
   });
 
   it("fails without a webhook on a run of the upstream repository", async () => {
-    const result = await scan({ scenario: "alert", env: { SECURITY_SLACK_WEBHOOK_URL: "" } });
+    const result = await scan({
+      scenario: "alert",
+      env: { PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL: "" },
+    });
     assert.equal(result.status, 1);
     assert.equal(result.calls, 0);
     assert.match(
       result.lines[0] ?? "",
-      /^::error title=Slack not configured::SECURITY_SLACK_WEBHOOK_URL is not set/,
+      /^::error title=Slack not configured::PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL is not set/,
     );
   });
 
   it("skips the post with a notice without a webhook on a fork", async () => {
     const result = await scan({
       scenario: "alert",
-      env: { GITHUB_REPOSITORY: "someone/PDP", SECURITY_SLACK_WEBHOOK_URL: "" },
+      env: { GITHUB_REPOSITORY: "someone/PDP", PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL: "" },
     });
     assert.equal(result.status, 0);
     assert.equal(result.calls, 0);
     assert.match(
       result.lines[0] ?? "",
-      /^::notice title=Slack not configured::SECURITY_SLACK_WEBHOOK_URL is not set/,
+      /^::notice title=Slack not configured::PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL is not set/,
     );
   });
 
@@ -1375,6 +1652,72 @@ describe("the step", () => {
     assert.equal(result.status, 1);
     assert.equal(result.calls, 3);
     assert.match(result.lines[0] ?? "", /^::error title=Slack post failed::/);
+  });
+
+  // This repository's Actions logs are public: what the scan found goes to Slack alone,
+  // whatever happens to the post.
+  const FOUND: Run = {
+    scenario: "alert",
+    env: {
+      GITLEAKS_FINDINGS: "4817",
+      TRUFFLEHOG_RESULT: "failure",
+      TRUFFLEHOG_VERIFIED: "3929",
+      TRUFFLEHOG_LOCATIONS_POST: "failure",
+    },
+    files: {
+      SECRET_SCANNING_FILE: {
+        alerts: [
+          {
+            type: "MARK-TYPE Token",
+            validity: "active",
+            url: "https://github.com/permitio/PDP/security/secret-scanning/7777",
+          },
+          {
+            type: "MARK-TYPE Key",
+            validity: "inactive",
+            url: "https://github.com/permitio/PDP/security/secret-scanning/7778",
+          },
+        ],
+      },
+    },
+  };
+  // Counts, secret types, validity, links and finding ids, from the alert run and FOUND.
+  const FOUND_DETAILS = [
+    ...["4817", "3929", "MARK-TYPE", "active", "https://", "secret-scanning", "777"],
+    ...["CVE-", "GHSA-", "py/path-injection", "known-vulnerable-actions"],
+  ];
+  const outcomes: [string, Run, number][] = [
+    ["it posts the alert", {}, 0],
+    ["Slack refuses the post", { answers: [new Response("no_service", { status: 404 })] }, 1],
+    ["Slack cannot be reached", { answers: [new TypeError("fetch failed")] }, 1],
+    ["the webhook is not set", { env: { PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL: "" } }, 1],
+    [
+      "the webhook is not set on a fork",
+      { env: { GITHUB_REPOSITORY: "someone/PDP", PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL: "" } },
+      0,
+    ],
+    ["an input is invalid", { env: { DEPENDABOT_OPEN: "many" } }, 2],
+  ];
+  for (const [when, change, status] of outcomes) {
+    it(`logs nothing the scan found when ${when}`, async () => {
+      const result = await scan({ ...FOUND, ...change, env: { ...FOUND.env, ...change.env } });
+      assert.equal(result.status, status, result.lines.join("\n"));
+      const logged = result.lines.join("\n");
+      assert.ok(logged !== "", "nothing was logged");
+      for (const detail of FOUND_DETAILS) {
+        assert.ok(!logged.includes(detail), `${detail} is in the log: ${logged}`);
+      }
+    });
+  }
+
+  it("posts what it keeps out of the log to Slack", async () => {
+    const posted = JSON.stringify(await posts(FOUND));
+    for (const detail of [
+      ...["4817", "3929", "MARK-TYPE", "1 active", "secret-scanning", "CVE-", "GHSA-"],
+      ...["py/path-injection", "known-vulnerable-actions"],
+    ]) {
+      assert.ok(posted.includes(detail), detail);
+    }
   });
 
   const invalid: [string, string][] = [
@@ -1411,7 +1754,7 @@ describe("where the verified secrets are", () => {
     ...RUNNER_ENV,
     GITHUB_EVENT_NAME: "schedule",
     SLACK_NOTICE: "verified-secrets",
-    SECURITY_SLACK_WEBHOOK_URL: WEBHOOK,
+    PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL: WEBHOOK,
   };
 
   it("posts where each secret is, its file name escaped", async () => {
@@ -1449,7 +1792,7 @@ describe("where the verified secrets are", () => {
     const path = await locations("• Github: a.py, line 1, commit 0123456789ab\n");
     const { io, recorded } = recordingIo({
       ...SECRETS_ENV,
-      SECURITY_SLACK_WEBHOOK_URL: "",
+      PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL: "",
       LOCATIONS_FILE: path,
     });
     assert.equal(await main(io), 1);

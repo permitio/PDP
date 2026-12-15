@@ -4,13 +4,13 @@
   "channel": "security",
   "when": "The scan finds only findings below HIGH, warnings, accepted or expiring waivers, or code scanning and zizmor alerts that do not alert.",
   "payload": {
-    "text": ":information_source: Security notice: the security scan of permitio/PDP (main): 3 findings below HIGH; 2 cargo audit warnings; 3 cargo deny warnings; 1 waived Dependabot alert; 2 other code scanning alerts; 1 zizmor finding below High; 3 accepted waivers; 1 waiver expiring within 30 days.",
+    "text": ":information_source: Security notice: the security scan of permitio/PDP (main): 3 findings below HIGH; 2 cargo audit warnings; 3 cargo deny warnings; 1 waived Dependabot alert; 2 other code scanning alerts; 1 zizmor finding below High; 1 accepted waiver; 1 waiver expiring within 30 days.",
     "blocks": [
       {
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": ":information_source: *Security notice: the security scan of permitio/PDP (main)*: 3 findings below HIGH; 2 cargo audit warnings; 3 cargo deny warnings; 1 waived Dependabot alert; 2 other code scanning alerts; 1 zizmor finding below High; 3 accepted waivers; 1 waiver expiring within 30 days."
+          "text": ":information_source: *Security notice: the security scan of permitio/PDP (main)*: 3 findings below HIGH; 2 cargo audit warnings; 3 cargo deny warnings; 1 waived Dependabot alert; 2 other code scanning alerts; 1 zizmor finding below High; 1 accepted waiver; 1 waiver expiring within 30 days."
         }
       },
       {
@@ -45,7 +45,7 @@
         "fields": [
           {
             "type": "mrkdwn",
-            "text": ":information_source: *Python audit*\nTrivy on uv.lock and requirements files: clean\npip-audit on uv.lock: 1 unknown"
+            "text": ":information_source: *Python audit*\nTrivy on `uv.lock and requirements files`: clean\npip-audit on `uv.lock`: 1 unknown\npip-audit on `test_offline_mode/requirements.txt`: clean"
           },
           {
             "type": "mrkdwn",
@@ -57,7 +57,7 @@
           },
           {
             "type": "mrkdwn",
-            "text": ":information_source: *Dependabot alerts*\nopen alerts: clean\n1 alert waived."
+            "text": ":information_source: *Dependabot alerts*\nall ecosystems: clean\n1 alert waived."
           },
           {
             "type": "mrkdwn",
@@ -101,7 +101,7 @@
         "fields": [
           {
             "type": "mrkdwn",
-            "text": ":information_source: *GitHub code scanning* · open alerts, default branch\n2 open alerts: 1 high, 1 medium.\n1 of them from Trivy, Docker Scout or gitleaks, which their own parts report."
+            "text": ":information_source: *GitHub code scanning* · open alerts, default branch\n2 open alerts: 1 high, 1 medium.\n1 of them from Trivy or Docker Scout, which their own parts report."
           },
           {
             "type": "mrkdwn",
@@ -121,7 +121,7 @@
         "fields": [
           {
             "type": "mrkdwn",
-            "text": ":information_source: *Waiver check*\n3 waivers accepted, 1 expiring within 30 days."
+            "text": ":information_source: *Waiver check*\n1 waiver accepted, 1 expiring within 30 days."
           }
         ]
       },
@@ -137,6 +137,13 @@
         "text": {
           "type": "mrkdwn",
           "text": "*Waivers to fix or renew*\n• `CVE-2026-30001` in `.trivyignore.yaml` expires 2027-01-02, in 18 days"
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Accepted waivers*\n• `CVE-2026-30002` until 2027-06-30, in `.trivyignore.yaml` — Only a build tool uses the affected module, and the image does not ship it."
         }
       },
       {

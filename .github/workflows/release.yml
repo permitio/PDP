@@ -70,9 +70,12 @@ jobs:
     # callee. A `./` call resolves from the caller's own commit, so nothing can drift.
     uses: ./.github/workflows/tests.yml  # zizmor: ignore[self-repository]
     secrets:
-      PDP_TESTER_API_KEY: ${{ secrets.PDP_TESTER_API_KEY }}
+      # The CI project's key, for pdp-tester's scratch environment.
+      PERMITIO_SDK_CI_PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
       CLONE_APP_CLIENT_ID: ${{ secrets.CLONE_APP_CLIENT_ID }}
       CLONE_APP_PRIVATE_KEY: ${{ secrets.CLONE_APP_PRIVATE_KEY }}
+      # Not PERMITIO_RND_SLACK_WEBHOOK_URL: tests.yml's gate alerts post on pushes to main only,
+      # and a failed release test is in this workflow's own release alert (notify).
     permissions:
       contents: read
       pull-requests: write
@@ -634,13 +637,13 @@ jobs:
             --query 'service.deployments[0].rolloutState' \
             --output text
 
-  # The release's outcome, to the R&D channel (SLACK_WEBHOOK_URL), once every job before the
-  # production redeploy has ended: the announcement when the image is published and its
-  # attestations verified (a stable release adds the reminder to bump charts/pdp's
+  # The release's outcome, to the R&D channel (PERMITIO_RND_SLACK_WEBHOOK_URL), once every job
+  # before the production redeploy has ended: the announcement when the image is published and
+  # its attestations verified (a stable release adds the reminder to bump charts/pdp's
   # appVersion), or the alert that names every job that stopped and what that means for the
   # release (.github/scripts/release-slack.ts). Every step runs whatever ended before it, and
   # the last one posts that the run failed when the message did not go out. The redeploy
-  # posts its own line (notify-deploy).
+  # posts its own message (notify-deploy).
   notify:
     name: Notify Slack
     needs:
@@ -669,8 +672,8 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
 
-      # A post Slack rejects fails the job, and so does a missing SLACK_WEBHOOK_URL on
-      # permitio/PDP. A fork without it posts nothing and logs a notice.
+      # A post Slack rejects fails the job, and so does a missing PERMITIO_RND_SLACK_WEBHOOK_URL
+      # on permitio/PDP. A fork without it posts nothing and logs a notice.
       - name: Post the release's outcome to Slack
         id: post
         if: ${{ always() }}
@@ -686,7 +689,7 @@ jobs:
           RELEASE_URL: ${{ github.event.release.html_url }}
           RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
           INDEX_DIGEST: ${{ needs.publish-pdp-release.outputs.index_digest }}
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          PERMITIO_RND_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
         run: node .github/scripts/release-slack.ts
 
       # The post above did not succeed: the checkout or Node failed, the script could not
@@ -699,8 +702,8 @@ jobs:
       - name: Post that the run failed
         if: ${{ always() && steps.post.outcome != 'success' }}
         env:
-          WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
-          SECRET_NAME: SLACK_WEBHOOK_URL
+          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          SECRET_NAME: PERMITIO_RND_SLACK_WEBHOOK_URL
           TITLE: ":x: Release alert: the release workflow failed"
           DETAIL: >-
             The release workflow for ${{ github.event.release.tag_name }} could not post its
@@ -770,26 +773,120 @@ jobs:
           fi
           echo "Posted that the run failed to Slack."
 
-  # The production redeploy posts one line whether it passed or failed. It is skipped on a
-  # prerelease, which never redeploys.
+  # The production redeploy's outcome, to the R&D channel (PERMITIO_RND_SLACK_WEBHOOK_URL):
+  # that the ECS redeploy of permitio/pdp-v2:<tag> passed, or that it failed, or was cancelled
+  # or timed out (.github/scripts/deploy-slack.ts). It runs once the redeploy has ended,
+  # whatever its result, on a stable release whose redeploy ran; a prerelease never redeploys,
+  # and when a job before the redeploy stopped, notify's alert says so. Every step runs
+  # whatever ended before it, and the last one posts that the run failed when the message did
+  # not go out. No job needs this one.
   notify-deploy:
+    name: Notify Slack of the redeploy
     needs: update-pdp-api-ecs-service
     if: ${{ always() && github.event_name == 'release' && !github.event.release.prerelease && needs.update-pdp-api-ecs-service.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
-    # `./`, not `$/`: see the note on pdp-tests above.
-    uses: ./.github/workflows/notify-slack.yml  # zizmor: ignore[self-repository]
-    with:
-      subject: deploy
-      status: ${{ needs.update-pdp-api-ecs-service.result == 'success' && 'ok' || 'fail' }}
-      summary: production ECS redeploy of permitio/pdp-v2:${{ github.event.release.tag_name }}
-      message: >-
-        ${{ format('permitio/PDP deploy: {0} (permitio/pdp-v2:{1}). {2}',
-            needs.update-pdp-api-ecs-service.result == 'success' && 'success'
-              || needs.update-pdp-api-ecs-service.result == 'cancelled' && 'cancelled or timed out'
-              || 'failure',
-            github.event.release.tag_name,
-            format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id)) }}
-    secrets:
-      # Named rather than `secrets: inherit`, matching the other release notices.
-      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+    steps:
+      - name: Checkout code
+        if: ${{ always() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        if: ${{ always() }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # A post Slack rejects fails the job, and so does a missing PERMITIO_RND_SLACK_WEBHOOK_URL
+      # on permitio/PDP. A fork without it posts nothing and logs a notice.
+      - name: Post the redeploy's outcome to Slack
+        id: post
+        if: ${{ always() }}
+        env:
+          DEPLOY_RESULT: ${{ needs.update-pdp-api-ecs-service.result }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PERMITIO_RND_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+        run: node .github/scripts/deploy-slack.ts
+
+      # The post above did not succeed: the checkout or Node failed, the script could not
+      # build or post the message, or the run was cancelled. This posts that the run failed,
+      # with its link and how the redeploy ended, in words, from this step alone. Its bash is
+      # the same as the notify job's last step above (horizon/tests checks that).
+      - name: Post that the run failed
+        if: ${{ always() && steps.post.outcome != 'success' }}
+        env:
+          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          SECRET_NAME: PERMITIO_RND_SLACK_WEBHOOK_URL
+          TITLE: ":x: Deploy alert: the release workflow failed"
+          DETAIL: >-
+            The release workflow for ${{ github.event.release.tag_name }} could not post the
+            production redeploy's result.
+          RESULT_OF: The update-pdp-api-ecs-service job
+          RESULT: ${{ needs.update-pdp-api-ecs-service.result }}
+        run: |
+          set -euo pipefail
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          webhook=""
+          read -r webhook <<<"${WEBHOOK}" || true
+          not_set="${SECRET_NAME} is not set, so Slack was not told that this run failed."
+          if [[ -z ${webhook} ]]; then
+            if [[ ${GITHUB_REPOSITORY} == "permitio/PDP" && ${GITHUB_EVENT_NAME} != pull_request* ]]; then
+              echo "::error title=Slack not configured::${not_set}"
+              exit 1
+            fi
+            echo "::notice title=Slack not configured::${not_set}"
+            exit 0
+          fi
+          if [[ ! ${webhook} =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
+            echo "::error title=Slack post failed::${SECRET_NAME} is not an https://hooks.slack.com/services/ URL."
+            exit 1
+          fi
+          payload="${RUNNER_TEMP}/slack-run-failed.json"
+          detail=${DETAIL}
+          # RESULT_OF names a job whose result, RESULT, the message gives in words.
+          if [[ -n ${RESULT_OF:-} ]]; then
+            case ${RESULT:-} in
+              success) ended="passed" ;;
+              failure) ended="failed" ;;
+              cancelled) ended="was cancelled" ;;
+              skipped) ended="did not run" ;;
+              *) ended="has no result" ;;
+            esac
+            detail="${detail} ${RESULT_OF} ${ended}."
+          fi
+          # DETAIL can hold a tag or a branch name. As escapeMrkdwn in slack.ts does, it is
+          # kept on one line, and can neither ping, link nor format itself. It is cut after
+          # escaping, to 1400 characters, so it fits in Slack's 3000 even when each
+          # character is an emoji, which counts as two.
+          jq -n --arg title "${TITLE}" --arg detail "${detail}" --arg run "${run_url}" '
+            def inert:
+              gsub("[\t\n\r\u000b\u000c]+"; " ") | gsub("[[:cntrl:]]|\\p{Cf}"; "")
+              | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
+              | gsub("@(?<m>channel|here|everyone)"; "@" + ([8203] | implode) + .m; "i")
+              | gsub("`"; [8217] | implode) | gsub("\\*"; [8727] | implode)
+              | gsub("_"; [65343] | implode) | gsub("~"; [65374] | implode);
+            def fit:
+              if length > 1400 then (.[:1399] | sub("&[a-z]*$"; "")) + ([8230] | implode)
+              else . end;
+            {
+              text: $title,
+              blocks: [
+                {type: "header", text: {type: "plain_text", text: $title, emoji: true}},
+                {type: "section", text: {type: "mrkdwn", text: ($detail | inert | fit)}},
+                {type: "context", elements: [{type: "mrkdwn", text: "<\($run)|View the run>"}]}
+              ],
+              unfurl_links: false,
+              unfurl_media: false
+            }' >"${payload}"
+          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
+            --header 'Content-Type: application/json' --data-binary "@${payload}" \
+            "${webhook}" >/dev/null; then
+            echo "::error title=Slack post failed::Slack did not take the message that this run failed. Check the ${SECRET_NAME} secret."
+            exit 1
+          fi
+          echo "Posted that the run failed to Slack."

@@ -32,8 +32,11 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
   "github.ref_name": "GITHUB_REF_NAME",
   "github.event.release.tag_name": "RELEASE_TAG",
   "needs.publish-pdp-release.result": "PUBLISH_RESULT",
-  "secrets.SLACK_WEBHOOK_URL": "SLACK_WEBHOOK_URL",
-  "secrets.SECURITY_SLACK_WEBHOOK_URL": "SECURITY_SLACK_WEBHOOK_URL",
+  "needs.update-pdp-api-ecs-service.result": "DEPLOY_RESULT",
+  "needs.sweep.result": "SWEEP_RESULT",
+  "secrets.PERMITIO_RND_SLACK_WEBHOOK_URL": "PERMITIO_RND_SLACK_WEBHOOK_URL",
+  "secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL":
+    "PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL",
 };
 
 // What the step reads from the runner, beside its own env.
@@ -62,12 +65,12 @@ interface Step {
   readonly env: Readonly<Record<string, string>>;
 }
 
-async function readStep(workflowFile: string): Promise<Step> {
+async function readStep(workflowFile: string, job: string): Promise<Step> {
   const path = join(WORKFLOWS, workflowFile);
-  const query = `.jobs.notify.steps[] | select(.name == "${RUN_FAILED_STEP}")`;
+  const query = `.jobs["${job}"].steps[] | select(.name == "${RUN_FAILED_STEP}")`;
   const { stdout } = await run("yq", ["-o=json", query, path]);
   if (stdout.trim() === "") {
-    throw new Error(`${workflowFile} has no notify step named "${RUN_FAILED_STEP}".`);
+    throw new Error(`${workflowFile} has no ${job} step named "${RUN_FAILED_STEP}".`);
   }
   return JSON.parse(stdout) as Step;
 }
@@ -121,14 +124,17 @@ async function readIfThere(path: string): Promise<string | null> {
 }
 
 /**
- * A main(io) that runs `workflowFile`'s "Post that the run failed" step. It logs each line
- * the step prints, posts what the step's curl was given through `io.fetch`, and returns
- * the step's exit code. The stand-in curl takes every post, so a Slack that refuses one
- * is an error here rather than a step that fails.
+ * A main(io) that runs the "Post that the run failed" step of `workflowFile`'s `job`, a
+ * notify job. It logs each line the step prints, posts what the step's curl was given
+ * through `io.fetch`, and returns the step's exit code. The stand-in curl takes every
+ * post, so a Slack that refuses one is an error here rather than a step that fails.
  */
-export function runFailedStep(workflowFile: string): (io: Io) => Promise<number> {
+export function runFailedStep(
+  workflowFile: string,
+  job = "notify",
+): (io: Io) => Promise<number> {
   return async (io) => {
-    const step = await readStep(workflowFile);
+    const step = await readStep(workflowFile, job);
     const dir = await mkdtemp(join(tmpdir(), "run-failed-step-"));
     try {
       const bin = join(dir, "bin");

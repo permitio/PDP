@@ -15,8 +15,11 @@ import { mkdir, mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { main as deployMain } from "./deploy-slack.ts";
+import { main as gateAlertMain } from "./gate-alert-slack.ts";
 import { main as releaseMain } from "./release-slack.ts";
 import { runFailedStep } from "./run-failed-step.ts";
+import { main as sweepMain, SECRET_NAME as SWEEP_SECRET } from "./scratch-env-sweep-slack.ts";
 import { main as securityMain } from "./security-slack.ts";
 import { type Io, type SlackPayload, validatePayload } from "./slack.ts";
 import { posted, recordingIo, RUNNER_ENV, WEBHOOK } from "./slack-testing.ts";
@@ -25,7 +28,10 @@ const TESTDATA = join(import.meta.dirname, "testdata");
 export const PREVIEWS_DIR = join(TESTDATA, "slack-previews");
 const BLOCK_KIT_BUILDER = "https://app.slack.com/block-kit-builder#";
 
-/** The channels the webhooks post to: R&D (SLACK_WEBHOOK_URL) and security. */
+/**
+ * The channels the webhooks post to, each an organization secret: R&D
+ * (PERMITIO_RND_SLACK_WEBHOOK_URL) and security (PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL).
+ */
 export type Channel = "rnd" | "security";
 
 type CaseEnv = Readonly<Record<string, string | undefined>>;
@@ -167,16 +173,23 @@ function worstCaseSummary(): string {
   });
 }
 
+/**
+ * 30 waivers with long, special ids, files and reasons: the first 15 each have a problem, the
+ * first 12 expire soon, and the other 15 are accepted, more than the message lists.
+ */
 function worstCaseWaivers(): string {
+  const id = (index: number) => `CVE-2026-${index}-${SPECIAL}`;
   return JSON.stringify({
     waivers: Array.from({ length: 30 }, (_, index) => ({
-      id: `CVE-2026-${index}`,
-      where: ".trivyignore.yaml",
-      expires: null,
+      id: id(index),
+      where: `.trivyignore.yaml ${SPECIAL}`,
+      expires: "2027-06-30",
+      accepted: index >= 15,
+      reason: `A long reason ${SPECIAL} ${"with many more words ".repeat(12)}`,
     })),
     errors: Array.from(
       { length: 15 },
-      (_, index) => `CVE-2026-${index} in ${SPECIAL} expired ${"x".repeat(250)}`,
+      (_, index) => `${id(index)} in ${SPECIAL} expired ${"x".repeat(250)}`,
     ),
     expiring: Array.from({ length: 12 }, (_, index) => ({
       id: `CVE-2026-${index}-${SPECIAL}`,
@@ -203,7 +216,7 @@ function worstCaseCodeScanning(): string {
 const SECURITY_PREVIEW: PreviewMessage = {
   message: "security",
   channel: "security",
-  secretName: "SECURITY_SLACK_WEBHOOK_URL",
+  secretName: "PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL",
   main: securityMain,
   env: {
     GITHUB_EVENT_NAME: "schedule",
@@ -368,7 +381,7 @@ const NOT_PUBLISHED = { PUBLISH_RESULT: "skipped", VERIFY_RESULT: "skipped", IND
 const RELEASE_PREVIEW: PreviewMessage = {
   message: "release",
   channel: "rnd",
-  secretName: "SLACK_WEBHOOK_URL",
+  secretName: "PERMITIO_RND_SLACK_WEBHOOK_URL",
   main: releaseMain,
   env: {
     GITHUB_EVENT_NAME: "release",
@@ -496,7 +509,360 @@ const RELEASE_PREVIEW: PreviewMessage = {
   ],
 };
 
-export const MESSAGES: readonly PreviewMessage[] = [SECURITY_PREVIEW, RELEASE_PREVIEW];
+// ---------------------------------------------------------------------------
+// The production redeploy's message (deploy-slack.ts)
+
+const DEPLOY_PREVIEW: PreviewMessage = {
+  message: "deploy",
+  channel: "rnd",
+  secretName: "PERMITIO_RND_SLACK_WEBHOOK_URL",
+  main: deployMain,
+  env: {
+    GITHUB_EVENT_NAME: "release",
+    GITHUB_REF_NAME: "0.9.17",
+    DEPLOY_RESULT: "success",
+    RELEASE_TAG: "0.9.17",
+  },
+  cases: [
+    {
+      case: "passed",
+      when:
+        "A stable release was published and verified, and the production ECS redeploy " +
+        "passed.",
+    },
+    {
+      case: "post-refused",
+      when:
+        "Slack refuses the notice that the redeploy passed, so the notify-deploy job fails; " +
+        "the redeploy is done.",
+      slackAnswer: { status: 404, body: "no_service" },
+    },
+    {
+      case: "failed",
+      when: "The production ECS redeploy of a published and verified stable release failed.",
+      env: { DEPLOY_RESULT: "failure" },
+    },
+    {
+      case: "cancelled",
+      when: "The production ECS redeploy was cancelled, or ran past its timeout.",
+      env: { DEPLOY_RESULT: "cancelled" },
+    },
+    {
+      case: "worst-case",
+      when: "A test of the limits, not a real run: the longest tag, on a redeploy that failed.",
+      env: {
+        GITHUB_REF_NAME: "v400.1000.20000-beta.123",
+        RELEASE_TAG: "v400.1000.20000-beta.123",
+        DEPLOY_RESULT: "failure",
+      },
+    },
+    {
+      case: "fallback",
+      when:
+        "The redeploy's outcome was not posted, here because Node could not be set up after " +
+        "the redeploy failed, so the job's last step posts this with bash, jq and curl.",
+      env: { DEPLOY_RESULT: "failure" },
+      main: runFailedStep("release.yml", "notify-deploy"),
+    },
+  ],
+};
+
+// ---------------------------------------------------------------------------
+// The gate alerts on main (gate-alert-slack.ts)
+
+/** GATES as `toJSON(needs)` gives it: each gate with its result. */
+function gateResults(results: Readonly<Record<string, string>>): string {
+  return JSON.stringify(
+    Object.fromEntries(
+      Object.entries(results).map(([name, result]) => [name, { result, outputs: {} }]),
+    ),
+  );
+}
+
+// The gates tests.yml's notify-ci-failure needs, as a push to main ends them when they all
+// pass: dependency-review and helm_test run on pull requests only.
+const CI_GATES = {
+  changes: "success",
+  "pre-commit": "success",
+  gitleaks: "success",
+  pytests: "success",
+  "build-pdp-image": "success",
+  "pdp-tester": "success",
+  "dependency-review": "skipped",
+  "python-audit": "success",
+  "rust-ci": "success",
+  "cargo-audit": "success",
+  "cargo-deny": "success",
+  "slack-scripts-test": "success",
+  helm_test: "skipped",
+};
+
+// What tests.yml's notify-gate-failure passes when docker-scout read its report.
+const IMAGE_GATE = {
+  GATE_ALERT: "image-gate",
+  GATES: gateResults({ "docker-scout": "failure" }),
+  SCOUT_PARSE_OK: "true",
+  SCOUT_CRITICAL: "2",
+  SCOUT_HIGH: "3",
+  SCOUT_TOTAL: "41",
+  IMAGE_CONTENTS: "success",
+};
+
+const GATE_ALERT_PREVIEW: PreviewMessage = {
+  message: "gate-alert",
+  channel: "rnd",
+  secretName: "PERMITIO_RND_SLACK_WEBHOOK_URL",
+  main: gateAlertMain,
+  env: {
+    GITHUB_EVENT_NAME: "push",
+    GATE_ALERT: "ci",
+    GATES: gateResults({ ...CI_GATES, pytests: "failure" }),
+  },
+  cases: [
+    {
+      case: "ci-failed",
+      when: "A gate the CI job needs, here pytests, failed on a push to main.",
+    },
+    {
+      case: "ci-several",
+      when:
+        "Several gates stopped on a push to main: the image build failed, so the tester did " +
+        "not run, and cargo deny ran past its time limit.",
+      env: {
+        GATES: gateResults({
+          ...CI_GATES,
+          "build-pdp-image": "failure",
+          "pdp-tester": "skipped",
+          "cargo-deny": "cancelled",
+        }),
+      },
+    },
+    {
+      case: "ci-nothing-failed",
+      when:
+        "Every gate passed or did not run, which the job's condition rules out, so nothing " +
+        "is posted.",
+      env: { GATES: gateResults(CI_GATES) },
+    },
+    {
+      case: "ci-post-refused",
+      when:
+        "Slack refuses the CI alert, here because the webhook was removed, so the job fails " +
+        "and its last step tries to post that the run failed.",
+      slackAnswer: { status: 404, body: "no_service" },
+    },
+    {
+      case: "ci-worst-case",
+      when:
+        "A test of the limits, not a real run: every gate failed or was cancelled, on a long " +
+        "branch name with special characters.",
+      env: {
+        GITHUB_REF_NAME: LONG_BRANCH,
+        GATES: gateResults(
+          Object.fromEntries(
+            Object.keys(CI_GATES).map((name, index) => [
+              name,
+              index % 2 === 0 ? "failure" : "cancelled",
+            ]),
+          ),
+        ),
+      },
+    },
+    {
+      case: "ci-fallback",
+      when:
+        "The CI alert was not posted, here because Node could not be set up, so the job's " +
+        "last step posts this with bash, jq and curl.",
+      main: runFailedStep("tests.yml", "notify-ci-failure"),
+    },
+    {
+      case: "image-findings",
+      when:
+        "The image gate found unwaived CRITICAL and HIGH findings in the image built on a " +
+        "push to main.",
+      env: IMAGE_GATE,
+    },
+    {
+      case: "image-scan-incomplete",
+      when:
+        "The image gate ran past its time limit before its report was read, so the scan " +
+        "did not complete.",
+      env: {
+        ...IMAGE_GATE,
+        GATES: gateResults({ "docker-scout": "cancelled" }),
+        SCOUT_PARSE_OK: "",
+        SCOUT_CRITICAL: "",
+        SCOUT_HIGH: "",
+        SCOUT_TOTAL: "",
+        IMAGE_CONTENTS: "",
+      },
+    },
+    {
+      case: "image-contents",
+      when:
+        "The image gate found no unwaived CRITICAL or HIGH finding, but the image ships a " +
+        "path outside its allowlist.",
+      env: { ...IMAGE_GATE, SCOUT_CRITICAL: "0", SCOUT_HIGH: "0", IMAGE_CONTENTS: "failure" },
+    },
+    {
+      case: "image-other-step",
+      when:
+        "The image gate found no unwaived CRITICAL or HIGH finding and the contents check " +
+        "passed, but another of its steps failed.",
+      env: { ...IMAGE_GATE, SCOUT_CRITICAL: "0", SCOUT_HIGH: "0" },
+    },
+    {
+      case: "image-fallback",
+      when:
+        "The image gate's alert was not posted, here because the checkout failed, so the " +
+        "job's last step posts this with bash, jq and curl.",
+      main: runFailedStep("tests.yml", "notify-gate-failure"),
+    },
+    {
+      case: "hardening-failed",
+      when: "actionlint or zizmor found a problem in a workflow on a push to main.",
+      env: {
+        GATE_ALERT: "workflow-hardening",
+        GATES: gateResults({ "workflow-hardening": "failure" }),
+      },
+    },
+    {
+      case: "hardening-fallback",
+      when:
+        "The Workflow Hardening alert was not posted, here because Node could not be set " +
+        "up, so the job's last step posts this with bash, jq and curl.",
+      main: runFailedStep("workflow-hardening.yml", "notify-hardening-failure"),
+    },
+    {
+      case: "hardening-cancelled",
+      when: "The Workflow Hardening check ran past its time limit on a push to main.",
+      env: {
+        GATE_ALERT: "workflow-hardening",
+        GATES: gateResults({ "workflow-hardening": "cancelled" }),
+      },
+    },
+  ],
+};
+
+// ---------------------------------------------------------------------------
+// The sweep of leftover scratch environments (scratch-env-sweep-slack.ts)
+
+// The counts are those scratch_envs.py writes as the sweep step's outputs.
+const NOT_ALL_DELETED = {
+  SWEEP_RESULT: "failure",
+  SWEEP_EXIT: "1",
+  FOUND: "3",
+  DELETED: "2",
+  FAILED: "1",
+  MODE: "delete",
+};
+const NO_COUNTS = { SWEEP_EXIT: "", FOUND: "", DELETED: "", FAILED: "" };
+// The sweep's one untrusted text is the branch, which the message cuts at 100 characters,
+// so the special characters come first.
+const HOSTILE_BRANCH = `${SPECIAL} ${"a-very-long-branch-name-".repeat(9)}`;
+
+const SCRATCH_ENV_SWEEP_PREVIEW: PreviewMessage = {
+  message: "scratch-env-sweep",
+  channel: "rnd",
+  secretName: SWEEP_SECRET,
+  main: sweepMain,
+  env: {
+    GITHUB_EVENT_NAME: "schedule",
+    MAX_AGE_HOURS: "6",
+    SWEEP_RESULT: "success",
+    SWEEP_EXIT: "0",
+    FOUND: "0",
+    DELETED: "0",
+    FAILED: "0",
+    MODE: "dry-run",
+  },
+  cases: [
+    {
+      case: "found-not-deleted",
+      when:
+        "The sweep finds leftover scratch environments and only lists them, because " +
+        "deleting is off.",
+      env: { FOUND: "3" },
+    },
+    {
+      case: "deleted",
+      when: "The sweep finds leftover scratch environments and deletes every one.",
+      env: { FOUND: "4", DELETED: "4", MODE: "delete" },
+    },
+    {
+      case: "could-not-delete",
+      when:
+        "The sweep deletes the leftovers it finds, but one still exists after its delete, " +
+        "so the sweep job fails.",
+      env: NOT_ALL_DELETED,
+    },
+    {
+      case: "sweep-did-not-run",
+      when:
+        "The sweep cannot run, here because the CI project's environments could not be " +
+        "listed, so the sweep job fails with no counts.",
+      env: { SWEEP_RESULT: "failure", ...NO_COUNTS, SWEEP_EXIT: "2", MODE: "delete" },
+    },
+    {
+      case: "job-stopped",
+      when:
+        "The sweep job fails before the sweep writes its counts, for example when the " +
+        "checkout fails.",
+      env: { SWEEP_RESULT: "failure", ...NO_COUNTS, MODE: "" },
+    },
+    {
+      case: "job-cancelled",
+      when: "The sweep job is cancelled while the sweep deletes, before it writes its counts.",
+      env: { SWEEP_RESULT: "cancelled", ...NO_COUNTS, MODE: "delete" },
+    },
+    {
+      case: "nothing-found",
+      when: "A scheduled sweep finds no leftover, so nothing is posted.",
+    },
+    {
+      case: "nothing-found-manual",
+      when: "A sweep started by hand finds no leftover.",
+      env: { GITHUB_EVENT_NAME: "workflow_dispatch" },
+    },
+    {
+      case: "post-refused",
+      when:
+        "Slack refuses the sweep alert, here because the webhook was removed, so the notify " +
+        "job fails and the run shows red.",
+      env: NOT_ALL_DELETED,
+      slackAnswer: { status: 404, body: "no_service" },
+    },
+    {
+      case: "worst-case",
+      when:
+        "A test of the limits, not a real run: large counts and a long branch name that " +
+        "starts with special characters.",
+      env: {
+        ...NOT_ALL_DELETED,
+        GITHUB_REF_NAME: HOSTILE_BRANCH,
+        FOUND: "123456",
+        DELETED: "123000",
+        FAILED: "456",
+      },
+    },
+    {
+      case: "fallback",
+      when:
+        "The sweep alert did not succeed, here because the checkout failed, so the job's " +
+        "last step posts this with bash, jq and curl.",
+      env: NOT_ALL_DELETED,
+      main: runFailedStep("scratch-env-sweep.yml"),
+    },
+  ],
+};
+
+export const MESSAGES: readonly PreviewMessage[] = [
+  SECURITY_PREVIEW,
+  RELEASE_PREVIEW,
+  DEPLOY_PREVIEW,
+  GATE_ALERT_PREVIEW,
+  SCRATCH_ENV_SWEEP_PREVIEW,
+];
 
 // ---------------------------------------------------------------------------
 // Running the cases

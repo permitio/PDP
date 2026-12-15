@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Save the open secret scanning alerts, without the secrets themselves (hide_secret=true),
 # for the scheduled security scan's Slack message:
-# `{"alerts": [{"type", "validity", "url"}]}`.
+# `{"alerts": [{"type", "validity"}]}`. The message names types and links to the
+# repository's alert list, never to one alert.
 #
 # GITHUB_TOKEN cannot read secret scanning alerts whatever the workflow grants, so GH_TOKEN
 # is a GitHub App installation token with "Secret scanning alerts: read" on this repository.
@@ -25,6 +26,5 @@ if ! gh api --paginate \
 fi
 jq -s '{alerts: [.[][] | {
   type: (.secret_type_display_name // .secret_type // "unknown"),
-  validity: (.validity // "unknown"),
-  url: (.html_url // "")
+  validity: (.validity // "unknown")
 }]}' "${pages}" >"${out}"

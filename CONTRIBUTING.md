@@ -44,8 +44,10 @@ cargo test --all --locked
   pass than `MIN_RUST_TESTS` in `.github/workflows/tests.yml`; a change that removes tests on
   purpose lowers that number.
 - The `pdp-tester` job runs end-to-end cases against the image built on a push to `main` and on a
-  release. It writes to a shared staging environment, so it does not run on pull requests, where
-  its check reports as skipped.
+  release, in a scratch Permit environment of its own (see
+  [Leftover scratch environments](#leftover-scratch-environments)). It does not run on pull
+  requests until it has a record of passing runs on those environments (PER-20486); there its
+  check reports as skipped.
 - Add tests with every change in behavior.
 
 ## Lint and type-check
@@ -132,9 +134,82 @@ Set `PDP_CONTROL_PLANE` (for example `https://api.permit.io`) to point it at a c
   them must pass before a merge. `.github/CODEOWNERS` names the reviewers.
 - Workflow files are pinned and linted: actions are pinned to full commit SHAs with a version
   comment, and the job names that are required checks must not change.
-- A pull request from a fork has no access to the repository secrets that the image build and
-  helm_test read, so those jobs cannot pass on it; a maintainer has to run them from a branch in
-  this repository.
+- A pull request from a fork has no access to the secrets that the image build and helm_test
+  read, so those jobs cannot pass on it; a maintainer has to run them from a branch in this
+  repository.
+
+## Leftover scratch environments
+
+The `pdp-tester` and `helm_test` jobs of `tests.yml` each run against a Permit environment of
+their own. Each creates a scratch environment in the CI project, with the key
+`pdp-ci-<run id>-<run attempt>-tester` or `pdp-ci-<run id>-<run attempt>-helm`, runs the PDP on
+that environment's API key, and deletes the environment in its last step. The CI project is the
+one the organization secret `PERMITIO_SDK_CI_PROJECT_API_KEY` belongs to: no file names it.
+`.github/scripts/scratch_envs.py project` asks the API for the key's scope
+(`GET /v2/api-key/scope`) and fails on any key but a project's, and the script masks the
+project's and the organization's ids in the job's log. The CI of other repositories shares the
+project, so every key this repository makes starts with `pdp-ci-` (`SCRATCH_ENV_PREFIX` in
+`tests.yml`). A run GitHub starts for Dependabot gets no Actions secrets, so on Dependabot's pull
+requests `helm_test` makes no environment and installs the chart with its placeholder key.
+
+The last step of each job runs whatever happened before it, and
+`.github/scripts/scratch_envs.py delete` deletes the environment by its id, or by its key when
+there is no id or the id finds none. It sends a request again when it gets no answer, or 408,
+429, 500, 502, 503 or 504, waiting at least what `Retry-After` asks, for up to three minutes. It reports the
+environment deleted only once a GET by its id and one by its key both answer 404, and deletes it
+again while either still finds it. When it cannot, the step logs a `Scratch env leaked` warning
+that says what the API answered, adds it to the job summary, and fails; the job goes on, since a
+leak says nothing about the PDP. The script gets the key in its environment, never on its
+command line, and runs as `python3 -I`.
+
+A run killed before its last step, a lost runner, or a delete that fails still leaves an
+environment behind, with its API keys. `.github/workflows/scratch-env-sweep.yml` runs every day
+at 04:47 UTC. It lists the CI project's environments whose key is `pdp-ci-<run id>-` followed by
+lowercase letters, digits and dashes, and that are older than 6 hours, and touches no other
+environment. 6 hours is past the end of any run that could still use one: the jobs that create
+them stop after 30 minutes, and GitHub stops any job on its hosted runners after 6 hours. The
+script refuses an age under 1 hour.
+
+The sweep deletes nothing until asked. To delete:
+
+- **once**: Actions, `Scratch Environment Sweep`, Run workflow, with `delete` ticked, or
+  `gh workflow run scratch-env-sweep.yml -R permitio/PDP -f delete=true`. Unticked, the run only
+  lists.
+- **on every scheduled run**: a maintainer sets the repository variable `SCRATCH_ENV_SWEEP` to
+  `delete`, once a run that only lists shows in its job summary nothing but this repository's
+  environments:
+
+  ```bash
+  gh variable set SCRATCH_ENV_SWEEP --body delete -R permitio/PDP
+  ```
+
+  `gh variable delete SCRATCH_ENV_SWEEP -R permitio/PDP`, or any other value, sends the
+  scheduled runs back to listing only.
+
+Each run's job summary lists the leftovers it found, with their id, creation time and age, and
+what became of each, and counts the younger CI environments it kept. The sweep exits 1 when a
+leftover it tried to delete still exists, and 2 when it did not run: the listing failed, or
+`PERMITIO_SDK_CI_PROJECT_API_KEY` is not set or is not a project's key. The `Notify Slack` job
+posts to the R&D channel (`PERMITIO_RND_SLACK_WEBHOOK_URL`) on a scheduled run that found a
+leftover or did not pass, a cancelled one included, and on every manual run.
+`.github/scripts/scratch-env-sweep-slack.ts` words the message, and says which of these
+happened:
+
+- **found, none deleted**, a notice (`:information_source:`): the run only listed them. The key
+  of each names the run that left it (`pdp-ci-<run id>-<run attempt>-tester` or `-helm`), and
+  that run's delete step says why. Then delete them with a manual run with `delete` ticked.
+- **deleted** (`:wastebasket:`): the run deleted them. Look at the runs that left them, as
+  above.
+- **could not all be deleted**, an alert (`:rotating_light:`) with the counts found, deleted and
+  still there: the job summary says what the API answered for each one still there. Run the
+  workflow again, or delete them by hand in the CI project.
+- **did not complete**, an alert: the sweep job failed or was cancelled before the sweep wrote
+  its counts, or the sweep could not run. There is no result, which is not a clean one. Read the
+  log and run the workflow again.
+- **no leftover** (`:white_check_mark:`): only a manual run posts it.
+
+A post Slack refuses, or a missing secret on `permitio/PDP`, fails `Notify Slack`, and its last
+step then posts that the run failed, with the run's link, using nothing from the checkout.
 
 ## Releases
 

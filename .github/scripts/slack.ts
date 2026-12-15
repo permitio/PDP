@@ -1,8 +1,15 @@
 // What the Slack scripts share. Each of these builds its messages with it, and posts them
 // through runStep, which checks each one with validatePayload before it posts:
 // - security-slack.ts: the security scan's message, and where TruffleHog's verified
-//   secrets are, in scheduled-security-scan.yml;
-// - release-slack.ts: the release announcement, or that the release failed, in release.yml.
+//   secrets are, in scheduled-security-scan.yml, to PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL;
+// - release-slack.ts: the release announcement, or that the release failed, in release.yml;
+// - deploy-slack.ts: how the production redeploy ended, in release.yml;
+// - gate-alert-slack.ts: that a gate failed on a push to main, in tests.yml and
+//   workflow-hardening.yml;
+// - scratch-env-sweep-slack.ts: what the daily sweep of leftover scratch environments
+//   found and deleted, in scratch-env-sweep.yml.
+// The other four post to PERMITIO_RND_SLACK_WEBHOOK_URL. Both webhooks are organization
+// secrets.
 // slack-previews.ts runs each of them over its cases. The one post not made here is each
 // notify job's last step, in bash, which says the run failed when the script's post did not
 // succeed; run-failed-step.ts runs it for the tests and the previews. Node 24 runs those

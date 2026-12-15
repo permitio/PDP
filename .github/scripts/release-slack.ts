@@ -8,10 +8,11 @@
 // - Otherwise the release failed. The alert names the tag, says what the first job that
 //   stopped means for the release (nothing published, ECS not touched ...), links the release
 //   and the run, and marks each job that failed, was cancelled or did not run with :x:.
-// The production redeploy that follows a stable release posts its own line (notify-deploy).
+// The production redeploy that follows a stable release posts its own message
+// (deploy-slack.ts, from the notify-deploy job).
 //
 // Input, through the environment:
-// - SLACK_WEBHOOK_URL: the R&D channel's incoming webhook,
+// - PERMITIO_RND_SLACK_WEBHOOK_URL: the R&D channel's incoming webhook,
 //   https://hooks.slack.com/services/... When it is not set, slack.ts's runStep fails the
 //   step on the upstream repository, and skips the post with a notice on a fork.
 // - CHECK_RESULT, TESTS_RESULT, BUILD_RESULT, SCAN_RESULT, PUBLISH_RESULT and VERIFY_RESULT:
@@ -23,10 +24,10 @@
 //   GITHUB_EVENT_NAME come from the runner.
 //
 // Exit codes: 0 posted, or no webhook on a fork (a notice); 1 Slack did not take the
-// message, SLACK_WEBHOOK_URL is not a Slack webhook, or it is not set on the upstream
-// repository; 2 an input is missing or invalid. On 1 or 2 the workflow's next step posts
-// that the release workflow failed, without this script. Only the redeploy's notice comes
-// after the notify job, and it does not need it, so none of these can stop the release.
+// message, PERMITIO_RND_SLACK_WEBHOOK_URL is not a Slack webhook, or it is not set on the
+// upstream repository; 2 an input is missing or invalid. On 1 or 2 the workflow's next step
+// posts that the release workflow failed, without this script. No job needs the notify job,
+// so none of these can stop the release.
 
 import {
   type Block,
@@ -51,7 +52,7 @@ import {
   type SlackPayload,
 } from "./slack.ts";
 
-export const SECRET_NAME = "SLACK_WEBHOOK_URL";
+export const SECRET_NAME = "PERMITIO_RND_SLACK_WEBHOOK_URL";
 const IMAGE = "permitio/pdp-v2";
 const DOCKER_HUB_TAGS = "https://hub.docker.com/r/permitio/pdp-v2/tags";
 const MAIN = "main";

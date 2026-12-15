@@ -22,9 +22,9 @@ STRICT_BASH = "bash --noprofile --norc -euo pipefail {0}"
 # here, which is where a reviewer sees it.
 TRIGGERS = {
     "helm_release.yml": {"push"},
-    "notify-slack.yml": {"workflow_call"},
     "release.yml": {"release", "pull_request"},
     "scheduled-security-scan.yml": {"schedule", "workflow_dispatch"},
+    "scratch-env-sweep.yml": {"schedule", "workflow_dispatch"},
     "tests.yml": {"pull_request", "push", "workflow_call"},
     "workflow-hardening.yml": {"pull_request", "push"},
 }
@@ -54,19 +54,34 @@ REQUIRED_CHECKS = (
 NOT_GATES = {
     "CI": "the aggregate itself",
     "notify-gate-failure": "posts the image gate's failure on main to Slack",
-    "failed-gates": "lists the gates that failed on main, for the alert",
-    "notify-ci-failure": "posts that list to Slack",
+    "notify-ci-failure": "posts the other gates' failures on main to Slack",
 }
 
 # always() keeps a job running after the run is cancelled. Only these jobs may use it.
 ALWAYS = {
     ("tests.yml", "CI"): "a cancelled run must fail CI, never leave it skipped (skipped passes)",
-    ("tests.yml", "failed-gates"): "the main-failure alert must name failed gates (NOTIF-3)",
+    ("tests.yml", "notify-gate-failure"): "a cancelled image gate on main still alerts (NOTIF-3)",
+    ("tests.yml", "notify-ci-failure"): "a cancelled gate on main still alerts (NOTIF-3)",
+    ("tests.yml", "pdp-tester"): "a cancelled run still deletes its scratch environment (QA-12)",
+    ("tests.yml", "helm_test"): "a cancelled run still deletes its scratch environment (QA-12)",
+    ("workflow-hardening.yml", "notify-hardening-failure"): (
+        "every notify job's if: calls always(); it reads the check's result itself (NOTIF-2)"
+    ),
     ("release.yml", "notify"): "a failed or cancelled release still posts its outcome (NOTIF-5)",
     ("release.yml", "notify-deploy"): "an interrupted production redeploy is reported (NOTIF-5)",
     ("scheduled-security-scan.yml", "notify"): (
         "a cancelled or failed scan still posts its security message, or that it failed (NOTIF-1)"
     ),
+    ("scratch-env-sweep.yml", "notify"): (
+        "a failed or cancelled sweep still posts that it did not complete (QA-12, NOTIF-2)"
+    ),
+}
+
+# Each gate alert on main and the alert it posts with gate-alert-slack.ts (GATE_ALERT).
+GATE_ALERTS = {
+    ("tests.yml", "notify-gate-failure"): "image-gate",
+    ("tests.yml", "notify-ci-failure"): "ci",
+    ("workflow-hardening.yml", "notify-hardening-failure"): "workflow-hardening",
 }
 
 # Every write permission a job holds. Workflows default to read-only; a new grant goes here.
@@ -193,21 +208,17 @@ def test_write_permissions_are_the_known_ones() -> None:
     assert sorted(WRITE_GRANTS - granted) == [], "grants no longer held: remove them"
 
 
-def test_every_notifier_call_lets_it_read_the_repository() -> None:
-    """notify-slack.yml checks out its payload script, so each caller grants `contents: read`.
-
-    A called workflow's token gets no more than the calling job allows.
-    """
-    blocked = []
-    for name, document in DOCS.items():
-        default = document.get("permissions", {})
-        for job_id, job in document["jobs"].items():
-            if job.get("uses") != "./.github/workflows/notify-slack.yml":
-                continue
-            permissions = job.get("permissions", default)
-            if not isinstance(permissions, dict) or permissions.get("contents") != "read":
-                blocked.append(f"{name}: {job_id}")
-    assert blocked == []
+@pytest.mark.parametrize(("name", "job_id"), sorted(GATE_ALERTS))
+def test_every_gate_alert_reads_only_the_repository_and_names_its_alert(
+    name: str, job_id: str
+) -> None:
+    """A gate alert checks out gate-alert-slack.ts and posts the gates it needs; nothing more."""
+    job = _jobs(name)[job_id]
+    assert job["permissions"] == {"contents": "read"}
+    [post] = [step for step in _steps(job) if step.get("id") == "post"]
+    assert post["run"] == "node .github/scripts/gate-alert-slack.ts"
+    assert post["env"]["GATE_ALERT"] == GATE_ALERTS[(name, job_id)]
+    assert post["env"]["GATES"] == "${{ toJSON(needs) }}"
 
 
 def test_every_qemu_setup_pins_its_binfmt_image_by_digest() -> None:
@@ -240,16 +251,19 @@ def test_the_redis_test_server_comes_from_an_image_pinned_by_digest() -> None:
 
 
 def test_a_failed_workflow_hardening_on_main_alerts_slack() -> None:
-    """The lint check's name is required, so only its alert job is added, and only on a push."""
+    """The lint check's name is required, so only its alert job is added, and only on a push.
+
+    It alerts when the check failed or was cancelled, which is how a timeout ends.
+    """
     jobs = _jobs("workflow-hardening.yml")
     assert jobs["workflow-hardening"]["name"] == "Workflow Hardening"
     alert = jobs["notify-hardening-failure"]
     assert alert["needs"] == "workflow-hardening"
-    assert alert["if"] == "${{ failure() && github.event_name == 'push' }}"
-    assert alert["uses"] == "./.github/workflows/notify-slack.yml"
-    assert alert["permissions"] == {"contents": "read"}
-    assert set(alert["with"]) == {"subject", "status", "summary"}
-    assert alert["secrets"] == {"SLACK_WEBHOOK_URL": "${{ secrets.SLACK_WEBHOOK_URL }}"}
+    assert alert["if"] == (
+        "${{ always() && github.event_name == 'push' "
+        "&& (needs.workflow-hardening.result == 'failure' "
+        "|| needs.workflow-hardening.result == 'cancelled') }}"
+    )
 
 
 @pytest.mark.parametrize("name", list(DOCS))
@@ -295,10 +309,82 @@ def test_always_appears_only_where_a_cancelled_run_must_still_report() -> None:
 
 
 def test_pdp_tester_runs_on_main_and_releases_but_not_on_pull_requests() -> None:
-    """A pull request must not write to the shared staging environment the tester uses."""
+    """pdp-tester stays off pull requests for now (PER-20486).
+
+    Each run tests against its own scratch environment, so runs do not wait for one another: no
+    concurrency group holds them.
+    """
     job = _jobs("tests.yml")["pdp-tester"]
     assert job["if"] == "github.event_name != 'pull_request'"
-    assert job["concurrency"]["group"] == "pdp-tester-staging"
+    assert "concurrency" not in job
+
+
+def test_pdp_tester_runs_on_its_own_scratch_environment_in_production() -> None:
+    """The tester's TOKEN is the key of the environment the job created, on the production API.
+
+    That environment starts empty, so the tester generates the schema its cases need: no
+    --skip-generate. The PDP containers' state is captured before the environment is deleted.
+    A hung tester stops at its own limit, which leaves the delete step its time within the job's.
+    """
+    job = _jobs("tests.yml")["pdp-tester"]
+    steps = _steps(job)
+    names = [step.get("name") for step in steps]
+    [tester] = [step for step in steps if "-m pdp_tester" in str(step.get("run", ""))]
+    assert tester["env"]["TOKEN"] == "${{ steps.env-api-key.outputs.key }}"
+    assert tester["env"]["API_URL"] == "https://api.permit.io"
+    assert "--skip-generate" not in tester["run"]
+    assert "SKIP_GENERATE" not in tester["env"]
+    assert names.index("Fetch the scratch environment's API key") < steps.index(tester)
+    assert names[-2:] == ["Capture PDP container state and logs", "Delete the scratch environment"]
+    delete = steps[-1]
+    assert tester["timeout-minutes"] + delete["timeout-minutes"] < job["timeout-minutes"]
+
+
+TESTER_LOCK = REPO_ROOT / ".github" / "pdp-tester" / "requirements.txt"
+TESTER_VENV = "$RUNNER_TEMP/pdp-tester-venv"
+# A requirement as `uv pip compile --generate-hashes` writes it, continuation lines joined: one
+# exact version, no marker, and at least one sha256.
+HASHED_PIN = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9._-]*==[A-Za-z0-9.+!_-]+(\s+--hash=sha256:[0-9a-f]{64})+"
+)
+
+
+def test_pdp_tester_runs_the_tester_on_its_hash_locked_dependencies_only() -> None:
+    """Every package the tester runs on is one TESTER_LOCK names, with its hash.
+
+    The job holds the CI project's key, and any code it runs can read that. The packages go into
+    a virtual environment of their own, not the python3 the scratch environment steps run, and
+    the tester is not built, which would pull unpinned build dependencies: it runs from its
+    checkout.
+    """
+    steps = _steps(_jobs("tests.yml")["pdp-tester"])
+    assert ".github/pdp-tester" in steps[0]["with"]["sparse-checkout"].split()
+    runs = [str(step.get("run", "")).replace("${RUNNER_TEMP}", "$RUNNER_TEMP") for step in steps]
+    [install] = [run for run in runs if "pip install" in run]
+    assert f'uv venv --no-config --python "${{PYTHON}}" "{TESTER_VENV}"' in install
+    assert f'uv pip install --no-config --python "{TESTER_VENV}/bin/python"' in install
+    assert "--require-hashes --requirement .github/pdp-tester/requirements.txt" in install
+    assert "--system" not in install
+    assert "--editable" not in install
+    [tester] = [step for step in steps if "-m pdp_tester" in str(step.get("run", ""))]
+    assert tester["working-directory"] == "./pdp-tester"
+    assert f'"{TESTER_VENV}/bin/python" -m pdp_tester' in runs[steps.index(tester)]
+
+
+def test_the_tester_lock_is_for_the_checked_out_commit_and_pins_every_package_by_hash() -> None:
+    """A tester bump without a regenerated lock fails here, as does a requirement with no hash."""
+    text = TESTER_LOCK.read_text(encoding="utf-8")
+    [commit] = re.findall(r"^# pdp-tester commit: ([0-9a-f]{40})$", text, re.MULTILINE)
+    steps = _steps(_jobs("tests.yml")["pdp-tester"])
+    [checkout] = [step for step in steps if step.get("with", {}).get("repository")]
+    assert checkout["with"]["repository"] == "permitio/pdp-tester"
+    assert checkout["with"]["ref"] == commit
+    lines = re.sub(r"\\\n", " ", text).splitlines()
+    requirements = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
+    for requirement in requirements:
+        assert HASHED_PIN.fullmatch(requirement), requirement
+    names = {requirement.split("==", 1)[0] for requirement in requirements}
+    assert {"aiodocker", "permit"} <= names, "the tester's docker extra and its dependencies"
 
 
 def test_ci_needs_every_gate_in_tests_yml() -> None:
@@ -311,54 +397,101 @@ def test_ci_needs_every_gate_in_tests_yml() -> None:
 
 
 def test_the_main_failure_alert_covers_every_gate_but_the_image_scan() -> None:
-    """failed-gates names any gate that failed on main, except the image scan.
+    """notify-ci-failure names any gate that failed on main, except the image scan.
 
     docker-scout is left to notify-gate-failure, whose message carries the CVE counts.
     """
     jobs = _jobs("tests.yml")
-    assert _needs(jobs["failed-gates"]) == _needs(jobs["CI"]) - {"docker-scout"}
+    assert _needs(jobs["notify-ci-failure"]) == _needs(jobs["CI"]) - {"docker-scout"}
+    assert jobs["notify-ci-failure"]["if"] == (
+        "${{ always() && github.event_name == 'push' "
+        "&& (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}"
+    )
 
 
 def test_a_failed_image_gate_alerts_once() -> None:
-    """The image-gate alert runs on pushes only; on a release, release.yml's notify reports it."""
-    assert "github.event_name == 'push'" in _jobs("tests.yml")["notify-gate-failure"]["if"]
+    """The image-gate alert runs on pushes only; on a release, release.yml's notify reports it.
+
+    It reads docker-scout's own result, not failure(), which a build break that skipped the
+    scan would also set.
+    """
+    job = _jobs("tests.yml")["notify-gate-failure"]
+    assert _needs(job) == {"docker-scout"}
+    assert job["if"] == (
+        "${{ always() && github.event_name == 'push' "
+        "&& (needs.docker-scout.result == 'failure' || needs.docker-scout.result == 'cancelled') }}"
+    )
     assert "pdp-tests" in _needs(_jobs("release.yml")["notify"])
 
 
-@pytest.mark.parametrize("job_id", ["failed-gates", "notify-gate-failure"])
-def test_a_timed_out_gate_alerts_as_well_as_a_failed_one(job_id: str) -> None:
+@pytest.mark.parametrize(
+    ("name", "job_id"), [("tests.yml", "notify-gate-failure"), ("tests.yml", "notify-ci-failure")]
+)
+def test_a_timed_out_gate_alerts_as_well_as_a_failed_one(name: str, job_id: str) -> None:
     """A job that hits timeout-minutes reports `cancelled`, not `failure`, so the alert matches it.
 
     Pushes to main are never cancelled by concurrency, so a cancelled gate there is a timeout.
+    always() first lets the alert run after a cancel at all.
     """
-    assert "'cancelled'" in str(_jobs("tests.yml")[job_id]["if"])
+    condition = str(_jobs(name)[job_id]["if"])
+    assert condition.startswith("${{ always() && github.event_name == 'push' && ("), condition
+    assert "'failure'" in condition
+    assert "'cancelled'" in condition
 
 
 def test_helm_test_installs_the_pr_image_with_the_api_key_on_stdin() -> None:
     """On a pull request that changes the chart, helm_test installs it with the PR's image.
 
-    The API key reaches helm on stdin from the step's env, never on a command line. --dry-run and
-    --debug both make helm print the rendered manifest, whose Secret holds the key in base64 that
-    the log masking does not catch. This repository's logs are public, so no step uses either.
+    The key is the one of the scratch environment the job created. It reaches helm on stdin from
+    the step's env, never on a command line. --dry-run and --debug both make helm print the
+    rendered manifest, whose Secret holds the key in base64 that the log masking does not catch.
+    This repository's logs are public, so no step uses either.
     """
     job = _jobs("tests.yml")["helm_test"]
     assert _needs(job) == {"changes", "build-pdp-image"}
     assert job["if"] == (
         "github.event_name == 'pull_request' && needs.changes.outputs.charts == 'true'"
     )
-    [deploy] = [step for step in _steps(job) if "helm install" in str(step.get("run", ""))]
-    assert deploy["env"] == {"PDP_API_KEY": "${{ secrets.PDP_API_KEY }}"}
+    steps = {step.get("name"): step for step in _steps(job)}
+    deploy = steps["Deploy Helm Chart in Kind Cluster"]
+    assert deploy["if"] == "env.WITH_SCRATCH_ENV == 'true'"
+    assert deploy["env"] == {"PDP_API_KEY": "${{ steps.env-api-key.outputs.key }}"}
     run = deploy["run"]
     assert "${{" not in run
     assert '"$PDP_API_KEY" | helm install pdp . -f -' in run
     assert "--set pdp.image.tag=next" in run
     assert "--set pdp.image.pullPolicy=Never" in run
+    assert "--wait" in run
     verbose = [
         step.get("name")
         for step in _steps(job)
         if re.search(r"--debug|--dry-run", str(step.get("run", "")))
     ]
     assert verbose == []
+
+
+def test_helm_test_on_a_dependabot_pull_request_installs_without_a_key() -> None:
+    """Dependabot's runs get none of the repository's secrets, and Dependabot updates the chart.
+
+    There helm_test makes no scratch environment and installs the chart with its placeholder key,
+    without waiting for the PDP, so the required check still passes. Any other pull request,
+    one Dependabot last pushed to included, installs with a key.
+    """
+    job = _jobs("tests.yml")["helm_test"]
+    assert job["env"]["WITH_SCRATCH_ENV"] == (
+        "${{ !(github.actor == 'dependabot[bot]' "
+        "&& github.event.pull_request.user.login == 'dependabot[bot]') }}"
+    )
+    steps = {step.get("name"): step for step in _steps(job)}
+    keyless = steps["Install the chart without a key (Dependabot pull request)"]
+    assert keyless["if"] == "env.WITH_SCRATCH_ENV != 'true'"
+    assert "env" not in keyless
+    run = keyless["run"]
+    assert "helm install pdp ." in run
+    assert "--set pdp.image.tag=next --set pdp.image.pullPolicy=Never" in run
+    assert "--wait" not in run
+    assert "ApiKey" not in run
+    assert "GITHUB_STEP_SUMMARY" in run
 
 
 @pytest.mark.parametrize("check", REQUIRED_CHECKS)

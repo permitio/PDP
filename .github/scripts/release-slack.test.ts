@@ -32,7 +32,7 @@ const ENV = {
   ...PASSED,
   GITHUB_REF_NAME: "0.9.17",
   GITHUB_EVENT_NAME: "release",
-  SLACK_WEBHOOK_URL: WEBHOOK,
+  PERMITIO_RND_SLACK_WEBHOOK_URL: WEBHOOK,
   RELEASE_TAG: "0.9.17",
   RELEASE_NAME: "PDP 0.9.17",
   RELEASE_URL,
@@ -212,10 +212,11 @@ describe("buildFailurePayload", () => {
 });
 
 describe("main", () => {
-  it("posts the announcement to SLACK_WEBHOOK_URL, never to the security channel", async () => {
+  it("posts the announcement to the R&D webhook, never to the security channel", async () => {
     const { io, recorded } = recordingIo({
       ...ENV,
-      SECURITY_SLACK_WEBHOOK_URL: "https://hooks.slack.com/services/T000/B000/security",
+      PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL:
+        "https://hooks.slack.com/services/T000/B000/security",
     });
     assert.equal(await main(io), 0);
     assert.equal(recorded.calls.length, 1);
@@ -265,12 +266,12 @@ describe("main", () => {
   });
 
   it("fails without a webhook on a release of the upstream repository", async () => {
-    const { io, recorded } = recordingIo({ ...ENV, SLACK_WEBHOOK_URL: "" });
+    const { io, recorded } = recordingIo({ ...ENV, PERMITIO_RND_SLACK_WEBHOOK_URL: "" });
     assert.equal(await main(io), 1);
     assert.equal(recorded.calls.length, 0);
     assert.match(
       recorded.lines[0] ?? "",
-      /^::error title=Slack not configured::SLACK_WEBHOOK_URL is not set/,
+      /^::error title=Slack not configured::PERMITIO_RND_SLACK_WEBHOOK_URL is not set/,
     );
   });
 
@@ -279,13 +280,13 @@ describe("main", () => {
       ...ENV,
       GITHUB_REPOSITORY: "someone/PDP",
       RELEASE_URL: "https://github.com/someone/PDP/releases/tag/0.9.17",
-      SLACK_WEBHOOK_URL: "",
+      PERMITIO_RND_SLACK_WEBHOOK_URL: "",
     });
     assert.equal(await main(io), 0);
     assert.equal(recorded.calls.length, 0);
     assert.match(
       recorded.lines[0] ?? "",
-      /^::notice title=Slack not configured::SLACK_WEBHOOK_URL is not set/,
+      /^::notice title=Slack not configured::PERMITIO_RND_SLACK_WEBHOOK_URL is not set/,
     );
   });
 

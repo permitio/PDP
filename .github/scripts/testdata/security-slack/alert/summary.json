@@ -71,6 +71,20 @@
       }
     },
     {
+      "part": "python-audit",
+      "name": "pip-audit",
+      "scope": "test_offline_mode/requirements.txt",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    },
+    {
       "part": "cargo-audit",
       "name": "cargo audit",
       "scope": "Cargo.lock",
@@ -86,8 +100,8 @@
     },
     {
       "part": "dependabot-alerts",
-      "name": "Dependabot",
-      "scope": "open alerts",
+      "name": "Dependabot alerts",
+      "scope": "all ecosystems",
       "complete": true,
       "note": "",
       "counts": {

@@ -27,7 +27,7 @@ container runs three processes:
 | `watchdog/` | Rust library crate |
 | `charts/pdp/` | The Helm chart |
 | `Dockerfile`, `Makefile`, `build_opal_bundle.sh` | The image build and the local run targets |
-| `.github/workflows/` | `tests.yml` (CI, also called by the release), `release.yml`, `helm_release.yml`, `workflow-hardening.yml`, the scheduled security scan and `notify-slack.yml` |
+| `.github/workflows/` | `tests.yml` (CI, also called by the release), `release.yml`, `helm_release.yml`, `workflow-hardening.yml`, the scheduled security scan and the daily sweep of leftover scratch environments (`scratch-env-sweep.yml`) |
 | `.github/scripts/` | The scripts the workflows call, tested from `horizon/tests/`. The Slack messages are TypeScript (`slack.ts`, `*-slack.ts`), which Node 24 runs as they are, with their tests and golden previews beside them |
 | `docs/` | `releasing.md` and `image-vulnerability-management.md` |
 | `test_offline_mode/` | A docker-compose end-to-end test of offline mode |
@@ -74,7 +74,11 @@ PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload --port=7000
   with `cargo test --all --locked -- --include-ignored`, as CI runs them.
 - The Helm chart tests in `horizon/tests/test_helm_chart.py` need `helm` on the path and skip
   without it.
-- The image build, `pdp-tester`, `helm_test` and the scans run only in CI.
+- The image build, `pdp-tester`, `helm_test` and the scans run only in CI. `pdp-tester` and
+  `helm_test` each create a scratch Permit environment with the organization secret
+  `PERMITIO_SDK_CI_PROJECT_API_KEY` and delete it when they end; `scratch-env-sweep.yml` lists,
+  and once asked deletes, what a killed run leaves behind
+  ([CONTRIBUTING.md](CONTRIBUTING.md#leftover-scratch-environments)).
 
 ## Rules
 
@@ -114,10 +118,13 @@ PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload --port=7000
   seconds fails) or with the Rust code (`#[cfg(test)]` modules, `watchdog/tests/`). A Slack
   script's tests are the `*.test.ts` beside it. Test behavior, and cover the error paths.
 - **Slack** posts go through `.github/scripts/slack.ts` and a `<message>-slack.ts` script, from a
-  `notify` job whose steps all start with `always()` and whose last step is the "Post that the run
-  failed" fallback (`horizon/tests/test_slack_workflows.py` checks them). The security message
-  posts to `SECURITY_SLACK_WEBHOOK_URL`; everything else to `SLACK_WEBHOOK_URL`. After changing a
-  message, run `node .github/scripts/slack-previews.ts` and review the diff of its golden files.
+  notify job (`notify` or `notify-*`) whose `if:` and steps all start with `always()` and whose
+  last step is the "Post that the run failed" fallback (`horizon/tests/test_slack_workflows.py`
+  checks them). The security message, and where the secret scan's verified secrets are, post to
+  `PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL`; everything else (the release, the redeploy, the
+  gate alerts on `main` and the scratch environment sweep) to `PERMITIO_RND_SLACK_WEBHOOK_URL`.
+  Both are organization secrets. After changing a message, run
+  `node .github/scripts/slack-previews.ts` and review the diff of its golden files.
 - **This repository is public.** Never commit a secret, an internal hostname, the name of a
   private repository or a customer name, and keep them out of commit messages and pull request
   text. Refer to internal work by ticket ID (`PER-1234`).

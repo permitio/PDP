@@ -8,7 +8,8 @@
 //   dependencies (the Python audit, cargo audit, cargo deny, the Dependabot alerts and
 //   pull requests), secrets (gitleaks, TruffleHog, GitHub secret scanning), code and
 //   workflows (GitHub code scanning, zizmor) and the waivers; then the merged findings,
-//   worst first, and the waivers to fix or renew.
+//   worst first, the waivers to fix or renew, and each accepted waiver with its expiry
+//   date and its reason.
 //   - An alert for a CRITICAL or HIGH finding, a gitleaks finding, a verified secret, an
 //     open secret scanning alert, a cargo deny error, a critical, high or error code
 //     scanning alert from a tool with no part of its own, a High zizmor finding, a waiver
@@ -27,9 +28,10 @@
 //
 // Input, through the environment:
 // - SLACK_NOTICE: scan or verified-secrets.
-// - SECURITY_SLACK_WEBHOOK_URL: the incoming webhook, https://hooks.slack.com/services/...
-//   When it is not set, slack.ts's runStep fails the step on a run of the upstream
-//   repository, and skips the post with a notice on a fork's.
+// - PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL: the security channel's incoming webhook,
+//   https://hooks.slack.com/services/..., an organization secret. When it is not set,
+//   slack.ts's runStep fails the step on a run of the upstream repository, and skips the
+//   post with a notice on a fork's.
 // - GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SHA, GITHUB_REF_NAME and
 //   GITHUB_EVENT_NAME come from the runner.
 // - scan, each job's result: RESOLVE_TAGS_RESULT, TRIVY_RESULT, SCOUT_RESULT,
@@ -52,11 +54,16 @@
 //   pull requests and the oldest one's age in days (dependabot-queue.sh).
 // - verified-secrets: LOCATIONS_FILE, which trufflehog-verified.sh writes.
 //
+// Only the Slack message says what the scan found. This repository's Actions logs are
+// public, so no line this script logs names a count, a finding, a secret's type or a link:
+// it logs runStep's fixed lines alone, and slack.ts's errors never quote the message.
+//
 // Exit codes: 0 posted, nothing to post, or no webhook on a fork (a notice); 1 Slack did
-// not take the message, SECURITY_SLACK_WEBHOOK_URL is not a Slack webhook, or it is not
-// set on the upstream repository; 2 an input is missing or invalid. On 1 or 2, for the
-// scan's message the notify job's last step posts that the run failed, without this
-// script; for where the verified secrets are, the scan's message says that post failed.
+// not take the message, PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL is not a Slack webhook,
+// or it is not set on the upstream repository; 2 an input is missing or invalid. On 1 or 2,
+// for the scan's message the notify job's last step posts that the run failed, without
+// this script; for where the verified secrets are, the scan's message says that post
+// failed.
 
 import { readFile } from "node:fs/promises";
 
@@ -86,7 +93,7 @@ import {
   type SlackPayload,
 } from "./slack.ts";
 
-export const SECRET_NAME = "SECURITY_SLACK_WEBHOOK_URL";
+export const SECRET_NAME = "PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL";
 // A Dependabot pull request older than this many days is overdue.
 const DEPENDABOT_OVERDUE_DAYS = 7;
 const MAX_FINDING_LINES = 10;
@@ -95,6 +102,8 @@ const MAX_WAIVER_LINES = 10;
 const MAX_TAG_LINES = 8;
 // The alerts a field lists: those that make the run an alert.
 const MAX_FIELD_LINES = 5;
+// The secret types the secret scanning field names.
+const MAX_SECRET_TYPES = 5;
 // A longer link is shown as its label alone.
 const MAX_URL_CHARS = 500;
 // Of the 2000 characters Slack takes in a field, what a list in it may take: the rest is
@@ -150,11 +159,29 @@ export interface ScanSummary {
   readonly dependabotWaived: number;
 }
 
-export interface Waiver {
+interface WaiverBase {
   readonly id: string;
   readonly where: string;
+  /** Why it is waived: its `.trivyignore.yaml` statement, or its `.cargo/audit.toml` comment. */
+  readonly reason: string;
+}
+
+/**
+ * A waiver the waiver check accepts: it has a reason and an expiry date that has not passed,
+ * and no problem the check reports is about it.
+ */
+export interface AcceptedWaiver extends WaiverBase {
+  readonly accepted: true;
+  readonly expires: string;
+}
+
+/** A waiver with a problem, which the report's `errors` describe. */
+export interface UnacceptedWaiver extends WaiverBase {
+  readonly accepted: false;
   readonly expires: string | null;
 }
+
+export type Waiver = AcceptedWaiver | UnacceptedWaiver;
 
 export interface ExpiringWaiver {
   readonly id: string;
@@ -165,8 +192,9 @@ export interface ExpiringWaiver {
 
 /** What `check_waiver_parity.py --json` writes. */
 export interface WaiverReport {
+  /** Every waiver in `.trivyignore.yaml` and `.cargo/audit.toml`, broken ones included. */
   readonly waivers: readonly Waiver[];
-  /** Expired, stale or unmatched waivers: the waiver files do not agree. */
+  /** Expired, undated, unexplained or unmatched waivers: the waiver files do not agree. */
   readonly errors: readonly string[];
   readonly expiring: readonly ExpiringWaiver[];
   readonly warnDays: number;
@@ -201,10 +229,10 @@ export interface CodeScanningAlert {
 
 const VALIDITIES = ["active", "unknown", "inactive"] as const;
 
+/** An open alert, without its link: the message links the list of them on GitHub. */
 export interface SecretScanningAlert {
   readonly type: string;
   readonly validity: (typeof VALIDITIES)[number];
-  readonly url: string;
 }
 
 const ZIZMOR_SEVERITIES = ["High", "Medium", "Low", "Informational", "Unknown"] as const;
@@ -376,20 +404,31 @@ function parseScanSummary(value: unknown): ScanSummary {
   };
 }
 
+/** One of the report's waivers; an accepted one must have an expiry date and a reason. */
+function parseWaiver(value: unknown, index: number): Waiver {
+  const what = `waivers[${index}]`;
+  const item = object(value, what);
+  const base = {
+    id: string(item, "id", what),
+    where: string(item, "where", what),
+    reason: string(item, "reason", what),
+  };
+  const expires = stringOrNull(item, "expires", what);
+  if (!flag(item, "accepted", what)) {
+    return { ...base, accepted: false, expires };
+  }
+  if (expires === null || base.reason.trim() === "") {
+    throw new InputError(`${what} is accepted without an expiry date and a reason.`);
+  }
+  return { ...base, accepted: true, expires };
+}
+
 /** The report `check_waiver_parity.py --json` writes. */
 function parseWaiverReport(value: unknown): WaiverReport {
   const what = "The waiver report";
   const report = object(value, what);
   return {
-    waivers: list(report, "waivers", what).map((entry, index) => {
-      const where = `waivers[${index}]`;
-      const item = object(entry, where);
-      return {
-        id: string(item, "id", where),
-        where: string(item, "where", where),
-        expires: stringOrNull(item, "expires", where),
-      };
-    }),
+    waivers: list(report, "waivers", what).map(parseWaiver),
     errors: strings(report, "errors", what),
     expiring: list(report, "expiring", what).map((entry, index) => {
       const where = `expiring[${index}]`;
@@ -430,19 +469,18 @@ function parseCodeScanning(value: unknown): readonly CodeScanningAlert[] {
   return list(object(value, what), "alerts", what).map((entry, index) => {
     const where = `alerts[${index}]`;
     const item = object(entry, where);
+    // GitHub gives a rule with no severity as null or as "none".
+    const unrated = item["severity"] === null || item["severity"] === "none";
     return {
       tool: string(item, "tool", where),
-      severity:
-        item["severity"] === null
-          ? null
-          : oneOf(item, "severity", where, CODE_SCANNING_SEVERITIES),
+      severity: unrated ? null : oneOf(item, "severity", where, CODE_SCANNING_SEVERITIES),
       rule: string(item, "rule", where),
       url: string(item, "url", where),
     };
   });
 }
 
-/** The open secret scanning alerts, fetched without the secrets. */
+/** The open secret scanning alerts, fetched without the secrets; each one's link is not read. */
 function parseSecretScanning(value: unknown): readonly SecretScanningAlert[] {
   const what = "The secret scanning report";
   return list(object(value, what), "alerts", what).map((entry, index) => {
@@ -451,7 +489,6 @@ function parseSecretScanning(value: unknown): readonly SecretScanningAlert[] {
     return {
       type: string(item, "type", where),
       validity: oneOf(item, "validity", where, VALIDITIES),
-      url: string(item, "url", where),
     };
   });
 }
@@ -746,7 +783,8 @@ function pythonAuditPart(run: ScanRun): Part {
       name: "Python audit",
       scanned: "",
       jobs: [["Python audit", run.jobs.pythonAudit]],
-      label: (source) => `${escapeMrkdwn(source.name, 40)} on ${escapeMrkdwn(source.scope, 60)}`,
+      // A code span keeps a path as written: `test_offline_mode/requirements.txt`.
+      label: (source) => `${escapeMrkdwn(source.name, 40)} on ${codeSpan(source.scope, 60)}`,
       maxLines: MAX_FIELD_LINES,
     },
     NO_EXTRA,
@@ -926,8 +964,9 @@ const NOT_SCANNED: Readonly<Record<JobResult, string>> = {
 };
 
 /**
- * The scan step sets the finding count; only the upload to code scanning runs after it,
- * so a job that failed with a count is an upload that did not finish.
+ * Only the count leaves the gitleaks job, which uploads nothing to code scanning: where each
+ * finding is stays with whoever runs gitleaks in a clone, as this repository's logs and
+ * artifacts are public.
  */
 function gitleaksPart(run: ScanRun): Part {
   const { result, findings: found } = run.gitleaks;
@@ -944,15 +983,12 @@ function gitleaksPart(run: ScanRun): Part {
   const lines = [
     found === 0
       ? "No finding in the history."
-      : `${plural(found, "finding", "findings")} in the history, in code scanning to review.`,
+      : `${plural(found, "finding", "findings")} in the history. Run ` +
+        "`gitleaks git --redact -v` in a clone to see where.",
   ];
-  const problem =
-    result === "success" ? null : "a gitleaks upload to code scanning that did not finish";
+  const problem = result === "success" ? null : `a gitleaks job that ${ended(result)}`;
   if (problem !== null) {
-    lines.push(
-      `The upload to code scanning did not finish (the job ${ended(result)}), so its ` +
-        "alerts are not up to date.",
-    );
+    lines.push(`The job ${ended(result)} after counting; the run's log says why.`);
     alerts.push(problem);
   }
   return { ...part, level: levelOf({ found: found > 0, problem, noticed: false }), lines, alerts };
@@ -998,24 +1034,33 @@ function trufflehogPart(run: ScanRun): Part {
   };
 }
 
+/** Each type once, in the order the alerts give them: "A, B and C", or "A, …, E and 2 more". */
+function secretTypes(alerts: readonly SecretScanningAlert[]): string {
+  const types = [...new Set(alerts.map((alert) => alert.type))];
+  const named = types.slice(0, MAX_SECRET_TYPES).map((type) => escapeMrkdwn(type, 60));
+  const more = types.length - named.length;
+  if (more > 0) {
+    return `${named.join(", ")} and ${more} more`;
+  }
+  const last = named.pop() ?? "";
+  return named.length === 0 ? last : `${named.join(", ")} and ${last}`;
+}
+
+/** How many alerts are open, how many active, and of which types; GitHub lists each one. */
 function secretScanningPart(run: ScanRun): Part {
+  const alertsUrl = `${run.context.repoUrl}/security/secret-scanning`;
   return reportPart(
     { name: "GitHub secret scanning", scanned: "open alerts", job: run.secretScanning },
     (alerts) => {
       if (alerts.length === 0) {
         return { lines: ["clean"], alerts: [], notices: [] };
       }
-      const byValidity = VALIDITIES.map((validity) => {
-        const found = alerts.filter((alert) => alert.validity === validity).length;
-        return found === 0 ? "" : `${found} ${validity}`;
-      }).filter((text) => text !== "");
-      const listed = alerts.map(
-        (alert) => `• ${linked(alert.url, escapeMrkdwn(alert.type, 80))}, ${alert.validity}`,
-      );
+      const active = alerts.filter((alert) => alert.validity === "active").length;
       return {
         lines: [
-          `${plural(alerts.length, "open alert", "open alerts")}: ${byValidity.join(", ")}.`,
-          fitField(listed, MAX_FIELD_LINES),
+          `${plural(alerts.length, "open alert", "open alerts")}, ` +
+            `${active === 0 ? "none" : active} active: ${sentence(secretTypes(alerts))}`,
+          `${linked(alertsUrl, "Secret scanning")} lists each one.`,
         ],
         alerts: [
           plural(alerts.length, "open secret scanning alert", "open secret scanning alerts"),
@@ -1027,8 +1072,9 @@ function secretScanningPart(run: ScanRun): Part {
 }
 
 // The tools that upload their SARIF to code scanning but have a part of their own, which
-// reports their findings with the waivers applied; as GitHub names them, in lower case.
-const TOOLS_WITH_A_PART = ["trivy", "docker scout", "gitleaks"];
+// reports their findings with the waivers applied: GitHub names them `Trivy` and
+// `Docker Scout`, compared here trimmed and in lower case. gitleaks uploads nothing.
+const TOOLS_WITH_A_PART = ["trivy", "docker scout"];
 const RAISING_CODE_SCANNING: readonly (CodeScanningSeverity | null)[] = [
   "critical",
   "high",
@@ -1074,8 +1120,7 @@ function codeScanningPart(run: ScanRun): Part {
       ];
       if (fromParts > 0) {
         lines.push(
-          `${fromParts} of them from Trivy, Docker Scout or gitleaks, which their own parts ` +
-            "report.",
+          `${fromParts} of them from Trivy or Docker Scout, which their own parts report.`,
         );
       }
       if (raising.length > 0) {
@@ -1139,6 +1184,22 @@ function zizmorPart(run: ScanRun): Part {
   );
 }
 
+/** A waiver's id and file, which together tell it from every other. */
+function waiverKey(waiver: { readonly id: string; readonly where: string }): string {
+  return JSON.stringify([waiver.where, waiver.id]);
+}
+
+/**
+ * The waivers the waiver check accepts that do not expire soon, in the order it lists them
+ * (soonest expiry first). An expiring one is listed with the waivers to fix or renew instead.
+ */
+function acceptedWaivers(report: WaiverReport): AcceptedWaiver[] {
+  const expiring = new Set(report.expiring.map(waiverKey));
+  return report.waivers.filter(
+    (waiver): waiver is AcceptedWaiver => waiver.accepted && !expiring.has(waiverKey(waiver)),
+  );
+}
+
 function waiversPart(run: ScanRun): Part {
   const report = run.waivers;
   const part = { name: "Waiver check", scanned: "" };
@@ -1161,18 +1222,23 @@ function waiversPart(run: ScanRun): Part {
     };
   }
   const { waivers, errors, expiring, warnDays } = report.value;
+  const accepted = acceptedWaivers(report.value).length;
   const within = `within ${plural(warnDays, "day", "days")}`;
-  const soon = expiring.length === 0 ? "" : `, ${expiring.length} expiring ${within}`;
-  const accepted =
-    waivers.length === 0 ? "No waiver" : `${plural(waivers.length, "waiver", "waivers")} accepted`;
-  const lines = [`${accepted}${soon}.`];
+  let first = "No waiver";
+  if (accepted > 0) {
+    const soon = expiring.length === 0 ? "" : `, ${expiring.length} expiring ${within}`;
+    first = `${plural(accepted, "waiver", "waivers")} accepted${soon}`;
+  } else if (expiring.length > 0) {
+    first = `${plural(expiring.length, "waiver", "waivers")} expiring ${within}`;
+  } else if (waivers.length > 0) {
+    first = "No waiver accepted";
+  }
+  const lines = [`${first}.`];
   if (errors.length > 0) {
     lines.push(`${plural(errors.length, "problem", "problems")}, listed below.`);
   }
   const notices = [
-    ...(waivers.length > 0
-      ? [plural(waivers.length, "accepted waiver", "accepted waivers")]
-      : []),
+    ...(accepted > 0 ? [plural(accepted, "accepted waiver", "accepted waivers")] : []),
     ...(expiring.length > 0
       ? [`${plural(expiring.length, "waiver", "waivers")} expiring ${within}`]
       : []),
@@ -1310,6 +1376,15 @@ function findingsSections(summary: Report<ScanSummary>, runUrl: string): Block[]
   return [section(`${title}\n${fitLines(findings.map(findingLine), MAX_FINDING_LINES)}`)];
 }
 
+/** One line per accepted waiver: the id, the date it ends, the file it is in, and why. */
+function acceptedWaiverLines(report: WaiverReport): string[] {
+  return acceptedWaivers(report).map(
+    (waiver) =>
+      `• ${codeSpan(waiver.id, 60)} until ${escapeMrkdwn(waiver.expires, 30)}, ` +
+      `in ${codeSpan(waiver.where, 80)} — ${escapeMrkdwn(waiver.reason, 160)}`,
+  );
+}
+
 function waiverSections(report: Report<WaiverReport>): Block[] {
   if (report.state !== "read") {
     return [];
@@ -1325,10 +1400,15 @@ function waiverSections(report: Report<WaiverReport>): Block[] {
       );
     }),
   ];
-  if (lines.length === 0) {
-    return [];
+  const blocks: Block[] = [];
+  if (lines.length > 0) {
+    blocks.push(section(`*Waivers to fix or renew*\n${fitLines(lines, MAX_WAIVER_LINES)}`));
   }
-  return [section(`*Waivers to fix or renew*\n${fitLines(lines, MAX_WAIVER_LINES)}`)];
+  const accepted = acceptedWaiverLines(report.value);
+  if (accepted.length > 0) {
+    blocks.push(section(`*Accepted waivers*\n${fitLines(accepted, MAX_WAIVER_LINES)}`));
+  }
+  return blocks;
 }
 
 export type Level = "alert" | "notice";

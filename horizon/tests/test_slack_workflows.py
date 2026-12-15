@@ -1,12 +1,12 @@
 """The rules every Slack post in the workflows follows (repo standard NOTIF-2).
 
-The security scan and the release post through a TypeScript script in .github/scripts
-(`node .github/scripts/<message>-slack.ts`), from a `notify` job that runs whatever ended
-before it. The job's last step, "Post that the run failed", is bash that posts with curl when
-the script's post did not succeed; it is the same in every notify job, and these tests run it
-with a stand-in curl. The gate alerts on main and the production redeploy's notice keep their
-reusable notifier, notify-slack.yml (NOTIF-3 and NOTIF-5 keep an existing alert as it is),
-which is the one Slack action left.
+The security scan, the release, the production redeploy and the sweep of leftover scratch
+environments post through a TypeScript script in .github/scripts
+(`node .github/scripts/<message>-slack.ts`), from a notify job (`notify` or `notify-*`) that runs
+whatever ended before it. The job's last step, "Post that the run
+failed", is bash that posts with curl when the script's post did not succeed; it is the same in
+every notify job, and these tests run it with a stand-in curl. The gate alerts on main post the
+same way, through gate-alert-slack.ts. No step posts with the Slack action.
 """
 
 import json
@@ -26,16 +26,35 @@ STRICT_BASH = ("--noprofile", "--norc", "-euo", "pipefail")
 
 SLACK_ACTION = "slackapi/slack-github-action@"
 # The Slack scripts (.github/scripts/slack.ts) exit 1 when Slack refuses a post.
-SLACK_SCRIPT = re.compile(r"\bnode \.github/scripts/[\w-]+-slack\.ts\b")
-# The one step that still posts with the Slack action: the reusable notifier the gate alerts on
-# main and the redeploy's notice call.
-SLACK_ACTION_EXCEPTIONS = {"notify-slack.yml: notify: Send Slack notification"}
-
-# Every `notify` job whose post is a Slack script, and the secret it posts with (NOTIF-6).
+SLACK_SCRIPT = re.compile(r"\bnode \.github/scripts/(?P<script>[\w-]+-slack\.ts)\b")
+# Every notify job (`notify` or `notify-*`) whose post is a Slack script, by workflow file and
+# job, and the secret it posts with (NOTIF-6).
 NOTIFY_JOBS = {
-    "scheduled-security-scan.yml": "SECURITY_SLACK_WEBHOOK_URL",
-    "release.yml": "SLACK_WEBHOOK_URL",
+    ("scheduled-security-scan.yml", "notify"): "PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL",
+    ("release.yml", "notify"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
+    ("release.yml", "notify-deploy"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
+    ("tests.yml", "notify-gate-failure"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
+    ("tests.yml", "notify-ci-failure"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
+    ("workflow-hardening.yml", "notify-hardening-failure"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
+    ("scratch-env-sweep.yml", "notify"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
 }
+NOTIFY_JOB = re.compile(r"notify(?:-[\w-]+)?")
+# Each Slack script and the secret every step that runs it posts with (NOTIF-6): the security
+# channel's for the security message and for where verified secrets are, R&D's for the rest.
+SCRIPT_SECRETS = {
+    "security-slack.ts": "PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL",
+    "release-slack.ts": "PERMITIO_RND_SLACK_WEBHOOK_URL",
+    "deploy-slack.ts": "PERMITIO_RND_SLACK_WEBHOOK_URL",
+    "gate-alert-slack.ts": "PERMITIO_RND_SLACK_WEBHOOK_URL",
+    "scratch-env-sweep-slack.ts": "PERMITIO_RND_SLACK_WEBHOOK_URL",
+}
+# The message security-slack.ts posts (SLACK_NOTICE) from each step that runs it.
+SECURITY_NOTICES = {
+    ("scheduled-security-scan.yml", "trufflehog"): "verified-secrets",
+    ("scheduled-security-scan.yml", "notify"): "scan",
+}
+SCRIPTS = REPO_ROOT / ".github" / "scripts"
+SCRIPT_SECRET_NAME = re.compile(r'^export const SECRET_NAME = "(\w+)";$', re.MULTILINE)
 RUN_FAILED = "Post that the run failed"
 SLACK_HOOK = "https://hooks.slack.com/services/T000/B000/planted"
 UPSTREAM = "permitio/PDP"
@@ -75,23 +94,26 @@ def _workflow_files() -> list[Path]:
     return sorted(WORKFLOWS.glob("*.y*ml"))
 
 
-def _slack_notify_jobs() -> dict[str, dict[str, Any]]:
-    """The `notify` job of each workflow whose post is a Slack script, by workflow file."""
-    found: dict[str, dict[str, Any]] = {}
+def _slack_notify_jobs() -> dict[tuple[str, str], dict[str, Any]]:
+    """Each notify job whose post is a Slack script, by workflow file and job."""
+    found: dict[tuple[str, str], dict[str, Any]] = {}
     for path in _workflow_files():
-        job = _jobs(path).get("notify")
-        if job is None:
-            continue
-        if any(SLACK_SCRIPT.search(str(step.get("run", ""))) for step in job["steps"]):
-            found[path.name] = job
+        for job_id, job in _jobs(path).items():
+            if NOTIFY_JOB.fullmatch(job_id) is None:
+                continue
+            steps = job.get("steps") or []
+            if any(SLACK_SCRIPT.search(str(step.get("run", ""))) for step in steps):
+                found[(path.name, job_id)] = job
     return found
 
 
-def _run_failed_step(workflow_file: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The notify job of `workflow_file` and its step that posts that the run failed."""
-    job = _jobs(WORKFLOWS / workflow_file)["notify"]
+def _run_failed_step(
+    workflow_file: str, job_id: str = "notify"
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The notify job `job_id` of `workflow_file` and its step that posts that the run failed."""
+    job = _jobs(WORKFLOWS / workflow_file)[job_id]
     steps = [step for step in job["steps"] if step.get("name") == RUN_FAILED]
-    assert len(steps) == 1, f"{workflow_file}: expected one {RUN_FAILED!r} step"
+    assert len(steps) == 1, f"{workflow_file}: {job_id}: expected one {RUN_FAILED!r} step"
     return job, steps[0]
 
 
@@ -112,9 +134,10 @@ def test_every_slack_post_is_a_script_that_fails_its_job_when_slack_rejects_it()
                     assert "continue-on-error" not in step, where
                     assert "continue-on-error" not in job, where
                     scripts.append(where)
-    assert actions == SLACK_ACTION_EXCEPTIONS
-    # The security message, where verified secrets are, and the release's outcome.
-    assert len(scripts) >= 3, f"expected at least 3 Slack scripts in the workflows: {scripts}"
+    assert actions == set(), "post through a *-slack.ts script, not the Slack action"
+    # The security message, where verified secrets are, the release's outcome, the
+    # redeploy's, the three gate alerts on main, and the scratch environment sweep's result.
+    assert len(scripts) >= 8, f"expected at least 8 Slack scripts in the workflows: {scripts}"
 
 
 def test_every_slack_notify_job_runs_after_anything_and_says_when_it_did_not_post() -> None:
@@ -139,6 +162,51 @@ def test_every_slack_notify_job_runs_after_anything_and_says_when_it_did_not_pos
         secret = step["env"]["SECRET_NAME"]
         assert secret == NOTIFY_JOBS[name], name
         assert step["env"]["WEBHOOK"] == post["env"][secret] == f"${{{{ secrets.{secret} }}}}"
+
+
+def test_no_job_needs_a_slack_notify_job() -> None:
+    """A notify job comes last and gates nothing, so a post that fails cannot stop a release."""
+    notify_jobs = _slack_notify_jobs()
+    for path in _workflow_files():
+        for job_id, job in _jobs(path).items():
+            needs = job.get("needs") or []
+            for needed in [needs] if isinstance(needs, str) else needs:
+                assert (path.name, needed) not in notify_jobs, f"{path.name}: {job_id}: {needed}"
+
+
+def test_every_slack_script_step_posts_with_its_messages_secret_and_nothing_else() -> None:
+    """Each step that runs a Slack script holds one secret: its channel's webhook, by name.
+
+    That covers the steps outside a notify job too, such as the one that posts where the
+    verified secrets are, which belongs in the security channel like the security message.
+    """
+    scripts: set[str] = set()
+    notices: dict[tuple[str, str], str | None] = {}
+    for path in _workflow_files():
+        for job_id, job in _jobs(path).items():
+            for step in job.get("steps") or []:
+                match = SLACK_SCRIPT.search(str(step.get("run", "")))
+                if match is None:
+                    continue
+                where = f"{path.name}: {job_id}: {step.get('name')}"
+                script = match["script"]
+                assert script in SCRIPT_SECRETS, f"{where}: add {script} to SCRIPT_SECRETS"
+                secret = SCRIPT_SECRETS[script]
+                env = step.get("env") or {}
+                held = {name: value for name, value in env.items() if "secrets." in str(value)}
+                assert held == {secret: f"${{{{ secrets.{secret} }}}}"}, where
+                scripts.add(script)
+                if script == "security-slack.ts":
+                    notices[(path.name, job_id)] = env.get("SLACK_NOTICE")
+    assert scripts == set(SCRIPT_SECRETS), "SCRIPT_SECRETS names a script no workflow runs"
+    assert notices == SECURITY_NOTICES
+
+
+@pytest.mark.parametrize(("script", "secret"), sorted(SCRIPT_SECRETS.items()))
+def test_every_slack_script_reads_the_secret_its_steps_pass(script: str, secret: str) -> None:
+    """The script reads the variable named after its secret, so an error names the secret."""
+    source = (SCRIPTS / script).read_text(encoding="utf-8")
+    assert SCRIPT_SECRET_NAME.findall(source) == [secret], script
 
 
 # A step's `if:` that starts with always(), alone or before the step's own gate.
@@ -189,9 +257,9 @@ def test_runs_whatever_came_before_needs_always_first(step: dict[str, Any]) -> N
 class RunFailedPost:
     """Runs a workflow's step that posts that the run failed, with a stand-in curl."""
 
-    def __init__(self, tmp_path: Path, workflow_file: str) -> None:
+    def __init__(self, tmp_path: Path, workflow_file: str, job_id: str) -> None:
         self.tmp_path = tmp_path
-        _, self.step = _run_failed_step(workflow_file)
+        _, self.step = _run_failed_step(workflow_file, job_id)
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
         curl = bin_dir / "curl"
@@ -235,10 +303,13 @@ class RunFailedPost:
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
 
 
-@pytest.fixture(params=sorted(NOTIFY_JOBS))
+@pytest.fixture(
+    params=sorted(NOTIFY_JOBS), ids=[f"{file}:{job}" for file, job in sorted(NOTIFY_JOBS)]
+)
 def run_failed(request: pytest.FixtureRequest, tmp_path: Path) -> RunFailedPost:
     """The fallback step of each notify job."""
-    return RunFailedPost(tmp_path, request.param)
+    workflow_file, job_id = request.param
+    return RunFailedPost(tmp_path, workflow_file, job_id)
 
 
 def test_the_run_failed_post_sends_the_title_detail_and_run_link(

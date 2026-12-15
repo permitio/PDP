@@ -11,6 +11,12 @@
       "severity": "critical",
       "rule": "CVE-2026-51001",
       "url": "https://github.com/permitio/PDP/security/code-scanning/42"
+    },
+    {
+      "tool": "Docker Scout",
+      "severity": "critical",
+      "rule": "CVE-2026-51001",
+      "url": "https://github.com/permitio/PDP/security/code-scanning/43"
     }
   ]
 }

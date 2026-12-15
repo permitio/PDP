@@ -1,18 +1,22 @@
 {
   "waivers": [
     {
-      "id": "CVE-2026-30002",
+      "id": "CVE-2026-30003",
       "where": ".trivyignore.yaml",
-      "expires": "2027-06-30"
+      "expires": "2026-12-01",
+      "accepted": false,
+      "reason": "The affected parser is never fed untrusted input."
     },
     {
       "id": "CVE-2026-30002",
-      "where": ".docker/scout/pdp-v2.vex.json",
-      "expires": null
+      "where": ".trivyignore.yaml",
+      "expires": "2027-06-30",
+      "accepted": true,
+      "reason": "Only a build tool uses the affected module, and the image does not ship it."
     }
   ],
   "errors": [
-    "CVE-2026-30003 in .trivyignore.yaml expired on 2026-12-01"
+    "CVE-2026-30003 in .trivyignore.yaml expired on 2026-12-01. Re-check whether the fix is reachable now, then push the date out or delete the waiver."
   ],
   "expiring": [],
   "warn_days": 30

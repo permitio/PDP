@@ -416,12 +416,8 @@ def test_secret_scanning_alerts_are_read_without_the_secrets(tmp_path: Path) -> 
     assert "must never be saved" not in saved
     assert json.loads(saved) == {
         "alerts": [
-            {
-                "type": "Slack Incoming Webhook URL",
-                "validity": "active",
-                "url": f"https://github.com/{REPO}/security/secret-scanning/3",
-            },
-            {"type": "custom_pattern", "validity": "unknown", "url": ""},
+            {"type": "Slack Incoming Webhook URL", "validity": "active"},
+            {"type": "custom_pattern", "validity": "unknown"},
         ]
     }
     assert gh_args.read_text(encoding="utf-8").splitlines() == [

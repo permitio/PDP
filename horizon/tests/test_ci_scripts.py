@@ -1742,8 +1742,20 @@ def test_json_lists_every_waiver_and_those_expiring_soon(tmp_path: Path) -> None
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(out.read_text(encoding="utf-8")) == {
         "waivers": [
-            {"id": "RUSTSEC-2026-0001", "where": ".cargo/audit.toml", "expires": "2026-10-20"},
-            {"id": "CVE-2026-1", "where": ".trivyignore.yaml", "expires": "2030-01-01"},
+            {
+                "id": "RUSTSEC-2026-0001",
+                "where": ".cargo/audit.toml",
+                "expires": "2026-10-20",
+                "accepted": True,
+                "reason": "needs feature x",
+            },
+            {
+                "id": "CVE-2026-1",
+                "where": ".trivyignore.yaml",
+                "expires": "2030-01-01",
+                "accepted": True,
+                "reason": "not reachable",
+            },
         ],
         "errors": [],
         "expiring": [
@@ -1767,20 +1779,75 @@ def test_json_carries_the_problems_and_still_exits_zero(tmp_path: Path) -> None:
     report = json.loads(out.read_text(encoding="utf-8"))
     [error] = report["errors"]
     assert "CVE-2026-1" in error
+    [waiver] = report["waivers"]
+    assert (waiver["accepted"], waiver["reason"]) == (False, "not reachable")
     assert report["expiring"] == []
     assert report["warn_days"] == 0
 
 
-def test_parity_break_names_the_cve_and_the_file_to_fix():
-    errors = parity.parity_errors({"CVE-A"}, {"CVE-A", "CVE-B"})
-    assert len(errors) == 1
-    assert "CVE-B" in errors[0]
-    assert ".trivyignore.yaml" in errors[0]
+def test_json_accepts_only_the_waivers_no_problem_is_about(tmp_path: Path) -> None:
+    """`--json` accepts a waiver only when no problem is about it, whatever names the others."""
+    later = date(2030, 1, 1)
+    entries = [
+        {"id": "CVE-2026-1", "statement": "not reachable", "expired_at": later},
+        {"id": "CVE-2026-2", "expired_at": later},
+        {"id": "CVE-2026-3", "statement": "expired", "expired_at": date(2026, 9, 1)},
+        {"id": "CVE-2026-4", "statement": "undated"},
+        {"id": "CVE-2026-5", "statement": "not in the VEX doc", "expired_at": later},
+        {"id": "CVE-2026-6", "statement": "one GHSA", "expired_at": later, "ghsa": GHSA_1},
+        {"id": "CVE-2026-7", "statement": "the same GHSA", "expired_at": later, "ghsa": GHSA_1},
+        {"id": "CVE-2026-8", "statement": "not allowed", "expired_at": later, "ghsa": GHSA_2},
+    ]
+    _write(tmp_path / parity.TRIVYIGNORE, yaml.safe_dump({"vulnerabilities": entries}))
+    (tmp_path / parity.VEX).parent.mkdir(parents=True)
+    vex_only = "CVE-2026-9"
+    vex_ids = [entry["id"] for entry in entries if entry["id"] != "CVE-2026-5"] + [vex_only]
+    statements = [{"vulnerability": {"name": cve}} for cve in vex_ids]
+    _write(tmp_path / parity.VEX, {"statements": statements})
+    (tmp_path / parity.WORKFLOW).parent.mkdir(parents=True)
+    allowed_only = "GHSA-gggg-hhhh-jjjj"
+    _write(tmp_path / parity.WORKFLOW, _review_workflow(f"{GHSA_1}, {allowed_only}"))
+    _cargo_audit(
+        tmp_path,
+        ['"RUSTSEC-2026-0001",  # needs feature x; expires 2030-01-01', '"RUSTSEC-2026-0002",'],
+    )
+    out = tmp_path / "waivers.json"
+    result = _run_parity("--root", str(tmp_path), "--today", "2026-10-01", "--json", str(out))
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(out.read_text(encoding="utf-8"))
+    accepted = {waiver["id"]: waiver["accepted"] for waiver in report["waivers"]}
+    assert accepted == {
+        "CVE-2026-1": True,
+        "CVE-2026-2": False,
+        "CVE-2026-3": False,
+        "CVE-2026-4": False,
+        "CVE-2026-5": False,
+        "CVE-2026-6": False,
+        "CVE-2026-7": False,
+        "CVE-2026-8": False,
+        "RUSTSEC-2026-0001": True,
+        "RUSTSEC-2026-0002": False,
+    }
+    # The VEX-only id and the GHSA only `allow-ghsas` allows are problems about no waiver.
+    assert len(report["errors"]) == 9
+    assert any(error.startswith(vex_only) for error in report["errors"])
+    assert any(error.startswith(allowed_only) for error in report["errors"])
+    reasons = {waiver["id"]: waiver["reason"] for waiver in report["waivers"]}
+    assert (reasons["CVE-2026-1"], reasons["CVE-2026-2"]) == ("not reachable", "")
+    assert reasons["RUSTSEC-2026-0001"] == "needs feature x"
 
-    errors = parity.parity_errors({"CVE-A", "CVE-C"}, {"CVE-A"})
-    assert len(errors) == 1
-    assert "CVE-C" in errors[0]
-    assert "pdp-v2.vex.json" in errors[0]
+
+def test_parity_break_names_the_cve_and_the_file_to_fix():
+    [problem] = parity.parity_errors({"CVE-A"}, {"CVE-A", "CVE-B"})
+    assert "CVE-B" in problem.message
+    assert ".trivyignore.yaml" in problem.message
+    # CVE-B is in the VEX doc alone, so the problem is about no listed waiver.
+    assert problem.waivers == frozenset()
+
+    [problem] = parity.parity_errors({"CVE-A", "CVE-C"}, {"CVE-A"})
+    assert "CVE-C" in problem.message
+    assert "pdp-v2.vex.json" in problem.message
+    assert problem.waivers == {("CVE-C", parity.TRIVYIGNORE)}
 
 
 def test_expired_undated_and_unexplained_waivers_are_errors() -> None:
@@ -1792,7 +1859,8 @@ def test_expired_undated_and_unexplained_waivers_are_errors() -> None:
         _waiver("CVE-C", today, reason=""),
         _waiver("RUSTSEC-2026-0001", None, reason="", where=parity.CARGO_AUDIT),
     ]
-    errors = parity.waiver_errors(waivers, today)
+    problems = parity.waiver_errors(waivers, today)
+    errors = [problem.message for problem in problems]
     assert len(errors) == 4
     assert any("CVE-A" in e and "expired on 2026-09-15" in e for e in errors)
     assert any("CVE-B" in e and "has no expiry date" in e and "`expired_at:" in e for e in errors)
@@ -1801,6 +1869,10 @@ def test_expired_undated_and_unexplained_waivers_are_errors() -> None:
         "RUSTSEC-2026-0001 in .cargo/audit.toml has no reason and no expiry date" in e
         for e in errors
     )
+    # Each is about the one waiver it names.
+    assert {problem.message.split()[0]: problem.waivers for problem in problems} == {
+        waiver.id: {waiver.key} for waiver in waivers
+    }
     assert parity.waiver_errors([_waiver("CVE-A", today)], today) == []
 
 
@@ -1840,6 +1912,15 @@ def test_loaders_reject_malformed_waiver_files(tmp_path):
     with pytest.raises(SystemExit, match="is not a GHSA id"):
         parity.load_trivyignore(bad_ghsa)
 
+    twice = _write(
+        tmp_path / "twice.yaml",
+        "vulnerabilities:\n"
+        "  - id: CVE-A\n"
+        "  - id: CVE-A\n    statement: fine\n    expired_at: 2030-01-31\n",
+    )
+    with pytest.raises(SystemExit, match="lists CVE-A more than once"):
+        parity.load_trivyignore(twice)
+
     with pytest.raises(SystemExit, match="does not exist"):
         parity.load_vex(tmp_path / "missing.json")
 
@@ -1876,8 +1957,10 @@ def test_one_ghsa_on_two_trivy_entries_is_an_error() -> None:
         "CVE-A": parity.Waiver("CVE-A", parity.TRIVYIGNORE, "x", None, frozenset({GHSA_1})),
         "CVE-B": parity.Waiver("CVE-B", parity.TRIVYIGNORE, "y", None, frozenset({GHSA_1})),
     }
-    [error] = parity.ghsa_errors(waivers, [GHSA_1])
-    assert f"{GHSA_1} is named by both CVE-A and CVE-B" in error
+    [problem] = parity.ghsa_errors(waivers, [GHSA_1])
+    assert f"{GHSA_1} is named by both CVE-A and CVE-B" in problem.message
+    # Which entry the GHSA belongs to is for a human to say, so neither is accepted.
+    assert problem.waivers == {("CVE-A", parity.TRIVYIGNORE), ("CVE-B", parity.TRIVYIGNORE)}
 
 
 @pytest.mark.parametrize(
@@ -2783,8 +2866,17 @@ def test_docker_scout_checks_the_image_contents_whatever_the_scanners_say() -> N
     [step] = [step for step in scout["steps"] if "check_image_contents.py" in step.get("run", "")]
     assert step["if"] == "${{ !cancelled() }}"
     assert scout["outputs"]["image_contents"] == f"${{{{ steps.{step['id']}.outcome }}}}"
-    summary = jobs["notify-gate-failure"]["with"]["summary"]
-    assert "needs.docker-scout.outputs.image_contents == 'failure'" in summary
+    [post] = [step for step in jobs["notify-gate-failure"]["steps"] if step.get("id") == "post"]
+    assert post["env"]["IMAGE_CONTENTS"] == "${{ needs.docker-scout.outputs.image_contents }}"
+    # The report's counts reach the alert with whether the report was read at all.
+    for name, output in {
+        "SCOUT_PARSE_OK": "parse_ok",
+        "SCOUT_CRITICAL": "critical",
+        "SCOUT_HIGH": "high",
+        "SCOUT_TOTAL": "total",
+    }.items():
+        assert post["env"][name] == f"${{{{ needs.docker-scout.outputs.{output} }}}}"
+        assert output in scout["outputs"]
 
 
 def _workflow_jobs(workflow: str) -> dict[str, Any]:
@@ -2887,6 +2979,7 @@ def test_a_release_job_that_times_out_alerts_once() -> None:
     """A timed-out job ends `cancelled`, which notify reports; the redeploy has its own notice.
 
     notify waits for every job before the redeploy and runs whatever their results.
+    notify-deploy waits for the redeploy, runs whatever its result, and posts it with the tag.
     """
     jobs = _workflow_jobs("release.yml")
     notify = jobs["notify"]
@@ -2899,7 +2992,13 @@ def test_a_release_job_that_times_out_alerts_once() -> None:
         "verify-pdp-release",
     }
     assert "always()" in notify["if"]
-    assert "github.event.release.tag_name" in jobs["notify-deploy"]["with"]["message"]
+    deploy = jobs["notify-deploy"]
+    assert deploy["needs"] == "update-pdp-api-ecs-service"
+    assert "always()" in deploy["if"]
+    assert "needs.update-pdp-api-ecs-service.result != 'skipped'" in deploy["if"]
+    (post,) = [step for step in deploy["steps"] if step.get("id") == "post"]
+    assert post["env"]["DEPLOY_RESULT"] == "${{ needs.update-pdp-api-ecs-service.result }}"
+    assert post["env"]["RELEASE_TAG"] == "${{ github.event.release.tag_name }}"
 
 
 def test_release_yml_keeps_the_account_id_and_the_service_description_out_of_the_log() -> None:

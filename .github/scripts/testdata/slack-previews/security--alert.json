@@ -4,7 +4,7 @@
   "channel": "security",
   "when": "The scan finds HIGH or CRITICAL advisories, a cargo deny error, an open secret, a high CodeQL alert, a High zizmor finding and a broken waiver.",
   "payload": {
-    "text": ":rotating_light: Security alert: the security scan of permitio/PDP (main): 3 HIGH/CRITICAL findings; 1 cargo deny error; 1 open secret scanning alert; 1 code scanning alert at critical, high or error; 1 High zizmor finding; 1 waiver problem; 1 finding below HIGH; 1 other code scanning alert; 1 zizmor finding below High; 2 accepted waivers.",
+    "text": ":rotating_light: Security alert: the security scan of permitio/PDP (main): 3 HIGH/CRITICAL findings; 1 cargo deny error; 3 open secret scanning alerts; 1 code scanning alert at critical, high or error; 1 High zizmor finding; 1 waiver problem; 1 finding below HIGH; 2 other code scanning alerts; 1 zizmor finding below High; 1 accepted waiver.",
     "blocks": [
       {
         "type": "header",
@@ -18,7 +18,7 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "*Security scan*: 3 HIGH/CRITICAL findings; 1 cargo deny error; 1 open secret scanning alert; 1 code scanning alert at critical, high or error; 1 High zizmor finding; 1 waiver problem; 1 finding below HIGH; 1 other code scanning alert; 1 zizmor finding below High; 2 accepted waivers."
+          "text": "*Security scan*: 3 HIGH/CRITICAL findings; 1 cargo deny error; 3 open secret scanning alerts; 1 code scanning alert at critical, high or error; 1 High zizmor finding; 1 waiver problem; 1 finding below HIGH; 2 other code scanning alerts; 1 zizmor finding below High; 1 accepted waiver."
         }
       },
       {
@@ -53,7 +53,7 @@
         "fields": [
           {
             "type": "mrkdwn",
-            "text": ":rotating_light: *Python audit*\nTrivy on uv.lock and requirements files: 1 high\npip-audit on uv.lock: 1 unknown"
+            "text": ":rotating_light: *Python audit*\nTrivy on `uv.lock and requirements files`: 1 high\npip-audit on `uv.lock`: 1 unknown\npip-audit on `test_offline_mode/requirements.txt`: clean"
           },
           {
             "type": "mrkdwn",
@@ -65,7 +65,7 @@
           },
           {
             "type": "mrkdwn",
-            "text": ":rotating_light: *Dependabot alerts*\nopen alerts: 1 high"
+            "text": ":rotating_light: *Dependabot alerts*\nall ecosystems: 1 high"
           },
           {
             "type": "mrkdwn",
@@ -93,7 +93,7 @@
           },
           {
             "type": "mrkdwn",
-            "text": ":rotating_light: *GitHub secret scanning* · open alerts\n1 open alert: 1 active.\n• <https://github.com/permitio/PDP/security/secret-scanning/3|Slack Incoming Webhook URL>, active"
+            "text": ":rotating_light: *GitHub secret scanning* · open alerts\n3 open alerts, 1 active: Slack Incoming Webhook URL and GitHub Personal Access Token.\n<https://github.com/permitio/PDP/security/secret-scanning|Secret scanning> lists each one."
           }
         ]
       },
@@ -109,7 +109,7 @@
         "fields": [
           {
             "type": "mrkdwn",
-            "text": ":rotating_light: *GitHub code scanning* · open alerts, default branch\n2 open alerts: 1 critical, 1 high.\n1 of them from Trivy, Docker Scout or gitleaks, which their own parts report.\n• <https://github.com/permitio/PDP/security/code-scanning/41|py/path-injection> (CodeQL, high)"
+            "text": ":rotating_light: *GitHub code scanning* · open alerts, default branch\n3 open alerts: 2 critical, 1 high.\n2 of them from Trivy or Docker Scout, which their own parts report.\n• <https://github.com/permitio/PDP/security/code-scanning/41|py/path-injection> (CodeQL, high)"
           },
           {
             "type": "mrkdwn",
@@ -129,7 +129,7 @@
         "fields": [
           {
             "type": "mrkdwn",
-            "text": ":rotating_light: *Waiver check*\n2 waivers accepted.\n1 problem, listed below."
+            "text": ":rotating_light: *Waiver check*\n1 waiver accepted.\n1 problem, listed below."
           }
         ]
       },
@@ -144,7 +144,14 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "*Waivers to fix or renew*\n:x: CVE-2026-30003 in .trivyignore.yaml expired on 2026-12-01"
+          "text": "*Waivers to fix or renew*\n:x: CVE-2026-30003 in .trivyignore.yaml expired on 2026-12-01. Re-check whether the fix is reachable now, then push the date out or delete the waiver."
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Accepted waivers*\n• `CVE-2026-30002` until 2027-06-30, in `.trivyignore.yaml` — Only a build tool uses the affected module, and the image does not ship it."
         }
       },
       {

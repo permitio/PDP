@@ -1,0 +1,44 @@
+{
+  "message": "gate-alert",
+  "case": "image-scan-incomplete",
+  "channel": "rnd",
+  "when": "The image gate ran past its time limit before its report was read, so the scan did not complete.",
+  "payload": {
+    "text": ":rotating_light: Image gate was cancelled on main in permitio/PDP: `docker-scout` was cancelled.",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": ":rotating_light: Image gate was cancelled on main",
+          "emoji": true
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*permitio/PDP*: `docker-scout` was cancelled. A job that hits its time limit ends cancelled."
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*The image scan did not complete*: its report was not produced or could not be read. That is not a clean image; the run's log says which scanner stopped."
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Branch `main` · Commit <https://github.com/permitio/PDP/commit/0123456789abcdef0123456789abcdef01234567|0123456> · <https://github.com/permitio/PDP/actions/runs/42|View the run>"
+          }
+        ]
+      }
+    ],
+    "unfurl_links": false,
+    "unfurl_media": false
+  }
+}

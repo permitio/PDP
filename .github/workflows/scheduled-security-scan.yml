@@ -1,5 +1,5 @@
 # The scheduled security scan, reporting through one Slack message to the security channel
-# (SECURITY_SLACK_WEBHOOK_URL), with a part per scanner:
+# (PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL), with a part per scanner:
 #   - Trivy and Docker Scout over the PUBLISHED pdp-v2 tags;
 #   - Trivy and pip-audit over uv.lock and the requirements files (python-audit);
 #   - cargo audit and cargo deny over main's Cargo.lock;
@@ -653,7 +653,8 @@ jobs:
         env:
           SLACK_NOTICE: verified-secrets
           LOCATIONS_FILE: ${{ runner.temp }}/trufflehog-locations.txt
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
+          PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL:
+            ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
         run: node .github/scripts/security-slack.ts
 
   # zizmor over every workflow, with its online audits, so an advisory published against an
@@ -701,11 +702,12 @@ jobs:
           path: zizmor.json
           retention-days: 30
 
-  # ONE message for the whole run, to SECURITY_SLACK_WEBHOOK_URL, with a part per scanner
-  # (.github/scripts/security-slack.ts). Each scanner hands over its report as an artifact;
-  # the GitHub code scanning and secret scanning alerts are read here, into RUNNER_TEMP,
-  # because this repository's artifacts and logs are public. Every step runs whatever ended
-  # before it, and the last one posts that the run failed when the message did not go out.
+  # ONE message for the whole run, to PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL, with a part
+  # per scanner (.github/scripts/security-slack.ts). Each scanner hands over its report as an
+  # artifact; the GitHub code scanning and secret scanning alerts are read here, into
+  # RUNNER_TEMP, because this repository's artifacts and logs are public. Every step runs
+  # whatever ended before it, and the last one posts that the run failed when the message did
+  # not go out.
   notify:
     name: Notify Slack
     needs:
@@ -776,6 +778,9 @@ jobs:
           SUMMARY_FILE: ${{ runner.temp }}/summary.json
         run: bash .github/scripts/build_security_report.sh
 
+      # Exits 0 once it has written WAIVERS_FILE, whatever the waivers say: the message lists
+      # their problems, and each waiver with whether the check accepts it. It fails only when
+      # it cannot read a waiver file, and the message then says the part could not be read.
       - name: Check the waivers
         id: waivers
         if: ${{ always() }}
@@ -827,8 +832,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dependabot-queue.sh
 
-      # A post Slack rejects fails the job, and so does a missing SECURITY_SLACK_WEBHOOK_URL on
-      # permitio/PDP. A fork without it posts nothing and logs a notice.
+      # A post Slack rejects fails the job, and so does a missing
+      # PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL, an organization secret, on permitio/PDP. A
+      # fork without it posts nothing and logs a notice.
       - name: Post the results to Slack
         id: post
         if: ${{ always() }}
@@ -860,22 +866,25 @@ jobs:
           SECRET_SCANNING_FILE: ${{ runner.temp }}/secret-scanning.json
           DEPENDABOT_OPEN: ${{ steps.queue.outputs.open }}
           DEPENDABOT_OLDEST_DAYS: ${{ steps.queue.outputs.oldest_days }}
-          SECURITY_SLACK_WEBHOOK_URL: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
+          PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL:
+            ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
         run: node .github/scripts/security-slack.ts
 
       # The post above did not succeed: the checkout or Node failed, the script could not
       # build or post the message, or the run was cancelled. This posts that the run failed,
       # with its link, from this step alone, so it needs nothing the checkout brings. Its bash
-      # is the same as the last step of release.yml's notify job (horizon/tests checks that,
-      # and runs it, and run-failed-step.test.ts checks what it posts with validatePayload).
-      # Like slack.ts, it posts only to an https://hooks.slack.com/services/ URL, never prints
-      # it, fails without it on UPSTREAM_REPOSITORY (permitio/PDP), and logs a notice without
-      # it elsewhere.
+      # is the same as the last step of every other Slack notify job
+      # (horizon/tests/test_slack_workflows.py checks that, and runs it, and
+      # run-failed-step.test.ts checks what it posts with validatePayload). Like slack.ts, it
+      # posts only to an https://hooks.slack.com/services/ URL, never prints it, fails without
+      # it on UPSTREAM_REPOSITORY (permitio/PDP), and logs a notice without it elsewhere. A
+      # notify job that reports one job's result sets RESULT_OF and RESULT, and it adds how
+      # that job ended, in words, as ended() in slack.ts says it; this one sets neither.
       - name: Post that the run failed
         if: ${{ always() && steps.post.outcome != 'success' }}
         env:
-          WEBHOOK: ${{ secrets.SECURITY_SLACK_WEBHOOK_URL }}
-          SECRET_NAME: SECURITY_SLACK_WEBHOOK_URL
+          WEBHOOK: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+          SECRET_NAME: PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL
           TITLE: ":rotating_light: Security alert: the security scan failed"
           DETAIL: >-
             The scheduled security scan of ${{ github.repository }} (${{ github.ref_name }})
