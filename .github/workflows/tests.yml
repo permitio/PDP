@@ -1929,6 +1929,10 @@ jobs:
         with:
           version: v0.33.0
           cluster_name: chart-testing
+          # kind v0.33.0's own node image, by the same digest, from Google's public mirror of
+          # Docker Hub: anonymous pulls from Docker Hub on GitHub-hosted runners are refused
+          # when the runner's IP is throttled ("too many failed login attempts").
+          node_image: mirror.gcr.io/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 
       - name: Load the PR image into the cluster
         run: kind load image-archive pdp-image.tar --name chart-testing
