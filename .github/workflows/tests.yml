@@ -693,6 +693,17 @@ jobs:
             exit 1
           fi
 
+      # As in pdp-tester. The tester logs the CI project's id when it creates its environment,
+      # and the run log is public: this step masks the ids of the project and its organization
+      # for the rest of the job, before the tester runs.
+      - name: Find the CI project
+        timeout-minutes: 2
+        env:
+          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+        run: >-
+          python3 -I -S .github/scripts/scratch_envs.py project
+          --github-output "${GITHUB_OUTPUT}"
+
       - name: Download Docker image artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         env:
