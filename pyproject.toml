@@ -46,7 +46,7 @@ dependencies = [
     # dns.name.from_wire_parser), fixed in 2.9.0 (PER-17853), and CVE-2026-128089 (uncontrolled
     # resource consumption), fixed in 2.9.2 (PER-19768).
     "dnspython>=2.9.2",
-    "scalar-fastapi==1.8.2",
+    "scalar-fastapi==1.13.2",
     "httpx>=0.27.0,<1",
     # TODO: switch regex matching to google-re2 once it builds on Alpine (C++ library issues).
     "protobuf>=7.36.2", # floor clears CVE-2026-0994
@@ -64,7 +64,7 @@ dependencies = [
     # pub/sub path: during #329 a rebuild would have taken a new major hours after validation. 17.0
     # is the version pdp-tester validated. Bump it deliberately and watch pdp-tester's run on main
     # after the merge (it skips PRs) - a lock refresh must not pick a major on its own. PER-15358.
-    "websockets==17.0",
+    "websockets==17.4",
     # OPAL's pub/sub transport. horizon/facts/update_subscriber.py imports exception classes from
     # both, to tell a facts update the PDP could not publish from a bug, so they are declared here
     # rather than left to opal-client. OPAL 0.10 only bounds them (<2 and <1); pinned exactly at
@@ -93,7 +93,7 @@ dependencies = [
 # Every tool is pinned exactly, so the lock cannot move one on its own; bump them deliberately.
 dev = [
     "pytest==9.2.0",
-    "pytest-asyncio==1.4.0",
+    "pytest-asyncio==1.5.0",
     # Provides @pytest.mark.timeout and the `timeout` setting below; strict = true rejects both
     # without it.
     "pytest-timeout==2.4.0",
@@ -105,7 +105,7 @@ dev = [
     "PyYAML==6.0.3",
     # Runs .pre-commit-config.yaml (`uv run --locked prek run`); keep it at that file's
     # minimum_prek_version or above.
-    "prek==0.5.12",
+    "prek==0.6.1",
     # Here, unlike ruff, because it types third-party imports from the project's .venv; the
     # `ty-check` hook runs it with `uv run`. Pinned exactly: every ty release adds checks, so a
     # lock refresh must not turn the required `pre-commit` check red on its own. Dependabot
