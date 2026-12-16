@@ -43,19 +43,6 @@ allow = [
     "Unicode-3.0",
 ]
 
-# pdp-server and watchdog declare no license in Cargo.toml. They are covered by the repository's
-# Apache-2.0 LICENSE; the hash pins that file's text, so the clarification stops applying if
-# the file changes.
-[[licenses.clarify]]
-crate = "pdp-server"
-expression = "Apache-2.0"
-license-files = [{ path = "../LICENSE", hash = 0xdc7c7c2c }]
-
-[[licenses.clarify]]
-crate = "watchdog"
-expression = "Apache-2.0"
-license-files = [{ path = "../LICENSE", hash = 0xdc7c7c2c }]
-
 [bans]
 # syn 2 and 3, and two winnow versions, come in through upstream crates; duplicates cost build
 # time, not safety.
