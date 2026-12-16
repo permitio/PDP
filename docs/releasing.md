@@ -152,9 +152,9 @@ change them and CI does not check them.
 
 The names of the other secrets and variables a release reads (the OPA source access, the Docker Hub
 OIDC connection) are in `release.yml` and `tests.yml`. The release tests' `pdp-tester` and
-`pdp-tester-key-modes` jobs create and delete scratch Permit environments with the organization
-secret `PERMITIO_SDK_CI_PROJECT_API_KEY`, and the organization-key leg of `pdp-tester-key-modes`
-also reads the repository secret `PDP_TESTER_ORG_API_KEY` (CONTRIBUTING.md, "Leftover scratch
-environments"). Both Slack
+`pdp-tester-key-modes` jobs create and delete scratch Permit environments with the repository
+secret `PDP_TESTER_PROJECT_API_KEY`, and the organization-key leg of `pdp-tester-key-modes`
+also reads the repository secret `PDP_TESTER_ORG_API_KEY`: both are keys of the Permit
+organization "PDP Repository Tests" (CONTRIBUTING.md, "Permit keys for CI"). Both Slack
 messages post to the R&D channel's webhook, the organization secret
 `PERMITIO_RND_SLACK_WEBHOOK_URL`, which this repository must be able to read.

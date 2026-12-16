@@ -1,13 +1,15 @@
 # The pdp-tester and helm_test jobs of tests.yml each create a scratch environment in the CI
 # project, named pdp-ci-<run id>-<run attempt>-tester or -helm, and delete it in their last
 # step. pdp-tester-key-modes has the end-to-end tester create and delete
-# pdp-ci-<run id>-<run attempt>-project-<8 chars> and -org-<8 chars>. The CI project is the one PERMITIO_SDK_CI_PROJECT_API_KEY belongs to, which
-# .github/scripts/scratch_envs.py asks the API for; a key of any other kind fails the sweep.
+# pdp-ci-<run id>-<run attempt>-project-<8 chars> and -org-<8 chars>. The CI project is the
+# one PDP_TESTER_PROJECT_API_KEY belongs to, in the Permit organization "PDP Repository
+# Tests", which .github/scripts/scratch_envs.py asks the API for; a key of any other kind
+# fails the sweep.
 # A run that is killed before that step, or whose delete fails, leaves the environment
 # behind, with its API keys. This workflow lists the CI project's environments whose key has
 # the form tests.yml gives its scratch environments (pdp-ci-<run id>-...) and that are older
 # than MAX_AGE_HOURS, and deletes them (scratch_envs.py sweep). It touches no other
-# environment: other repositories' CI shares the project.
+# environment, so one made in the project by hand stays.
 #
 # MAX_AGE_HOURS is 6. The jobs that create these environments stop after 30 minutes at most,
 # and GitHub stops any job on its hosted runners after 6 hours, so no run can still be using
@@ -76,7 +78,7 @@ jobs:
       - name: Sweep
         id: sweep
         env:
-          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
           DELETE: >-
             ${{ (github.event_name == 'workflow_dispatch' && inputs.delete)
             || (github.event_name == 'schedule' && vars.SCRATCH_ENV_SWEEP == 'delete') }}

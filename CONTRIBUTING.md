@@ -53,9 +53,8 @@ cargo test --all --locked
   (`PDP_PROJECT_API_KEY` and `PDP_ACTIVE_ENV`) and on an organization key (`PDP_ORG_API_KEY`,
   `PDP_ACTIVE_PROJECT` and `PDP_ACTIVE_ENV`), one matrix leg each, so the PDP derives the
   environment's key itself. It runs where `pdp-tester` runs. The project-key leg uses
-  `PERMITIO_SDK_CI_PROJECT_API_KEY`; the organization-key leg also needs the repository secret
-  `PDP_TESTER_ORG_API_KEY`, an organization-level key of the organization the CI project belongs
-  to, and fails naming it when it is missing.
+  `PDP_TESTER_PROJECT_API_KEY`; the organization-key leg also needs `PDP_TESTER_ORG_API_KEY`
+  (see [Permit keys for CI](#permit-keys-for-ci)), and fails naming it when it is missing.
 - Add tests with every change in behavior.
 
 ## Lint and type-check
@@ -146,18 +145,54 @@ Set `PDP_CONTROL_PLANE` (for example `https://api.permit.io`) to point it at a c
   read, so those jobs cannot pass on it; a maintainer has to run them from a branch in this
   repository.
 
+## Permit keys for CI
+
+Every Permit environment CI creates, and every key it runs the PDP on, belongs to the Permit
+organization **PDP Repository Tests**, in production (`https://api.permit.io`). The organization
+is for this repository's tests alone. CI reads two Permit API keys of it, both repository
+secrets:
+
+| Secret | Kind of key | Access | What uses it |
+|---|---|---|---|
+| `PDP_TESTER_PROJECT_API_KEY` | Project-level, of a project in the organization: the CI project | WRITE | `pdp-tester`, `helm_test` and both legs of `pdp-tester-key-modes` create their scratch environment with it, read that environment's API key and delete it. The project-key leg of `pdp-tester-key-modes` runs the PDP on it. `scratch-env-sweep.yml` lists and deletes leftovers with it. |
+| `PDP_TESTER_ORG_API_KEY` | Organization-level, of the same organization | WRITE | The organization-key leg of `pdp-tester-key-modes` runs the PDP on it. |
+
+- **No environment key is stored.** `pdp-tester` and `helm_test` run the PDP on the key of the
+  environment they created, which they read with the project key and which goes when the
+  environment is deleted.
+- **WRITE, not READ.** Creating and deleting an environment and reading its API key each need
+  WRITE on the project. The PDP on an organization key reads the environment's API key itself
+  (`GET /v2/api-key/{project}/{environment}`), which the API serves only to a WRITE or ADMIN
+  key.
+- **One organization.** The end-to-end tester refuses an organization key of any organization
+  but the project key's, and fails the organization-key leg before it creates anything.
+- **No ids in the repository.** The CI project is whichever project `PDP_TESTER_PROJECT_API_KEY`
+  belongs to: no file names it or the organization by id. The jobs ask the API for the key's
+  scope (`GET /v2/api-key/scope`), fail on any key but a project's, and mask the project's and
+  the organization's ids in their public logs.
+
+To set or rotate a key, create it in the organization's settings in the Permit app, then store
+it; `gh` prompts for the value, so it stays out of the shell history:
+
+```bash
+gh secret set PDP_TESTER_PROJECT_API_KEY -R permitio/PDP
+gh secret set PDP_TESTER_ORG_API_KEY -R permitio/PDP
+```
+
+A job that needs a key that is not set fails naming the secret. Pull requests from forks get
+neither key, and neither do Dependabot's (see below).
+
 ## Leftover scratch environments
 
 The `pdp-tester` and `helm_test` jobs of `tests.yml` each run against a Permit environment of
-their own. Each creates a scratch environment in the CI project, with the key
+their own. Each creates a scratch environment in the CI project
+([Permit keys for CI](#permit-keys-for-ci)), with the key
 `pdp-ci-<run id>-<run attempt>-tester` or `pdp-ci-<run id>-<run attempt>-helm`, runs the PDP on
-that environment's API key, and deletes the environment in its last step. The CI project is the
-one the organization secret `PERMITIO_SDK_CI_PROJECT_API_KEY` belongs to: no file names it.
-`.github/scripts/scratch_envs.py project` asks the API for the key's scope
-(`GET /v2/api-key/scope`) and fails on any key but a project's, and the script masks the
-project's and the organization's ids in the job's log. The CI of other repositories shares the
-project, so every key this repository makes starts with `pdp-ci-` (`SCRATCH_ENV_PREFIX` in
-`tests.yml`). A run GitHub starts for Dependabot gets no Actions secrets, so on Dependabot's pull
+that environment's API key, and deletes the environment in its last step.
+`.github/scripts/scratch_envs.py project` finds the CI project from the key's scope and masks its
+ids in the job's log. Every key CI makes starts with `pdp-ci-` (`SCRATCH_ENV_PREFIX` in
+`tests.yml`), and the sweep below touches no other key, so an environment made in the project by
+hand stays. A run GitHub starts for Dependabot gets no Actions secrets, so on Dependabot's pull
 requests `helm_test` makes no environment and installs the chart with its placeholder key.
 
 `pdp-tester-key-modes` does not make its environments itself: the end-to-end tester can set the
@@ -204,7 +239,7 @@ The sweep deletes nothing until asked. To delete:
 Each run's job summary lists the leftovers it found, with their id, creation time and age, and
 what became of each, and counts the younger CI environments it kept. The sweep exits 1 when a
 leftover it tried to delete still exists, and 2 when it did not run: the listing failed, or
-`PERMITIO_SDK_CI_PROJECT_API_KEY` is not set or is not a project's key. The `Notify Slack` job
+`PDP_TESTER_PROJECT_API_KEY` is not set or is not a project's key. The `Notify Slack` job
 posts to the R&D channel (`PERMITIO_RND_SLACK_WEBHOOK_URL`) on a scheduled run that found a
 leftover or did not pass, a cancelled one included, and on every manual run.
 `.github/scripts/scratch-env-sweep-slack.ts` words the message, and says which of these

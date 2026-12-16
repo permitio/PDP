@@ -70,7 +70,7 @@ CREATE_STEP = "Create the scratch environment"
 FETCH_STEP = "Fetch the scratch environment's API key"
 DELETE_STEP = "Delete the scratch environment"
 PROJECT_OUTPUT = "${{ steps.project.outputs.id }}"
-PROJECT_SECRET = "${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}"
+PROJECT_SECRET = "${{ secrets.PDP_TESTER_PROJECT_API_KEY }}"
 PROJECT_ID = "project-id"
 ENV_ID = "0123456789abcdef0123456789abcdef"
 ERROR_ID = "eeee0000eeee0000eeee0000eeee0000"
@@ -751,7 +751,7 @@ SCRATCH_ENVS = re.compile(r"scratch_envs\.py")
 # messages and traces.
 PERMIT_KEY_VARIABLES = [
     "PROJECT_API_KEY",
-    "PERMITIO_SDK_CI_PROJECT_API_KEY",
+    "PDP_TESTER_PROJECT_API_KEY",
     "ENV_API_KEY",
     "PDP_API_KEY",
     "TOKEN",
@@ -815,7 +815,7 @@ def test_no_curl_docker_or_scratch_envs_command_line_holds_a_permit_key() -> Non
         'curl -H "Authorization: Bearer ${PROJECT_API_KEY}" https://a',
         'docker run -e PDP_API_KEY="$ENV_API_KEY" image',
         'docker run -e "PDP_API_KEY=${PDP_API_KEY}" image',
-        'curl -H "Authorization: Bearer ${PERMITIO_SDK_CI_PROJECT_API_KEY}" https://a',
+        'curl -H "Authorization: Bearer ${PDP_TESTER_PROJECT_API_KEY}" https://a',
         "python3 -I -S .github/scripts/scratch_envs.py delete --key $TOKEN",
     ],
 )

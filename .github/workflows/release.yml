@@ -72,7 +72,7 @@ jobs:
     secrets:
       # The CI project's key, for the scratch environments of pdp-tester and
       # pdp-tester-key-modes, and the organization key for the latter's org leg.
-      PERMITIO_SDK_CI_PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+      PDP_TESTER_PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
       PDP_TESTER_ORG_API_KEY: ${{ secrets.PDP_TESTER_ORG_API_KEY }}
       CLONE_APP_CLIENT_ID: ${{ secrets.CLONE_APP_CLIENT_ID }}
       CLONE_APP_PRIVATE_KEY: ${{ secrets.CLONE_APP_PRIVATE_KEY }}

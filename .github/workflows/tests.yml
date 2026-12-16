@@ -6,17 +6,17 @@ on:
     branches: [main]
   workflow_call:
     secrets:
-      # The CI project's API key, an organization secret the SDK repositories share. pdp-tester
-      # and helm_test create a scratch environment in that project with it, run on that
+      # Repository secrets, both keys of the Permit organization "PDP Repository Tests"
+      # (CONTRIBUTING.md, "Permit keys for CI"). The CI project's API key: pdp-tester and
+      # helm_test create a scratch environment in that project with it, run on that
       # environment's own key, and delete it (.github/scripts/scratch_envs.py);
       # pdp-tester-key-modes hands it to the tester, which does the same. On release.yml's call
       # helm_test does not run. `required: false`, so a caller without it still starts the run,
       # and the jobs that need it fail naming the secret instead.
-      PERMITIO_SDK_CI_PROJECT_API_KEY:
+      PDP_TESTER_PROJECT_API_KEY:
         required: false
-      # A repository secret: an organization-level key of the organization the CI project
-      # belongs to, for pdp-tester-key-modes' org leg alone. `required: false` for the same
-      # reason as the key above.
+      # An organization-level key of the same organization, for pdp-tester-key-modes' org leg
+      # alone. `required: false` for the same reason as the key above.
       PDP_TESTER_ORG_API_KEY:
         required: false
       # The org-owned GitHub App `permitio-pdp-ci` (read-only Contents on the OPA build repo
@@ -400,7 +400,7 @@ jobs:
             .github/scripts
             .github/pdp-tester
 
-      # The project PERMITIO_SDK_CI_PROJECT_API_KEY belongs to, which the API gives
+      # The project PDP_TESTER_PROJECT_API_KEY belongs to, which the API gives
       # (.github/scripts/scratch_envs.py). A key of any other kind, or none, fails the step with
       # the secret's name. The script masks the project's id in this public log, and its output
       # `id` is for the next two steps. These three steps run before the tester and its
@@ -410,7 +410,7 @@ jobs:
         id: project
         timeout-minutes: 2
         env:
-          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
         run: >-
           python3 -I -S .github/scripts/scratch_envs.py project
           --github-output "${GITHUB_OUTPUT}"
@@ -431,7 +431,7 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
           # Keeps this job's key apart from helm_test's.
           ENV_SUFFIX: tester
-          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
         run: |
           ENV_KEY="${SCRATCH_ENV_PREFIX}-${RUN_ID}-${RUN_ATTEMPT}-${ENV_SUFFIX}"
           echo "ENV_KEY=${ENV_KEY}" >> "$GITHUB_ENV"
@@ -468,7 +468,7 @@ jobs:
         env:
           PROJECT_ID: ${{ steps.project.outputs.id }}
           ENV_ID: ${{ env.ENV_ID }}
-          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
         run: |
           body=$(mktemp "${RUNNER_TEMP}/scratch-env.XXXXXX")
           curl_exit=0
@@ -627,7 +627,7 @@ jobs:
         env:
           ENV_ID: ${{ env.ENV_ID }}
           ENV_KEY: ${{ env.ENV_KEY }}
-          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
         run: >-
           python3 -I -S .github/scripts/scratch_envs.py delete
           --id "${ENV_ID}" --key "${ENV_KEY}" --summary "${GITHUB_STEP_SUMMARY}"
@@ -637,7 +637,7 @@ jobs:
   # (PDP_ORG_API_KEY, PDP_ACTIVE_PROJECT and PDP_ACTIVE_ENV), so the PDP derives the
   # environment's key from the control plane itself. The tester sets the PDP up for each mode
   # (PDP_AUTH_MODE), which it supports only on an environment it creates itself (TEMP_ENV): with
-  # PERMITIO_SDK_CI_PROJECT_API_KEY it creates `pdp-ci-<run id>-<attempt>-<mode>-<8 chars>` in the
+  # PDP_TESTER_PROJECT_API_KEY it creates `pdp-ci-<run id>-<attempt>-<mode>-<8 chars>` in the
   # CI project, runs on it and deletes it, and the last step deletes whatever a killed run left.
   # The legs share no environment, with each other or with pdp-tester. Off pull requests, like
   # pdp-tester, and check_needed_jobs.sh expects that.
@@ -677,12 +677,12 @@ jobs:
       - name: Check the keys this leg needs
         env:
           MODE: ${{ matrix.mode }}
-          HAS_PROJECT_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY != '' }}
+          HAS_PROJECT_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY != '' }}
           HAS_ORG_KEY: ${{ secrets.PDP_TESTER_ORG_API_KEY != '' }}
         run: |
           missing=()
           if [ "${HAS_PROJECT_KEY}" != true ]; then
-            missing+=(PERMITIO_SDK_CI_PROJECT_API_KEY)
+            missing+=(PDP_TESTER_PROJECT_API_KEY)
           fi
           if [ "${MODE}" = org ] && [ "${HAS_ORG_KEY}" != true ]; then
             missing+=(PDP_TESTER_ORG_API_KEY)
@@ -699,7 +699,7 @@ jobs:
       - name: Find the CI project
         timeout-minutes: 2
         env:
-          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
         run: >-
           python3 -I -S .github/scripts/scratch_envs.py project
           --github-output "${GITHUB_OUTPUT}"
@@ -770,7 +770,7 @@ jobs:
         env:
           TEMP_ENV: "true"
           PDP_AUTH_MODE: ${{ matrix.mode }}
-          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
           # Only the org leg is handed the organization key.
           ORG_API_KEY: ${{ matrix.mode == 'org' && secrets.PDP_TESTER_ORG_API_KEY || '' }}
           LOCAL_IMAGE: ${{ env.IMAGE }}
@@ -803,7 +803,7 @@ jobs:
         timeout-minutes: 5
         working-directory: ./pdp-tester
         env:
-          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
         run: >-
           "$RUNNER_TEMP/pdp-tester-venv/bin/python" -m pdp_tester.sweep_temp_envs
           --run-id "${TEMP_ENV_RUN_ID}" --older-than 0s
@@ -1814,7 +1814,7 @@ jobs:
       group: tests-helm-test-${{ github.ref }}
       cancel-in-progress: true
     # A run GitHub starts for Dependabot gets Dependabot's secrets, not the repository's, so
-    # PERMITIO_SDK_CI_PROJECT_API_KEY is empty and no scratch environment can be made. Dependabot
+    # PDP_TESTER_PROJECT_API_KEY is empty and no scratch environment can be made. Dependabot
     # updates charts/pdp, so on its pull requests the scratch environment steps skip, and a step
     # installs the chart with its placeholder key, does not wait for the PDP, and says so in the
     # job summary. The condition names Dependabot twice: github.actor alone is whoever acted
@@ -1837,7 +1837,7 @@ jobs:
         id: project
         timeout-minutes: 2
         env:
-          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
         run: >-
           python3 -I -S .github/scripts/scratch_envs.py project
           --github-output "${GITHUB_OUTPUT}"
@@ -1851,7 +1851,7 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
           # Keeps this job's key apart from pdp-tester's.
           ENV_SUFFIX: helm
-          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
         run: |
           ENV_KEY="${SCRATCH_ENV_PREFIX}-${RUN_ID}-${RUN_ATTEMPT}-${ENV_SUFFIX}"
           echo "ENV_KEY=${ENV_KEY}" >> "$GITHUB_ENV"
@@ -1884,7 +1884,7 @@ jobs:
         env:
           PROJECT_ID: ${{ steps.project.outputs.id }}
           ENV_ID: ${{ env.ENV_ID }}
-          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
         run: |
           body=$(mktemp "${RUNNER_TEMP}/scratch-env.XXXXXX")
           curl_exit=0
@@ -1955,7 +1955,7 @@ jobs:
         run: |
           {
             echo "**PDP not started:** a Dependabot pull request gets Dependabot's secrets, so"
-            echo "PERMITIO_SDK_CI_PROJECT_API_KEY is empty and no scratch environment was made."
+            echo "PDP_TESTER_PROJECT_API_KEY is empty and no scratch environment was made."
             echo "The chart was installed with its placeholder key, and nothing waited for the PDP."
           } >> "$GITHUB_STEP_SUMMARY"
           helm install pdp . --set pdp.image.tag=next --set pdp.image.pullPolicy=Never \
@@ -1978,7 +1978,7 @@ jobs:
         env:
           ENV_ID: ${{ env.ENV_ID }}
           ENV_KEY: ${{ env.ENV_KEY }}
-          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
         run: >-
           python3 -I -S .github/scripts/scratch_envs.py delete
           --id "${ENV_ID}" --key "${ENV_KEY}" --summary "${GITHUB_STEP_SUMMARY}"
