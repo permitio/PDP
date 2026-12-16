@@ -1,12 +1,13 @@
+use crate::backoff::RestartBackoff;
 use crate::health::HealthCheck;
 use crate::stats::ServiceWatchdogStats;
-use crate::{CommandWatchdog, CommandWatchdogOptions};
+use crate::{CommandWatchdog, CommandWatchdogOptions, Recovery};
 use log::{debug, error, info, log, warn};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::watch;
-use tokio::time::{interval, timeout};
+use tokio::time::{Instant, interval, timeout};
 use tokio_util::sync::CancellationToken;
 
 /// Configuration for the service watchdog
@@ -31,6 +32,16 @@ impl Default for ServiceWatchdogOptions {
             command_options: CommandWatchdogOptions::default(),
         }
     }
+}
+
+/// The health loop's settings: the service's options less the command watchdog's own.
+#[derive(Debug, Clone, Copy)]
+struct HealthLoopOptions {
+    health_check_interval: Duration,
+    failure_threshold: u32,
+    initial_startup_delay: Duration,
+    /// How long the service has to pass its checks before its earlier failures stop counting
+    reset_after: Duration,
 }
 
 /// Service watchdog that monitors the health of a service and restarts it when necessary
@@ -77,7 +88,16 @@ impl ServiceWatchdog {
             initial_startup_delay,
             command_options,
         } = opt;
-        let command_watchdog = CommandWatchdog::start_with_opt(command, command_options);
+        let reset_after = RestartBackoff::new(
+            command_options.restart_interval,
+            command_options.max_restart_interval,
+        )
+        .reset_after();
+        let command_watchdog = CommandWatchdog::start_with_recovery(
+            command,
+            command_options,
+            Recovery::PassesHealthChecks,
+        );
         let stats = Arc::new(ServiceWatchdogStats::default());
         let shutdown_token = CancellationToken::new();
         let (health_status, health_receiver) = watch::channel(false);
@@ -94,119 +114,29 @@ impl ServiceWatchdog {
         // We don't need to keep the health checker in the struct since it's only used here
         watchdog.spawn(
             health_checker,
-            health_check_interval,
-            health_check_failure_threshold,
-            initial_startup_delay,
+            HealthLoopOptions {
+                health_check_interval,
+                failure_threshold: health_check_failure_threshold,
+                initial_startup_delay,
+                reset_after,
+            },
         );
         watchdog
     }
 
     // Spawn the health monitoring task
-    fn spawn<H: HealthCheck>(
-        &mut self,
-        health_checker: H,
-        health_check_interval: Duration,
-        failure_threshold: u32,
-        initial_startup_delay: Duration,
-    ) {
-        let command_watchdog = self.command_watchdog.clone();
-        let stats = Arc::clone(&self.stats);
-        let shutdown_token = self.shutdown_token.clone();
-        let health_status = self.health_status.clone();
-
-        tokio::spawn(async move {
-            // Wait initial startup delay
-            tokio::time::sleep(initial_startup_delay).await;
-            info!(
-                "Starting health checks watchdog for '{}' in {:?}",
-                command_watchdog.program_name, initial_startup_delay
-            );
-
-            let mut check_interval = interval(health_check_interval);
-            // Skip the first tick which happens immediately
-            check_interval.tick().await;
-            let mut consecutive_failures = 0;
-
-            loop {
-                tokio::select! {
-                    () = shutdown_token.cancelled() => {
-                        info!("Service watchdog for '{}' shutting down", command_watchdog.program_name);
-                        break;
-                    }
-                    _ = check_interval.tick() => {
-                        // Increment health checks counter and perform health check
-                        stats.increment_health_checks();
-
-                        // Check health
-                        match health_checker.check_health().await {
-                            Ok(()) => {
-                                // Service is healthy
-                                if let Err(e) = health_status.send(true) {
-                                    warn!("Failed to broadcast health status: {e}");
-                                }
-
-                                if consecutive_failures > 0 {
-                                    log!(
-                                        if consecutive_failures < failure_threshold / 2 {
-                                            log::Level::Debug
-                                        } else {
-                                            log::Level::Info
-                                        },
-                                        "Service '{}' health restored after {} failures",
-                                        command_watchdog.program_name, consecutive_failures
-                                    );
-                                }
-                                consecutive_failures = 0;
-                            }
-                            Err(e) => {
-                                // Health check failed
-                                if let Err(e) = health_status.send(false) {
-                                    warn!("Failed to broadcast health status: {e}");
-                                }
-
-                                stats.increment_failed_health_checks();
-                                consecutive_failures += 1;
-
-                                log!(
-                                    if consecutive_failures < failure_threshold / 2 {
-                                        log::Level::Debug
-                                    } else {
-                                        log::Level::Warn
-                                    },
-                                    "Service '{}' health check failed: {} (consecutive failures: {}/{})",
-                                    command_watchdog.program_name,
-                                    e,
-                                    consecutive_failures,
-                                    failure_threshold
-                                );
-                            }
-                        }
-
-                        // Check if we need to restart
-                        if consecutive_failures >= failure_threshold {
-                            warn!(
-                                "Service '{}' is unhealthy, restarting after {} consecutive failures",
-                                command_watchdog.program_name, consecutive_failures
-                            );
-
-                            // Restart the command watchdog process
-                            match command_watchdog.restart().await {
-                                Ok(()) => {
-                                    info!("Service process restart requested");
-
-                                    // Wait for initial startup before checking health again
-                                    tokio::time::sleep(initial_startup_delay).await;
-                                    consecutive_failures = 0;
-                                }
-                                Err(e) => {
-                                    error!("Failed to send restart signal: {e}");
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        });
+    fn spawn<H: HealthCheck>(&mut self, health_checker: H, opt: HealthLoopOptions) {
+        let monitor = HealthMonitor {
+            health_checker,
+            opt,
+            command_watchdog: self.command_watchdog.clone(),
+            stats: Arc::clone(&self.stats),
+            health_status: self.health_status.clone(),
+            consecutive_failures: 0,
+            healthy_since: None,
+            checked_run: 0,
+        };
+        tokio::spawn(monitor.run(self.shutdown_token.clone()));
     }
 
     /// Wait until the service becomes healthy or the timeout elapses
@@ -268,6 +198,14 @@ impl ServiceWatchdog {
         self.command_watchdog.last_exit_code()
     }
 
+    /// Gets how many times in a row the service has failed: exited, failed to start, or been
+    /// restarted for failing its health checks. It drops to 0 once the service passes its health
+    /// checks for `max_restart_interval`.
+    #[must_use]
+    pub fn consecutive_failures(&self) -> u32 {
+        self.command_watchdog.consecutive_failures()
+    }
+
     /// Get the total number of health checks performed
     #[must_use]
     pub fn health_checks(&self) -> usize {
@@ -278,6 +216,161 @@ impl ServiceWatchdog {
     #[must_use]
     pub fn failed_health_checks(&self) -> usize {
         self.stats.failed_health_checks()
+    }
+}
+
+/// The health loop: checks the service, reports what it finds, and asks the command watchdog to
+/// restart it after too many failed checks in a row.
+struct HealthMonitor<H> {
+    health_checker: H,
+    opt: HealthLoopOptions,
+    command_watchdog: CommandWatchdog,
+    stats: Arc<ServiceWatchdogStats>,
+    health_status: watch::Sender<bool>,
+    /// Failed checks in a row in the current run
+    consecutive_failures: u32,
+    /// When the current run of passing health checks began
+    healthy_since: Option<Instant>,
+    /// The run of the process the counts above are about
+    checked_run: usize,
+}
+
+impl<H: HealthCheck> HealthMonitor<H> {
+    async fn run(mut self, shutdown_token: CancellationToken) {
+        let program_name = self.command_watchdog.program_name.clone();
+        // Wait initial startup delay
+        tokio::time::sleep(self.opt.initial_startup_delay).await;
+        info!(
+            "Starting health checks watchdog for '{program_name}' in {:?}",
+            self.opt.initial_startup_delay
+        );
+
+        let mut check_interval = interval(self.opt.health_check_interval);
+        // Skip the first tick which happens immediately
+        check_interval.tick().await;
+        self.checked_run = self.command_watchdog.start_counter();
+
+        loop {
+            tokio::select! {
+                () = shutdown_token.cancelled() => {
+                    info!("Service watchdog for '{program_name}' shutting down");
+                    break;
+                }
+                _ = check_interval.tick() => self.check().await,
+            }
+        }
+    }
+
+    /// One tick of the loop: checks the service if it is running, and restarts it once it has
+    /// failed `failure_threshold` checks in a row.
+    async fn check(&mut self) {
+        // A restart can fall between two checks; a new run starts afresh either way
+        let run = self.command_watchdog.start_counter();
+        if run != self.checked_run {
+            self.checked_run = run;
+            self.consecutive_failures = 0;
+            self.healthy_since = None;
+        }
+        if !self.command_watchdog.is_running() {
+            // The command watchdog is between runs and starts the next one at its own pace. A
+            // failed check here would only ask to restart a process that is not running.
+            debug!(
+                "Service '{}' is not running; skipping its health check",
+                self.command_watchdog.program_name
+            );
+            broadcast_health(&self.health_status, false);
+            return;
+        }
+
+        // Increment health checks counter and perform health check
+        self.stats.increment_health_checks();
+        match self.health_checker.check_health().await {
+            Ok(()) => self.passed(),
+            Err(e) => self.failed(&*e),
+        }
+
+        if self.consecutive_failures >= self.opt.failure_threshold {
+            self.restart().await;
+        }
+    }
+
+    fn passed(&mut self) {
+        let program_name = &self.command_watchdog.program_name;
+        broadcast_health(&self.health_status, true);
+
+        if self.consecutive_failures > 0 {
+            log!(
+                if self.consecutive_failures < self.opt.failure_threshold / 2 {
+                    log::Level::Debug
+                } else {
+                    log::Level::Info
+                },
+                "Service '{program_name}' health restored after {} failures",
+                self.consecutive_failures
+            );
+        }
+        self.consecutive_failures = 0;
+
+        let since = *self.healthy_since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= self.opt.reset_after {
+            let forgotten = self.command_watchdog.reset_failures();
+            if forgotten > 0 {
+                info!(
+                    "Service '{program_name}' has been healthy for {}s; its {forgotten} earlier \
+                     failure(s) no longer count",
+                    since.elapsed().as_secs()
+                );
+            }
+        }
+    }
+
+    fn failed(&mut self, error: &(dyn std::error::Error + Send + Sync)) {
+        broadcast_health(&self.health_status, false);
+        self.healthy_since = None;
+
+        self.stats.increment_failed_health_checks();
+        self.consecutive_failures += 1;
+
+        log!(
+            if self.consecutive_failures < self.opt.failure_threshold / 2 {
+                log::Level::Debug
+            } else {
+                log::Level::Warn
+            },
+            "Service '{}' health check failed: {error} (consecutive failures: {}/{})",
+            self.command_watchdog.program_name,
+            self.consecutive_failures,
+            self.opt.failure_threshold
+        );
+    }
+
+    async fn restart(&mut self) {
+        warn!(
+            "Service '{}' is unhealthy, restarting after {} consecutive failures",
+            self.command_watchdog.program_name, self.consecutive_failures
+        );
+
+        // Counted before the restart, so the command watchdog paces it
+        self.command_watchdog.record_failure();
+        match self.command_watchdog.restart().await {
+            Ok(()) => {
+                info!("Service process restart requested");
+
+                // Wait for initial startup before checking health again
+                tokio::time::sleep(self.opt.initial_startup_delay).await;
+                self.consecutive_failures = 0;
+            }
+            Err(e) => {
+                error!("Failed to send restart signal: {e}");
+            }
+        }
+    }
+}
+
+/// Tells `is_healthy` and `wait_for_healthy` what the latest health check found.
+fn broadcast_health(health_status: &watch::Sender<bool>, healthy: bool) {
+    if let Err(e) = health_status.send(healthy) {
+        warn!("Failed to broadcast health status: {e}");
     }
 }
 
