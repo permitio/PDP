@@ -35,7 +35,7 @@ from tenacity import RetryCallState, stop_all
 from tenacity.stop import stop_base
 
 from horizon.authentication import enforce_pdp_token
-from horizon.config import IGNORED_CALLBACK_URLS_SETTING, sidecar_config
+from horizon.config import IGNORED_CALLBACK_URLS_SETTING, OpaPlugins, sidecar_config
 from horizon.connectivity.api import init_connectivity_router
 from horizon.debounce import MAX_DEBOUNCE_SECONDS, DebouncedTrigger, clamp_window, resolve_window
 from horizon.enforcer.api import (
@@ -59,6 +59,29 @@ from horizon.system.api import init_system_api_router
 from horizon.system.consts import GUNICORN_EXIT_APP
 
 OPA_LOGGER_MODULE = "opal_client.opa.logger"
+
+# The control plane registers this default data-update callback. Calling it has OPA rebuild the
+# ReBAC cache that the permit_rebac builtins read. The permit_graph OPA plugin keeps that cache
+# current by itself; without the plugin, this callback is the only thing that fills it.
+REBAC_CACHE_REBUILD_CALLBACK_URL = "http://localhost:8181/v1/data/permit/rebac/cache_rebuild"
+PERMIT_GRAPH_PLUGIN = "permit_graph"
+# The OPA config template writes each plugin setting unquoted, as str() of its value, and the OPA
+# build reads the file as YAML 1.1. These are the values YAML 1.1 reads as false.
+YAML_FALSE_SCALARS = frozenset(
+    {"n", "N", "no", "No", "NO", "false", "False", "FALSE", "off", "Off", "OFF"}
+)
+
+
+def _permit_graph_runs(plugins: OpaPlugins) -> bool:
+    """Whether OPA runs the permit_graph plugin with these OPA_PLUGINS.
+
+    The OPA build reads the plugin's ``enabled`` setting as a bool that defaults to true, so the
+    plugin is off when it is not listed, or when ``enabled`` is written as a YAML 1.1 false.
+    """
+    if PERMIT_GRAPH_PLUGIN not in plugins:
+        return False
+    return str(plugins[PERMIT_GRAPH_PLUGIN].get("enabled", True)) not in YAML_FALSE_SCALARS
+
 
 # The range nice(2) accepts on Linux.
 MIN_NICENESS = -20
@@ -1111,16 +1134,33 @@ class PermitPDP:
             register.put(entry.url, entry.config, entry.key)
 
     def _remove_ignored_default_callbacks_urls(self) -> None:
+        """Drop the registered callbacks whose URL IGNORE_DEFAULT_DATA_UPDATE_CALLBACKS_URLS lists.
+
+        The ReBAC cache rebuild callback is kept while OPA_PLUGINS leaves permit_graph off: without
+        that plugin nothing else fills OPA's ReBAC cache, and every ReBAC check is denied.
+        """
         ignored_urls = sidecar_config.IGNORE_DEFAULT_DATA_UPDATE_CALLBACKS_URLS
         if not ignored_urls:
             return
         register = self._opal._callbacks_register
         # a list, because the loop removes entries from the register it would otherwise iterate
         callbacks = list(register.all())
-        for callback in callbacks:
-            if callback.url in ignored_urls:
-                logger.info(f"Removing callback '{callback.url}' from the register")
-                register.remove(callback.key)  # ty: ignore[invalid-argument-type]  # all() builds each entry from its key
+        dropped = [callback for callback in callbacks if callback.url in ignored_urls]
+        if not _permit_graph_runs(sidecar_config.OPA_PLUGINS) and any(
+            callback.url == REBAC_CACHE_REBUILD_CALLBACK_URL for callback in dropped
+        ):
+            logger.info(
+                f"Keeping the data-update callback {REBAC_CACHE_REBUILD_CALLBACK_URL!r} although "
+                f"{IGNORED_CALLBACK_URLS_SETTING} lists it: PDP_OPA_PLUGINS leaves "
+                f"{PERMIT_GRAPH_PLUGIN} off, so this callback is what fills OPA's ReBAC cache, "
+                "and without it every ReBAC check is denied."
+            )
+            dropped = [
+                callback for callback in dropped if callback.url != REBAC_CACHE_REBUILD_CALLBACK_URL
+            ]
+        for callback in dropped:
+            logger.info(f"Removing callback '{callback.url}' from the register")
+            register.remove(callback.key)  # ty: ignore[invalid-argument-type]  # all() builds each entry from its key
         _report_unmatched_ignored_callback_urls(
             ignored_urls, [callback.url for callback in callbacks]
         )
