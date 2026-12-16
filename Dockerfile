@@ -393,7 +393,11 @@ COPY kong_routes.json /config/kong_routes.json
 # ddtrace<4 cap (PER-17853) - and `--no-deps` installs exactly that set. `--compile-bytecode`
 # precompiles .pyc as pip did: the runtime user cannot write to site-packages, so without it
 # every start would recompile. Nothing here resolves: a dependency only changes when uv.lock
-# does.
+# does. `--link-mode=copy`: the uv cache is a cache mount on another filesystem, where uv cannot
+# hardlink and would warn before copying anyway.
+#
+# pip and setuptools (locked for opal-client and opal-common, which never import it) are removed
+# after the install. The base image has no wheel to remove since Python 3.12.
 #
 # check_aiofiles_override.py and check_trust_store.py are bind-mounted, so they never ship,
 # and run after the install: the first fails the build if opal-client leaves the version it
@@ -415,10 +419,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     apk add --no-cache --virtual .build-deps build-base libffi-dev libressl-dev musl-dev zlib-dev && \
     uv export --project /tmp/project --frozen --no-dev --no-emit-project --no-header \
         --output-file /tmp/requirements.lock && \
-    uv pip install --system --require-hashes --no-deps --compile-bytecode \
+    uv pip install --system --require-hashes --no-deps --compile-bytecode --link-mode=copy \
         --requirements /tmp/requirements.lock && \
     rm /tmp/requirements.lock && rm -f /tmp/uv-*.lock && \
-    python -m pip uninstall -y pip setuptools wheel && \
+    python -m pip uninstall -y --root-user-action=ignore pip setuptools && \
     rm -r "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"])')/ensurepip" && \
     apk del .build-deps && \
     checks_tmp="$(mktemp -d)" && \
