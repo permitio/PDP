@@ -26,6 +26,13 @@ updates:
   # Python dependencies: pyproject.toml and uv.lock (the image installs the lock)
   - package-ecosystem: "uv"
     directory: "/"
+    # An entry scans every file under its directory. The pip entry below owns
+    # test_offline_mode/; without this, this job also read its compiled requirements.txt and
+    # failed on permit (PER-21377). .github/pdp-tester/requirements.txt is regenerated from the
+    # tester commit pinned in tests.yml, as its header says, never bumped on its own.
+    exclude-paths:
+      - "test_offline_mode/**"
+      - ".github/pdp-tester/**"
     schedule:
       interval: "weekly"
       day: "monday"
