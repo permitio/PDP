@@ -31,13 +31,16 @@ jobs:
         with:
           persist-credentials: false
 
-      # actionlint's published image, built from the same Dockerfile at v1.7.12, from Google's
-      # public mirror of Docker Hub: building the action's Dockerfile on the runner pulled its
-      # base images from Docker Hub, which refuses pulls from throttled GitHub-hosted runner IPs.
-      # No arguments: actionlint checks the workspace's workflows, exits 1 on any finding, and a
-      # non-zero container exit fails the step.
+      # actionlint's published v1.7.12 image (it bundles shellcheck), from Google's public mirror
+      # of Docker Hub: the rhysd/actionlint action builds its Dockerfile on the runner and pulls
+      # the base images from Docker Hub, which refuses pulls from throttled GitHub-hosted runner
+      # IPs. actionlint checks every workflow under .github/workflows, exits 1 on any finding,
+      # and a non-zero exit fails the step.
       - name: actionlint
-        uses: docker://mirror.gcr.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+        run: >-
+          docker run --rm --volume "${GITHUB_WORKSPACE}:/repo" --workdir /repo
+          mirror.gcr.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          -color
 
       - name: zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
