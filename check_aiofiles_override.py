@@ -59,7 +59,7 @@ def check_backup_store() -> None:
         backup_path = Path(backup_dir) / "policy_store_backup.json"
         client = object.__new__(OpalClient)  # skip __init__: no policy engine, no updaters
         # backup_store() takes the lock __init__ would have created.
-        client._backup_lock = asyncio.Lock()  # noqa: SLF001
+        client._backup_lock = asyncio.Lock()
         client.store_backup_path = str(backup_path)
         # backup_store() only calls full_export().
         client.policy_store = _StubPolicyStore()  # ty: ignore[invalid-assignment]
