@@ -2967,10 +2967,18 @@ def test_release_yml_builds_only_after_the_gate_and_publishes_only_on_a_release(
 
 
 def test_release_yml_jobs_that_run_on_a_pull_request_have_explicit_conditions() -> None:
-    """A PR run reaches the scan, the Dependabot build and the notices through explicit gates."""
+    """A PR run reaches the build, the scan and the notices through explicit gates.
+
+    A same-repository PR builds, Dependabot's included: Dependabot's secret store holds the clone
+    App secrets the build reads. A fork's PR gets no secrets and is skipped.
+    """
     jobs = _workflow_jobs("release.yml")
     build_if = jobs["build-pdp-release"]["if"]
-    assert "github.actor != 'dependabot[bot]'" in build_if
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in build_if
+    assert "dependabot" not in build_if
+    build_secrets = set(re.findall(r"secrets\.(\w+)", str(jobs["build-pdp-release"])))
+    assert build_secrets == {"CLONE_APP_CLIENT_ID", "CLONE_APP_PRIVATE_KEY"}
+    assert "secrets." not in str(jobs["scan-pdp-release"])
     scan_if = jobs["scan-pdp-release"]["if"]
     assert "!cancelled()" in scan_if
     assert "needs.build-pdp-release.result == 'success'" in scan_if
