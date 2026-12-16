@@ -192,8 +192,9 @@ class SidecarConfig(Confi):
         ),
     )
 
-    # access token to perform system control operations
-    CONTAINER_CONTROL_KEY = confi.str("CONTAINER_CONTROL_KEY", MOCK_API_KEY)
+    # access token to perform system control operations. confi redacts a setting whose name
+    # holds TOKEN or API_KEY without the flag; this name needs it.
+    CONTAINER_CONTROL_KEY = confi.str("CONTAINER_CONTROL_KEY", MOCK_API_KEY, sensitive=True)
 
     # if enabled, will output to log more data for each "is allowed" decision
     DECISION_LOG_DEBUG_INFO = confi.bool("DECISION_LOG_DEBUG_INFO", True)
@@ -353,6 +354,8 @@ class SidecarConfig(Confi):
         "if it is not registered, OPA will fail to start",
         cast=parse_plugins,
         cast_from_json=parse_plugins,
+        # a plugin's config can hold its own credentials
+        sensitive=True,
     )
 
     # allow access to metrics endpoint without auth
@@ -448,6 +451,8 @@ class SidecarConfig(Confi):
         description="List of callbacks to be triggered when data is updated",
         cast=parse_callbacks,
         cast_from_json=parse_callbacks,
+        # each callback's config can carry an Authorization header
+        sensitive=True,
     )
 
     @staticmethod
