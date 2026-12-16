@@ -17,6 +17,11 @@ pub struct ServiceWatchdogOptions {
     pub health_check_interval: Duration,
     /// How many consecutive health check failures before restarting
     pub health_check_failure_threshold: u32,
+    /// How many consecutive health check failures before the service is reported unhealthy.
+    /// One passing check reports it healthy again. A service that is not running, or a new run
+    /// that has not passed a check yet, is reported unhealthy at once. 0 and 1 both report the
+    /// first failure (default: 1)
+    pub health_check_unhealthy_threshold: u32,
     /// How long to wait before starting health checks after a restart
     pub initial_startup_delay: Duration,
     /// Options for the command watchdog
@@ -28,6 +33,7 @@ impl Default for ServiceWatchdogOptions {
         Self {
             health_check_interval: Duration::from_secs(10),
             health_check_failure_threshold: 3,
+            health_check_unhealthy_threshold: 1,
             initial_startup_delay: Duration::from_secs(5),
             command_options: CommandWatchdogOptions::default(),
         }
@@ -39,6 +45,7 @@ impl Default for ServiceWatchdogOptions {
 struct HealthLoopOptions {
     health_check_interval: Duration,
     failure_threshold: u32,
+    unhealthy_threshold: u32,
     initial_startup_delay: Duration,
     /// How long the service has to pass its checks before its earlier failures stop counting
     reset_after: Duration,
@@ -85,6 +92,7 @@ impl ServiceWatchdog {
         let ServiceWatchdogOptions {
             health_check_interval,
             health_check_failure_threshold,
+            health_check_unhealthy_threshold,
             initial_startup_delay,
             command_options,
         } = opt;
@@ -117,6 +125,7 @@ impl ServiceWatchdog {
             HealthLoopOptions {
                 health_check_interval,
                 failure_threshold: health_check_failure_threshold,
+                unhealthy_threshold: health_check_unhealthy_threshold,
                 initial_startup_delay,
                 reset_after,
             },
@@ -164,7 +173,8 @@ impl ServiceWatchdog {
         .await
     }
 
-    /// Check if the service is currently healthy
+    /// Whether the service is reported healthy: after a passing check, until it fails
+    /// `health_check_unhealthy_threshold` checks in a row, stops running, or is restarted
     #[must_use]
     pub fn is_healthy(&self) -> bool {
         *self.health_receiver.borrow()
@@ -264,12 +274,14 @@ impl<H: HealthCheck> HealthMonitor<H> {
     /// One tick of the loop: checks the service if it is running, and restarts it once it has
     /// failed `failure_threshold` checks in a row.
     async fn check(&mut self) {
-        // A restart can fall between two checks; a new run starts afresh either way
+        // A restart can fall between two checks. A new run starts afresh either way, and is
+        // unhealthy until it passes a check.
         let run = self.command_watchdog.start_counter();
         if run != self.checked_run {
             self.checked_run = run;
             self.consecutive_failures = 0;
             self.healthy_since = None;
+            broadcast_health(&self.health_status, false);
         }
         if !self.command_watchdog.is_running() {
             // The command watchdog is between runs and starts the next one at its own pace. A
@@ -325,11 +337,21 @@ impl<H: HealthCheck> HealthMonitor<H> {
     }
 
     fn failed(&mut self, error: &(dyn std::error::Error + Send + Sync)) {
-        broadcast_health(&self.health_status, false);
         self.healthy_since = None;
 
         self.stats.increment_failed_health_checks();
         self.consecutive_failures += 1;
+
+        // One slow or failed check under load is not an outage
+        if self.consecutive_failures >= self.opt.unhealthy_threshold {
+            let was_healthy = self.health_status.send_replace(false);
+            if was_healthy {
+                warn!(
+                    "Service '{}' failed {} health checks in a row; reporting it unhealthy",
+                    self.command_watchdog.program_name, self.consecutive_failures
+                );
+            }
+        }
 
         log!(
             if self.consecutive_failures < self.opt.failure_threshold / 2 {
