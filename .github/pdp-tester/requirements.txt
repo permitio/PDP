@@ -4,7 +4,7 @@
 # tester from its checkout without building or installing it, so no package the job runs is
 # chosen at run time while the job holds the CI project's key.
 #
-# pdp-tester commit: 411eb8b21959d92a690d12997b7d412fc16b03de
+# pdp-tester commit: 9c8e9506ea51c82127fcd660891f7876f5839ae9
 #
 # The commit is the tester checkout's `ref:` in tests.yml; test_workflows.py fails when the two
 # differ. The lines below this header are what that commit's pyproject.toml, with its docker
