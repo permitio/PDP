@@ -17,3 +17,28 @@ id = "permit-api-key"
 description = "Permit.io API key"
 regex = '''permit_key_[A-Za-z0-9]{20,}'''
 keywords = ["permit_key_"]
+
+# Placeholders that the default generic-api-key rule flags. Each entry allows one exact value for
+# that rule only, so the same file can still leak anything else, and a real key never equals
+# these strings. The PR-time scan reads this file from the base branch, so an entry protects
+# pull requests opened after it merges. For a placeholder Permit key, put a hyphen right after
+# `permit_key_` (permit_key_fake-...): the permit-api-key rule above cannot match it.
+
+[[allowlists]]
+description = "The AuthZEN 1.0 spec's example pagination token"
+# .cursor/rules/authzen.mdc holds the spec's text; its search examples page with this next_token.
+targetRules = ["generic-api-key"]
+regexes = ['''^alsehrq3495u8$''']
+
+[[allowlists]]
+description = "A key-derivation salt in a pydantic 1 remote-config backup fixture"
+# horizon/tests/fixtures/remote_config_backup_pydantic1.json: a salt, which is not secret, in the
+# backup test_pydantic2_compat.py restores to check offline mode reads what a pydantic 1 PDP wrote.
+targetRules = ["generic-api-key"]
+regexes = ['''^ehXjKUPFGL4Rv8-_dEMmzw==$''']
+
+[[allowlists]]
+description = "The made-up environment key test_api_keys.py hands off to the front server"
+# horizon/tests/test_api_keys.py: HANDED_OFF_KEY, written to a hand-off file in the tests.
+targetRules = ["generic-api-key"]
+regexes = ['''^Qx7Lm2Vp-handed-off-env-key$''']
