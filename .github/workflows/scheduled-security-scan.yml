@@ -33,7 +33,9 @@
 # how each tool waives: .trivyignore.yaml keys on CVE id, so it applies to any tag, while
 # .docker/scout/pdp-v2.vex.json binds every waiver to a product PURL and therefore only to
 # the names it lists. `latest` is a fixed string a static VEX doc can name; release tags
-# rotate with every release and cannot be.
+# rotate with every release and cannot be. Trivy's code scanning categories are named by
+# role (`published-image-latest`, `published-image-release`), not by tag, so a superseded
+# release's alerts close as fixed when the next release's report replaces them (PER-21375).
 #
 # CARGO AUDIT AND DEPENDABOT
 # The `cargo-audit` job checks the crates compiled into the Rust binaries, which the image
@@ -187,11 +189,11 @@ jobs:
           skip-setup-trivy: true
 
       - name: Upload SARIF report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.category != '' }}
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: trivy-${{ matrix.tag }}.sarif
-          category: published-image-${{ matrix.tag }}
+          category: ${{ matrix.category }}
 
       # Writes the REBUILD/SOURCE triage to this job's summary. Exits 2 when the report is
       # missing, empty or unparseable, or has no os-pkgs result (the scan read no OS
@@ -320,8 +322,9 @@ jobs:
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: scout-latest-report.sarif
-          # Distinct from the Trivy categories (`published-image-<tag>`), so the two
-          # scanners' alerts coexist in code scanning instead of overwriting each other.
+          # Distinct from the Trivy categories (`published-image-latest`,
+          # `published-image-release`), so the two scanners' alerts coexist in code
+          # scanning instead of overwriting each other.
           category: published-image-scout-latest
 
       - name: Confirm the scan produced a readable report
