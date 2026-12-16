@@ -10,9 +10,13 @@ Each test starts a real PermitPDP against a faked control plane and runs one pol
 OPAL's update loop does when it connects. Only the boundaries are faked: aioresponses answers the
 bundle fetches, a recording store stands in for OPA, and the backoff's sleeps are recorded instead
 of waited. The app's lifespan never runs, so no OPA starts and nothing connects to OPAL.
+
+The same startup sets the data updater's retry, and the last test checks it: a data source fetch
+gets 14 attempts with at most 60 s between two of them (PER-21373).
 """
 
 import asyncio
+import random
 import re
 from typing import Any, override
 from uuid import uuid4
@@ -20,6 +24,7 @@ from uuid import uuid4
 import aiohttp
 import opal_client.client
 import pytest
+import tenacity
 from aioresponses import aioresponses
 from opal_client.config import opal_client_config
 from opal_client.policy.topics import default_subscribed_policy_directories
@@ -203,3 +208,32 @@ async def test_any_other_bundle_fetch_failure_gets_opals_default_attempts(
     assert fetches == OPAL_DEFAULT_ATTEMPTS
     assert len(waits) == OPAL_DEFAULT_ATTEMPTS - 1
     assert all(0 <= wait <= MAX_WAIT_SECONDS for wait in waits), waits
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("policy_updater")
+async def test_a_data_source_fetch_waits_at_most_a_minute_between_its_14_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The data updater's retry, set by the PDP's startup, caps each wait at 60 s.
+
+    Each random wait is pinned to its upper bound, so the recorded waits are the longest a data
+    source fetch can wait: doubling from 1 s, then 60 s, 483 s in all. Without the cap the last
+    wait would be 4096 s.
+    """
+    monkeypatch.setattr(random, "uniform", lambda _low, high: high)
+    waits: list[float] = []
+    attempts = 0
+
+    def fail() -> None:
+        nonlocal attempts
+        attempts += 1
+        raise ConnectionError
+
+    retry_config = opal_client_config.DATA_UPDATER_CONN_RETRY.toTenacityConfig()
+    with pytest.raises(tenacity.RetryError):
+        tenacity.Retrying(sleep=waits.append, **retry_config)(fail)
+
+    assert attempts == 14
+    assert waits == [1, 2, 4, 8, 16, 32] + [60] * 7
+    assert sum(waits) == 483

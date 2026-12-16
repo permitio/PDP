@@ -647,14 +647,16 @@ class PermitPDP:
                 opal_common_config.LOG_MODULE_EXCLUDE_LIST = exclude_list
 
     def _configure_opal_data_updater(self):
-        # Each data source fetch gets 14 attempts with random exponential backoff and no max_wait
-        # (OPAL's default cap is effectively unlimited). The wait after attempt n is random
-        # between 0 and 2**(n-1) s, so the 13th and last wait can reach 4096 s (about 68 min) and
-        # the 13 waits together 8191 s (about 2.3 h). PER-21373 asks whether to cap it.
+        # Each data source fetch gets 14 attempts with random exponential backoff. The wait after
+        # attempt n is random between 0 and min(2**(n-1), 60) s: at most 1, 2, 4, 8, 16 and 32 s,
+        # then 60 s for the last 7, so the 13 waits come to at most 483 s (about 8 min). Without
+        # max_wait, OPAL's cap is effectively unlimited: the last wait could reach 4096 s (about
+        # 68 min) and the 13 together 8191 s (about 2.3 h) (PER-21373).
         opal_client_config.DATA_UPDATER_CONN_RETRY = ConnRetryOptions(
             wait_strategy="random_exponential",
             attempts=14,
             wait_time=1,
+            max_wait=60,
         )
 
     def _configure_opal_policy_updater(self) -> None:
