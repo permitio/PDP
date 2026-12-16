@@ -131,6 +131,9 @@ required-version = ">=0.12.19"
 # than that takes a per-package bypass, removed once the release is 7 days old:
 # exclude-newer-package = { "<package>" = "<a timestamp after the fix was uploaded>" }
 exclude-newer = "7 days"
+# urllib3 2.8.1 (uploaded 2026-12-15T06:58Z) fixes CVE-2026-141412 to -141415, three of them
+# HIGH; the release gates fail without it (PER-21353). Remove after 2026-12-22.
+exclude-newer-package = { "urllib3" = "2026-12-15T07:00:00Z" }
 # opal-client 0.10.0rc2 (like 0.10.0rc1 and 0.9.6) caps aiofiles<1, which admits only 0.8.0 (Nov 2021). Its tempfile shim
 # raises AttributeError on CPython >= 3.12, so OPAL's offline-mode backup_store() silently stops
 # updating the backup. 24.1.0 is the first release tested on 3.13 (23.2.0, the first with the
