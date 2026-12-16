@@ -396,9 +396,14 @@ COPY kong_routes.json /config/kong_routes.json
 # does.
 #
 # check_aiofiles_override.py and check_trust_store.py are bind-mounted, so they never ship,
-# and run last: the first fails the build if opal-client leaves the version it expects or the real
-# backup_store() stops working here, the second if certifi's bundle or the system trust store
-# (from the apk layer above) still trusts the compromised eMudhra roots (PER-17672).
+# and run after the install: the first fails the build if opal-client leaves the version it
+# expects or the real backup_store() stops working here, the second if certifi's bundle or the
+# system trust store (from the apk layer above) still trusts the compromised eMudhra roots
+# (PER-17672).
+#
+# uv leaves an empty /tmp/uv-<hash>.lock (its lock on the environment it installs into) that
+# would otherwise ship. The last step fails the build if this layer leaves anything in /tmp
+# besides its own bind mounts (PER-17255).
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
     --mount=type=bind,source=pyproject.toml,target=/tmp/project/pyproject.toml \
@@ -410,12 +415,15 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --output-file /tmp/requirements.lock && \
     uv pip install --system --require-hashes --no-deps --compile-bytecode \
         --requirements /tmp/requirements.lock && \
-    rm /tmp/requirements.lock && \
+    rm /tmp/requirements.lock && rm -f /tmp/uv-*.lock && \
     python -m pip uninstall -y pip setuptools wheel && \
     rm -r "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"])')/ensurepip" && \
     apk del .build-deps && \
     python /tmp/check_aiofiles_override.py && \
-    python /tmp/check_trust_store.py
+    python /tmp/check_trust_store.py && \
+    left="$(find /tmp -mindepth 1 -maxdepth 1 ! -name project \
+        ! -name check_aiofiles_override.py ! -name check_trust_store.py)" && \
+    { [ -z "$left" ] || { echo "the dependency layer left files in /tmp: $left" >&2; exit 1; }; }
 
 USER permit
 
