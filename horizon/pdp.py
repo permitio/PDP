@@ -378,6 +378,7 @@ class PermitPDP:
         self._configure_inline_opa_config()
 
         self._configure_opal_data_updater()
+        self._configure_opal_policy_updater()
         self._configure_opal_offline_mode()
         self._configure_opal_server_connectivity()
 
@@ -572,6 +573,23 @@ class PermitPDP:
             wait_strategy="random_exponential",
             attempts=14,
             wait_time=1,
+        )
+
+    def _configure_opal_policy_updater(self) -> None:
+        """Retry a failed policy bundle fetch until it succeeds.
+
+        OPAL gives the fetch POLICY_UPDATER_CONN_RETRY's attempts (5 by default, at most 15 s)
+        and then fetches nothing until the next policy update, reconnect or OPA restart. The OPAL
+        server answers 409 while it cannot resolve the scope's policy branch, which for a new
+        environment can last longer than that and left the PDP without a policy (PER-21372).
+        This keeps OPAL's own backoff for the fetch, random exponential with at most 10 s between
+        attempts, and drops the limit.
+        """
+        opal_client_config.POLICY_UPDATER_CONN_RETRY = ConnRetryOptions(
+            wait_strategy="random_exponential",
+            wait_time=1,
+            max_wait=10,
+            attempts=sys.maxsize,
         )
 
     def _configure_data_update_reports(self) -> None:
