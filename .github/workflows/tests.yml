@@ -1593,9 +1593,9 @@ jobs:
       # than MIN_RUST_TESTS: tests that stop being built or run leave the run without failing it.
       - name: Run tests
         env:
-          # Every test in the workspace, the two Redis ones included: 324 at the last count. A
-          # change that removes tests on purpose lowers this to the new count.
-          MIN_RUST_TESTS: '324'
+          # Every test in the workspace, the Redis ones and the watchdog doctests included: 354 at
+          # the last count. A change that removes tests on purpose lowers this to the new count.
+          MIN_RUST_TESTS: '354'
         run: |
           cargo test --all --locked --verbose -- --include-ignored 2>&1 \
             | tee "$RUNNER_TEMP/cargo-test.log"
