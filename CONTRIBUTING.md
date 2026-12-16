@@ -268,4 +268,5 @@ scans and publishes `permitio/pdp-v2` to Docker Hub and, for a stable release, r
 PDP fleet. A push to `main` that changes `charts/pdp/Chart.yaml` starts `helm_release.yml`, which
 publishes the Helm chart when its `version` is new. After each stable release, bump the chart's
 `appVersion` in a pull request, image first and chart second. [docs/releasing.md](docs/releasing.md)
-has the steps, the approvals and what to do when a job fails.
+has the steps, the approvals and what to do when a job fails. A published release also starts
+`api_reference.yml`, which publishes the release's `openapi.json` and a Redoc page to `gh-pages`.
