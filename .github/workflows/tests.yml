@@ -645,7 +645,6 @@ jobs:
     name: pdp-tester-key-modes (${{ matrix.mode }})
     runs-on: ubuntu-24.04
     needs: build-pdp-image
-    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
