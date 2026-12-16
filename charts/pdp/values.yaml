@@ -82,6 +82,114 @@ pdp:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  # Spread constraints, copied into the PDP pod spec as given. Empty renders nothing.
+  # Example - spread the replicas evenly across zones, preferring but not requiring it:
+  #   topologySpreadConstraints:
+  #     - maxSkew: 1
+  #       topologyKey: topology.kubernetes.io/zone
+  #       whenUnsatisfiable: ScheduleAnyway
+  #       labelSelector:
+  #         matchLabels:
+  #           app: permitio-pdp
+  topologySpreadConstraints: []
+
+  # Health probes of the PDP container. Port 7000 is the PDP's HTTP port inside the container.
+  # An empty probe renders the chart's default; a probe set here replaces that default whole,
+  # it is not merged with it, so give every field the probe needs. The defaults:
+  #   liveness:
+  #     httpGet:
+  #       path: /health
+  #       port: 7000
+  #     initialDelaySeconds: 10
+  #     periodSeconds: 10
+  #   readiness:
+  #     httpGet:
+  #       path: /healthy
+  #       port: 7000
+  #     initialDelaySeconds: 10
+  #     periodSeconds: 10
+  # startup has no default and renders only when set. While a startup probe has not yet
+  # passed, Kubernetes runs neither of the other two.
+  # Both default probes call the PDP's full health check. It fails until the PDP has loaded its
+  # policy and its data once, and after that whenever its policy engine or its API process does
+  # not answer, or answers too slowly. It does not fail when a later policy or data update
+  # fails. A failing readiness probe takes the pod out of the Service; a failing liveness probe
+  # restarts it, so a problem that hits every replica at once restarts them all. A lighter
+  # liveness check avoids that, but the PDP still restarts its own policy process after about a
+  # minute of failed checks (below).
+  # Example - allow up to 5 minutes (30 x 10s) for a PDP with a large policy to load, and
+  # restart a running PDP only when its server stops accepting connections. The PDP also checks
+  # itself: it restarts its policy process after PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD
+  # failed checks in a row, 5s apart, counted from its start and not from a first success
+  # (default 12, about a minute). A startup probe alone does not hold that off, so raise both
+  # together: 60 x 5s covers the same 5 minutes. The higher limit also applies later, to a policy
+  # process that hangs while running.
+  #   pdpEnvs:
+  #     - name: PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD
+  #       value: "60"
+  #   probes:
+  #     startup:
+  #       httpGet:
+  #         path: /healthy
+  #         port: 7000
+  #       periodSeconds: 10
+  #       failureThreshold: 30
+  #     liveness:
+  #       tcpSocket:
+  #         port: 7000
+  #       periodSeconds: 10
+  #       failureThreshold: 3
+  probes:
+    startup: {}
+    liveness: {}
+    readiness: {}
+
+  # Security contexts: podSecurityContext is copied into the pod spec and securityContext into
+  # the PDP container, as given. Empty renders nothing, except with openshift.enabled, where the
+  # chart sets both itself (see openshift below); a value set here replaces the chart's whole.
+  # The image runs as the user "permit", UID 1000 and GID 1001. It names that user rather than
+  # giving its UID, so runAsNonRoot needs runAsUser beside it, or the container is refused at
+  # start. On OpenShift, leave out runAsUser and runAsGroup: the SCC assigns them, and refuses a
+  # pod that asks for a UID outside the namespace's range.
+  # podSecurityContext applies to every container in the pod, the logs-forwarder sidecar
+  # (logs_forwarder.enabled) too, which must run as root to write its database under /var/log.
+  # So set the user in securityContext, which covers only the PDP container.
+  # Example:
+  #   podSecurityContext:
+  #     seccompProfile:
+  #       type: RuntimeDefault
+  #   securityContext:
+  #     runAsNonRoot: true
+  #     runAsUser: 1000
+  #     runAsGroup: 1001
+  #     allowPrivilegeEscalation: false
+  #     capabilities:
+  #       drop:
+  #         - ALL
+  podSecurityContext: {}
+  securityContext: {}
+
+  # Set to false to keep the service account token out of the PDP pod, when nothing in the pod
+  # calls the Kubernetes API. Must be a boolean. Unset (null) renders nothing, and Kubernetes
+  # mounts the token as it does by default.
+  automountServiceAccountToken: null
+
+  # Graceful shutdown. lifecycle is copied into the PDP container as given, and
+  # terminationGracePeriodSeconds into the pod spec when set (a whole number; null renders
+  # nothing, and Kubernetes then allows 30 seconds). Behind a load balancer, a preStop pause
+  # keeps the pod serving while the load balancer stops sending it new requests. The grace
+  # period counts the pause too, so make it longer than the pause. lifecycle covers the PDP
+  # container only: with logs_forwarder.enabled, Kubernetes stops the sidecar when the pause
+  # starts, so decision logs written during the pause are not forwarded (they stay in the pod's
+  # emptyDir volume, which is deleted with the pod).
+  # Example:
+  #   lifecycle:
+  #     preStop:
+  #       exec:
+  #         command: ["sleep", "15"]
+  #   terminationGracePeriodSeconds: 45
+  lifecycle: {}
+  terminationGracePeriodSeconds: null
 
 podDisruptionBudget:
   # Automatically enabled when replicas > 1
