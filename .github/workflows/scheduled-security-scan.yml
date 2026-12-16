@@ -5,7 +5,7 @@
 #   - cargo audit and cargo deny over main's Cargo.lock;
 #   - Dependabot's alerts, and its queue of open pull requests;
 #   - gitleaks and TruffleHog over the whole git history;
-#   - GitHub's own code scanning and secret scanning alerts;
+#   - GitHub's own code scanning alerts;
 #   - zizmor over the workflows, with its online audits;
 #   - the waivers (check_waiver_parity.py): accepted, expiring within 30 days, or broken.
 #
@@ -704,10 +704,9 @@ jobs:
 
   # ONE message for the whole run, to PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL, with a part
   # per scanner (.github/scripts/security-slack.ts). Each scanner hands over its report as an
-  # artifact; the GitHub code scanning and secret scanning alerts are read here, into
-  # RUNNER_TEMP, because this repository's artifacts and logs are public. Every step runs
-  # whatever ended before it, and the last one posts that the run failed when the message did
-  # not go out.
+  # artifact; the GitHub code scanning alerts are read here, into RUNNER_TEMP, because this
+  # repository's artifacts and logs are public. Every step runs whatever ended before it, and
+  # the last one posts that the run failed when the message did not go out.
   notify:
     name: Notify Slack
     needs:
@@ -800,28 +799,6 @@ jobs:
           REPO: ${{ github.repository }}
         run: bash .github/scripts/fetch_code_scanning_alerts.sh "${RUNNER_TEMP}/code-scanning.json"
 
-      # GITHUB_TOKEN cannot read secret scanning alerts whatever this workflow grants, so a
-      # GitHub App with "Secret scanning alerts: read" on this repository mints the token.
-      # Without its secrets the step fails, and the message says the part was not read.
-      - name: Mint a token that reads secret scanning alerts
-        id: secret-scanning-token
-        if: ${{ always() }}
-        continue-on-error: true
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          client-id: ${{ secrets.SECURITY_READER_APP_CLIENT_ID }}
-          private-key: ${{ secrets.SECURITY_READER_APP_PRIVATE_KEY }}
-          permission-secret-scanning-alerts: read
-
-      - name: Read the open secret scanning alerts
-        id: secret-scanning
-        if: ${{ always() && steps.secret-scanning-token.outcome == 'success' }}
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ steps.secret-scanning-token.outputs.token }}
-          REPO: ${{ github.repository }}
-        run: bash .github/scripts/fetch_secret_scanning_alerts.sh "${RUNNER_TEMP}/secret-scanning.json"
-
       # How many Dependabot pull requests wait for review, and the oldest one's age. A
       # failure leaves the counts empty and the message says they were not counted.
       - name: Count the Dependabot queue
@@ -862,8 +839,6 @@ jobs:
           ZIZMOR_FILE: reports/zizmor.json
           CODE_SCANNING_OUTCOME: ${{ steps.code-scanning.outcome }}
           CODE_SCANNING_FILE: ${{ runner.temp }}/code-scanning.json
-          SECRET_SCANNING_OUTCOME: ${{ steps.secret-scanning.outcome }}
-          SECRET_SCANNING_FILE: ${{ runner.temp }}/secret-scanning.json
           DEPENDABOT_OPEN: ${{ steps.queue.outputs.open }}
           DEPENDABOT_OLDEST_DAYS: ${{ steps.queue.outputs.oldest_days }}
           PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL:

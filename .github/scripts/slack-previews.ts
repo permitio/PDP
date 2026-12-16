@@ -102,7 +102,6 @@ function securityFiles(run: "clean" | "notice" | "alert"): CaseEnv {
     WAIVERS_FILE: join(dir, "waivers.json"),
     CARGO_DENY_FILE: join(dir, "cargo-deny.json"),
     CODE_SCANNING_FILE: join(dir, "code-scanning.json"),
-    SECRET_SCANNING_FILE: join(dir, "secret-scanning.json"),
     ZIZMOR_FILE: join(dir, "zizmor.json"),
   };
 }
@@ -226,7 +225,6 @@ const SECURITY_PREVIEW: PreviewMessage = {
     SUMMARY_OUTCOME: "success",
     WAIVERS_OUTCOME: "success",
     CODE_SCANNING_OUTCOME: "success",
-    SECRET_SCANNING_OUTCOME: "success",
     ...securityFiles("clean"),
     GITLEAKS_FINDINGS: "0",
     TRUFFLEHOG_VERIFIED: "0",
@@ -251,8 +249,8 @@ const SECURITY_PREVIEW: PreviewMessage = {
     {
       case: "alert",
       when:
-        "The scan finds HIGH or CRITICAL advisories, a cargo deny error, an open secret, a " +
-        "high CodeQL alert, a High zizmor finding and a broken waiver.",
+        "The scan finds HIGH or CRITICAL advisories, a cargo deny error, a high CodeQL " +
+        "alert, a High zizmor finding and a broken waiver.",
       env: securityFiles("alert"),
     },
     {
@@ -296,7 +294,6 @@ const SECURITY_PREVIEW: PreviewMessage = {
         SUMMARY_OUTCOME: "skipped",
         WAIVERS_OUTCOME: "skipped",
         CODE_SCANNING_OUTCOME: "failure",
-        SECRET_SCANNING_OUTCOME: "skipped",
         GITLEAKS_FINDINGS: "",
         TRUFFLEHOG_VERIFIED: "",
         TRUFFLEHOG_LOCATIONS_POST: "",
@@ -329,13 +326,6 @@ const SECURITY_PREVIEW: PreviewMessage = {
           bans: { errors: 4, warnings: 9, notes: 0, helps: 0 },
           licenses: { errors: 2, warnings: 0, notes: 0, helps: 207 },
           sources: { errors: 1, warnings: 3, notes: 0, helps: 0 },
-        }),
-        SECRET_SCANNING_FILE: JSON.stringify({
-          alerts: Array.from({ length: 9 }, (_, index) => ({
-            type: `A secret type ${SPECIAL}`,
-            validity: ["active", "unknown", "inactive"][index % 3],
-            url: `https://github.com/permitio/PDP/security/secret-scanning/${index}`,
-          })),
         }),
         ZIZMOR_FILE: JSON.stringify({
           findings: Array.from({ length: 14 }, (_, index) => ({

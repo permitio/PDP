@@ -6,17 +6,15 @@
 // - scan: the scan's results, as an alert, a notice or nothing. One field per part, in
 //   groups: images (Trivy over the published tags, Docker Scout over latest),
 //   dependencies (the Python audit, cargo audit, cargo deny, the Dependabot alerts and
-//   pull requests), secrets (gitleaks, TruffleHog, GitHub secret scanning), code and
-//   workflows (GitHub code scanning, zizmor) and the waivers; then the merged findings,
-//   worst first, the waivers to fix or renew, and each accepted waiver with its expiry
-//   date and its reason.
-//   - An alert for a CRITICAL or HIGH finding, a gitleaks finding, a verified secret, an
-//     open secret scanning alert, a cargo deny error, a critical, high or error code
-//     scanning alert from a tool with no part of its own, a High zizmor finding, a waiver
-//     problem, a Dependabot pull request open for more than 7 days, or any part whose job
-//     failed, was cancelled or did not run, or whose report is missing, unreadable or
-//     incomplete. Such a part is marked :x:. When no scan produced a result, the alert
-//     says the run failed.
+//   pull requests), secrets (gitleaks, TruffleHog), code and workflows (GitHub code
+//   scanning, zizmor) and the waivers; then the merged findings, worst first, the waivers
+//   to fix or renew, and each accepted waiver with its expiry date and its reason.
+//   - An alert for a CRITICAL or HIGH finding, a gitleaks finding, a verified secret, a
+//     cargo deny error, a critical, high or error code scanning alert from a tool with no
+//     part of its own, a High zizmor finding, a waiver problem, a Dependabot pull request
+//     open for more than 7 days, or any part whose job failed, was cancelled or did not
+//     run, or whose report is missing, unreadable or incomplete. Such a part is marked
+//     :x:. When no scan produced a result, the alert says the run failed.
 //   - A notice for anything else found: findings below HIGH, cargo audit and cargo deny
 //     warnings, accepted or expiring waivers, waived Dependabot alerts, any other code
 //     scanning alert, and zizmor findings below High.
@@ -39,14 +37,13 @@
 //   GITLEAKS_RESULT, TRUFFLEHOG_RESULT and ZIZMOR_RESULT.
 // - scan, how the notify job's steps before this one ended: DOWNLOAD_OUTCOME, the download
 //   of every job's report into reports/; SUMMARY_OUTCOME, `format_security_report.py
-//   --json`; WAIVERS_OUTCOME, `check_waiver_parity.py --json`; CODE_SCANNING_OUTCOME and
-//   SECRET_SCANNING_OUTCOME, the reads of the repository's open code scanning and secret
-//   scanning alerts. The notify job reads those alerts itself, so that no job uploads them
-//   as an artifact, which anyone can download from this public repository. A step that did
-//   not succeed makes each file it writes unreadable.
+//   --json`; WAIVERS_OUTCOME, `check_waiver_parity.py --json`; CODE_SCANNING_OUTCOME, the
+//   read of the repository's open code scanning alerts. The notify job reads those alerts
+//   itself, so that no job uploads them as an artifact, which anyone can download from this
+//   public repository. A step that did not succeed makes each file it writes unreadable.
 // - scan, the files: SUMMARY_FILE and WAIVERS_FILE, what the summary and the waiver check
-//   wrote; CARGO_DENY_FILE and ZIZMOR_FILE, the jobs' reports; CODE_SCANNING_FILE and
-//   SECRET_SCANNING_FILE, what the two reads wrote. Each is missing when nothing wrote it.
+//   wrote; CARGO_DENY_FILE and ZIZMOR_FILE, the jobs' reports; CODE_SCANNING_FILE, what
+//   the read wrote. Each is missing when nothing wrote it.
 // - scan, the counts jobs and steps give as outputs, each empty when its job or step
 //   stopped before it counted: GITLEAKS_FINDINGS; TRUFFLEHOG_VERIFIED, and
 //   TRUFFLEHOG_LOCATIONS_POST, how the post of where they are ended (empty when the job
@@ -102,8 +99,6 @@ const MAX_WAIVER_LINES = 10;
 const MAX_TAG_LINES = 8;
 // The alerts a field lists: those that make the run an alert.
 const MAX_FIELD_LINES = 5;
-// The secret types the secret scanning field names.
-const MAX_SECRET_TYPES = 5;
 // A longer link is shown as its label alone.
 const MAX_URL_CHARS = 500;
 // Of the 2000 characters Slack takes in a field, what a list in it may take: the rest is
@@ -227,14 +222,6 @@ export interface CodeScanningAlert {
   readonly url: string;
 }
 
-const VALIDITIES = ["active", "unknown", "inactive"] as const;
-
-/** An open alert, without its link: the message links the list of them on GitHub. */
-export interface SecretScanningAlert {
-  readonly type: string;
-  readonly validity: (typeof VALIDITIES)[number];
-}
-
 const ZIZMOR_SEVERITIES = ["High", "Medium", "Low", "Informational", "Unknown"] as const;
 const ZIZMOR_CONFIDENCES = ["High", "Medium", "Low", "Unknown"] as const;
 
@@ -280,7 +267,6 @@ export interface ScanRun {
     /** How the post of where they are ended; null when the job did not get that far. */
     readonly locationsPost: JobResult | null;
   };
-  readonly secretScanning: JobReport<readonly SecretScanningAlert[]>;
   readonly codeScanning: JobReport<readonly CodeScanningAlert[]>;
   readonly zizmor: JobReport<readonly ZizmorFinding[]>;
   readonly waivers: Report<WaiverReport>;
@@ -476,19 +462,6 @@ function parseCodeScanning(value: unknown): readonly CodeScanningAlert[] {
       severity: unrated ? null : oneOf(item, "severity", where, CODE_SCANNING_SEVERITIES),
       rule: string(item, "rule", where),
       url: string(item, "url", where),
-    };
-  });
-}
-
-/** The open secret scanning alerts, fetched without the secrets; each one's link is not read. */
-function parseSecretScanning(value: unknown): readonly SecretScanningAlert[] {
-  const what = "The secret scanning report";
-  return list(object(value, what), "alerts", what).map((entry, index) => {
-    const where = `alerts[${index}]`;
-    const item = object(entry, where);
-    return {
-      type: string(item, "type", where),
-      validity: oneOf(item, "validity", where, VALIDITIES),
     };
   });
 }
@@ -1034,43 +1007,6 @@ function trufflehogPart(run: ScanRun): Part {
   };
 }
 
-/** Each type once, in the order the alerts give them: "A, B and C", or "A, …, E and 2 more". */
-function secretTypes(alerts: readonly SecretScanningAlert[]): string {
-  const types = [...new Set(alerts.map((alert) => alert.type))];
-  const named = types.slice(0, MAX_SECRET_TYPES).map((type) => escapeMrkdwn(type, 60));
-  const more = types.length - named.length;
-  if (more > 0) {
-    return `${named.join(", ")} and ${more} more`;
-  }
-  const last = named.pop() ?? "";
-  return named.length === 0 ? last : `${named.join(", ")} and ${last}`;
-}
-
-/** How many alerts are open, how many active, and of which types; GitHub lists each one. */
-function secretScanningPart(run: ScanRun): Part {
-  const alertsUrl = `${run.context.repoUrl}/security/secret-scanning`;
-  return reportPart(
-    { name: "GitHub secret scanning", scanned: "open alerts", job: run.secretScanning },
-    (alerts) => {
-      if (alerts.length === 0) {
-        return { lines: ["clean"], alerts: [], notices: [] };
-      }
-      const active = alerts.filter((alert) => alert.validity === "active").length;
-      return {
-        lines: [
-          `${plural(alerts.length, "open alert", "open alerts")}, ` +
-            `${active === 0 ? "none" : active} active: ${sentence(secretTypes(alerts))}`,
-          `${linked(alertsUrl, "Secret scanning")} lists each one.`,
-        ],
-        alerts: [
-          plural(alerts.length, "open secret scanning alert", "open secret scanning alerts"),
-        ],
-        notices: [],
-      };
-    },
-  );
-}
-
 // The tools that upload their SARIF to code scanning but have a part of their own, which
 // reports their findings with the waivers applied: GitHub names them `Trivy` and
 // `Docker Scout`, compared here trimmed and in lower case. gitleaks uploads nothing.
@@ -1268,7 +1204,7 @@ function partGroups(
         dependabotQueuePart(run),
       ],
     },
-    { title: "Secrets", parts: [gitleaksPart(run), trufflehogPart(run), secretScanningPart(run)] },
+    { title: "Secrets", parts: [gitleaksPart(run), trufflehogPart(run)] },
     { title: "Code and workflows", parts: [codeScanningPart(run), zizmorPart(run)] },
     { title: "Waivers", parts: [waiversPart(run)] },
   ];
@@ -1279,14 +1215,13 @@ function partGroups(
 
 /**
  * Whether any scan produced a result: a complete source in the summary, a report of cargo
- * deny, code scanning, secret scanning or zizmor, gitleaks' count or TruffleHog's. When
- * none did, the message says the run failed.
+ * deny, code scanning or zizmor, gitleaks' count or TruffleHog's. When none did, the
+ * message says the run failed.
  */
 export function anyScanned(run: ScanRun): boolean {
   return (
     (run.summary.state === "read" && run.summary.value.sources.some((source) => source.complete)) ||
     run.cargoDeny.report.state === "read" ||
-    run.secretScanning.report.state === "read" ||
     run.codeScanning.report.state === "read" ||
     run.zizmor.report.state === "read" ||
     run.gitleaks.findings !== null ||
@@ -1534,10 +1469,6 @@ async function scanRun(env: Env, context: RunContext): Promise<ScanRun> {
     what: "the read of the open code scanning alerts",
     outcome: jobResult(env, "CODE_SCANNING_OUTCOME"),
   };
-  const secretScanningRead: Step = {
-    what: "the read of the open secret scanning alerts",
-    outcome: jobResult(env, "SECRET_SCANNING_OUTCOME"),
-  };
   return {
     context,
     summary: await readAfter(
@@ -1573,16 +1504,8 @@ async function scanRun(env: Env, context: RunContext): Promise<ScanRun> {
           ? null
           : jobResult(env, "TRUFFLEHOG_LOCATIONS_POST"),
     },
-    // A step of this job reads each of these, so there is no job result: the read's outcome
+    // A step of this job reads the alerts, so there is no job result: the read's outcome
     // decides whether its file is read.
-    secretScanning: {
-      result: "success",
-      report: await readAfter(
-        [secretScanningRead],
-        required(env, "SECRET_SCANNING_FILE"),
-        parseSecretScanning,
-      ),
-    },
     codeScanning: {
       result: "success",
       report: await readAfter(

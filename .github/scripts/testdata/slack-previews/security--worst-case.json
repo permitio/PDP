@@ -4,7 +4,7 @@
   "channel": "security",
   "when": "A test of the limits, not a real run: every part alerts, with 65 findings, long lists of everything, special characters and a long branch name.",
   "payload": {
-    "text": ":rotating_light: Security alert: the security scan of permitio/PDP (feature/a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-n…): 33 HIGH/CRITICAL findings; an incomplete Trivy scan; a cargo audit job that was cancelled; 38 cargo deny errors; a Dependabot pull request open for 120 days; 120 gitleaks findings; a gitleaks job that failed; 3 verified secrets; 9 open secret scanning alerts; 10 code scanning alerts at critical, high or error; 3 High zizmor findings; 15 waiver problems; 32 findings below HIGH; 17 cargo audit warnings; 24 cargo deny warnings; 9 waived Dependabot alerts; 30 other code scanning alerts; 11 zizmor findings below High; 15 accepted waivers; 12 waivers expiring within 30 days.",
+    "text": ":rotating_light: Security alert: the security scan of permitio/PDP (feature/a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-n…): 33 HIGH/CRITICAL findings; an incomplete Trivy scan; a cargo audit job that was cancelled; 38 cargo deny errors; a Dependabot pull request open for 120 days; 120 gitleaks findings; a gitleaks job that failed; 3 verified secrets; 10 code scanning alerts at critical, high or error; 3 High zizmor findings; 15 waiver problems; 32 findings below HIGH; 17 cargo audit warnings; 24 cargo deny warnings; 9 waived Dependabot alerts; 30 other code scanning alerts; 11 zizmor findings below High; 15 accepted waivers; 12 waivers expiring within 30 days.",
     "blocks": [
       {
         "type": "header",
@@ -18,7 +18,7 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "*Security scan*: 33 HIGH/CRITICAL findings; an incomplete Trivy scan; a cargo audit job that was cancelled; 38 cargo deny errors; a Dependabot pull request open for 120 days; 120 gitleaks findings; a gitleaks job that failed; 3 verified secrets; 9 open secret scanning alerts; 10 code scanning alerts at critical, high or error; 3 High zizmor findings; 15 waiver problems; 32 findings below HIGH; 17 cargo audit warnings; 24 cargo deny warnings; 9 waived Dependabot alerts; 30 other code scanning alerts; 11 zizmor findings below High; 15 accepted waivers; 12 waivers expiring within 30 days."
+          "text": "*Security scan*: 33 HIGH/CRITICAL findings; an incomplete Trivy scan; a cargo audit job that was cancelled; 38 cargo deny errors; a Dependabot pull request open for 120 days; 120 gitleaks findings; a gitleaks job that failed; 3 verified secrets; 10 code scanning alerts at critical, high or error; 3 High zizmor findings; 15 waiver problems; 32 findings below HIGH; 17 cargo audit warnings; 24 cargo deny warnings; 9 waived Dependabot alerts; 30 other code scanning alerts; 11 zizmor findings below High; 15 accepted waivers; 12 waivers expiring within 30 days."
         }
       },
       {
@@ -90,10 +90,6 @@
           {
             "type": "mrkdwn",
             "text": ":rotating_light: *TruffleHog* · verified secrets, whole history\n3 secrets in the history still work. Revoke each one where it was issued.\n:x: Where each one is was not posted: that step failed. Run `LOCATIONS_FILE=/dev/stdout .github/scripts/trufflehog-verified.sh` in a clone to see it."
-          },
-          {
-            "type": "mrkdwn",
-            "text": ":rotating_light: *GitHub secret scanning* · open alerts\n9 open alerts, 3 active: A secret type &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pip…\n<https://github.com/permitio/PDP/security/secret-scanning|Secret scanning> lists each one."
           }
         ]
       },

@@ -319,7 +319,7 @@ def test_summary_fails_when_the_formatter_fails(tmp_path: Path) -> None:
     assert not summary.exists()
 
 
-# --- scheduled-security-scan.yml: the GitHub alert fetchers ---------------------------------------
+# --- scheduled-security-scan.yml: fetch_code_scanning_alerts.sh -----------------------------------
 
 
 CODE_SCANNING_PAGES = [
@@ -341,18 +341,6 @@ CODE_SCANNING_PAGES = [
             "html_url": f"https://github.com/{REPO}/security/code-scanning/2",
         }
     ],
-]
-SECRET_SCANNING_PAGES = [
-    [
-        {
-            "secret_type": "slack_incoming_webhook_url",
-            "secret_type_display_name": "Slack Incoming Webhook URL",
-            "validity": "active",
-            "html_url": f"https://github.com/{REPO}/security/secret-scanning/3",
-            "secret": "must never be saved",
-        }
-    ],
-    [{"secret_type": "custom_pattern", "html_url": ""}],
 ]
 
 
@@ -406,54 +394,17 @@ def test_code_scanning_alerts_are_read_across_pages_with_their_security_severity
     assert result.stdout == ""
 
 
-def test_secret_scanning_alerts_are_read_without_the_secrets(tmp_path: Path) -> None:
-    """hide_secret=true is asked for, and a secret in the answer is still never saved."""
-    result, gh_args = _alerts(
-        tmp_path, "fetch_secret_scanning_alerts.sh", SECRET_SCANNING_PAGES, "alerts.json"
-    )
-    assert result.returncode == 0, result.stderr
-    saved = (tmp_path / "alerts.json").read_text(encoding="utf-8")
-    assert "must never be saved" not in saved
-    assert json.loads(saved) == {
-        "alerts": [
-            {"type": "Slack Incoming Webhook URL", "validity": "active"},
-            {"type": "custom_pattern", "validity": "unknown"},
-        ]
-    }
-    assert gh_args.read_text(encoding="utf-8").splitlines() == [
-        "api",
-        "--paginate",
-        f"repos/{REPO}/secret-scanning/alerts?state=open&hide_secret=true&per_page=100",
-    ]
-    assert result.stdout == ""
-
-
-@pytest.mark.parametrize(
-    ("script", "cause"),
-    [
-        ("fetch_code_scanning_alerts.sh", "GITHUB_TOKEN lacks 'security-events: read'"),
-        (
-            "fetch_secret_scanning_alerts.sh",
-            "lacks 'Secret scanning alerts: read' on this repository",
-        ),
-    ],
-)
-def test_an_unreadable_alert_api_fails_with_the_likely_cause(
-    tmp_path: Path, script: str, cause: str
-) -> None:
+def test_an_unreadable_code_scanning_api_fails_with_the_likely_cause(tmp_path: Path) -> None:
     """A failed API call fails the step, names the likely cause, and saves nothing."""
-    result, _ = _alerts(tmp_path, script, [], "alerts.json", gh_rc=1)
+    result, _ = _alerts(tmp_path, "fetch_code_scanning_alerts.sh", [], "alerts.json", gh_rc=1)
     assert result.returncode == 1
-    assert cause in result.stderr
+    assert "GITHUB_TOKEN lacks 'security-events: read'" in result.stderr
     assert not (tmp_path / "alerts.json").exists()
 
 
-@pytest.mark.parametrize(
-    "script", ["fetch_code_scanning_alerts.sh", "fetch_secret_scanning_alerts.sh"]
-)
-def test_fetching_github_alerts_needs_an_output_file(tmp_path: Path, script: str) -> None:
+def test_fetching_code_scanning_alerts_needs_an_output_file(tmp_path: Path) -> None:
     """Called without its argument it stops before reaching GitHub."""
-    result, gh_args = _alerts(tmp_path, script, [])
+    result, gh_args = _alerts(tmp_path, "fetch_code_scanning_alerts.sh", [])
     assert result.returncode != 0
-    assert f"usage: {script} <output file>" in result.stderr
+    assert "usage: fetch_code_scanning_alerts.sh <output file>" in result.stderr
     assert not gh_args.exists()
