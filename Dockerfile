@@ -86,12 +86,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 #
 # The FROM line pins the patch tag and its digest, so a rebuild of the same commit gets the
 # same toolchain. The `docker` entry in .github/dependabot.yml moves tag and digest together
-# daily, so a Go security release (go1.27.5 and later) arrives as a reviewable PR instead of
+# daily, so a Go security release (go1.27.6 and later) arrives as a reviewable PR instead of
 # silently on the next build. The exception is a release that the floor check below must
 # require: the tag and digest then move by hand, in the same commit as the floor, because
 # the old ones would fail the new floor. From then on the floor fails the build if a later
 # FROM edit (a revert, an older digest, an unpinned tag) lands a toolchain below it
-# (go1.27.4).
+# (go1.27.5).
 #
 # This stage pins nothing beyond that floor, and that is a statement about THIS builder
 # only. permit-opa builds its own artifacts (its own Dockerfile and release workflow)
@@ -104,9 +104,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # audit, not a gate. The gates are the Docker Scout and Trivy scans in tests.yml and
 # release.yml, and scheduled-security-scan.yml re-scans published tags (PER-15358).
 #
-# The floor is go1.27.4, the first 1.27 release whose net/http cannot be made to crash an
-# HTTP/1 server through the MaxBytesReader header race (GO-2026-6859 / CVE-2026-97054). OPA
-# serves HTTP/1 on 8181, so the permit build needs it. Before it the floor was go1.27.3.
+# The floor is go1.27.5, which fixes six standard-library advisories in 1.27.4 (GO-2026-7037,
+# GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052: CVE-2026-97048,
+# CVE-2026-97050, CVE-2026-97049, CVE-2026-97053, CVE-2026-97044 and CVE-2026-97047, in
+# net/http, net/http/httputil, mime/multipart and encoding/json). Before it the floor was
+# go1.27.4, the first 1.27 release whose net/http cannot be made to crash an HTTP/1 server
+# through the MaxBytesReader header race (GO-2026-6859 / CVE-2026-97054). OPA serves HTTP/1 on
+# 8181, so the permit build needs both. Before that the floor was go1.27.3.
 # 1.27.2 carried the standard-library fixes for CVE-2026-56857,
 # CVE-2026-78663 and the other stdlib CVEs Docker Scout reported against 1.27.1; 1.27.3 adds
 # a crypto/x509 deny list that rejects any chain through the eight eMudhra intermediates
@@ -135,11 +139,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # an ARG, splitting the FROM across lines or renaming the stage turns permit-opa's CI
 # red with "cannot compare go.mod's directive" - which is a fail-closed by design, but
 # it will look like an unrelated repo breaking for no reason.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS opa_build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS opa_build
 ENV GOTOOLCHAIN=local
 RUN v=$(go env GOVERSION) && \
-    [ "$(printf '%s\n' go1.27.4 "$v" | sort -V | head -n1)" = go1.27.4 ] || \
-    { echo "opa_build: $v is below the go1.27.4 floor (net/http MaxBytesReader crash, GO-2026-6859; eMudhra deny list from 1.27.3, CVE-2026-111943; stdlib CVEs fixed in 1.27.2)"; exit 1; } && \
+    [ "$(printf '%s\n' go1.27.5 "$v" | sort -V | head -n1)" = go1.27.5 ] || \
+    { echo "opa_build: $v is below the go1.27.5 floor (net/http, mime/multipart and encoding/json fixes, GO-2026-7037 to GO-2026-7052; net/http MaxBytesReader crash fixed in 1.27.4, GO-2026-6859; eMudhra deny list from 1.27.3, CVE-2026-111943; stdlib CVEs fixed in 1.27.2)"; exit 1; } && \
     echo "opa_build: building with $v"
 
 COPY custom* /custom

@@ -183,7 +183,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: permitio/permit-opa
-          ref: 4bc515eb87f154d335f1b4cad8a4532d6c404e1d  # permit-opa main at permitio/permit-opa#73: containerd/containerd/v2 2.2.10 (CVE-2026-95839)
+          ref: 287b0f7e7e4505d2bbe591574df9f2e4307954f9  # permit-opa main at permitio/permit-opa#80: golang.org/x/net 0.65.0 (CVE-2026-97044, CVE-2026-97047), go.opentelemetry.io/otel 1.48.0 (CVE-2026-128085)
           path: './permit-opa'
           token: ${{ steps.permit-opa-token.outputs.token }}
           # Nothing after the clone needs the token; don't leave it in .git/config.
