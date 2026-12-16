@@ -79,7 +79,9 @@ async fn check_all_health(state: &AppState, check_cache: bool) -> HealthResponse
             .as_ref()
             .is_none_or(|c| c.status == HealthStatusType::Ok);
 
-    if !all_healthy {
+    if all_healthy {
+        debug!("Health check passed for all components");
+    } else {
         let mut issues = Vec::new();
 
         if components.horizon.status != HealthStatusType::Ok {
@@ -110,8 +112,6 @@ async fn check_all_health(state: &AppState, check_cache: bool) -> HealthResponse
         }
 
         info!("Health check failed: {}", issues.join(", "));
-    } else {
-        debug!("Health check passed for all components");
     }
     HealthResponse {
         status: if all_healthy {
@@ -248,7 +248,7 @@ mod test {
         TestFixture::setup_logger(LevelFilter::Info);
         let (horizon_mock, opa_mock) = setup_healthy_mocks().await;
         let config = crate::config::PDPConfig::for_test_with_mocks(&horizon_mock, &opa_mock);
-        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock).await;
+        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock);
         let response = fixture.get("/health").await;
         response.assert_ok();
         let json_response = response.json();
@@ -273,7 +273,7 @@ mod test {
         let horizon_mock = MockServer::start().await;
         let opa_mock = MockServer::start().await;
         let config = crate::config::PDPConfig::for_test_with_mocks(&horizon_mock, &opa_mock);
-        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock).await;
+        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock);
         Mock::given(method("GET"))
             .and(path("/healthy"))
             .respond_with(ResponseTemplate::new(200))
@@ -300,7 +300,7 @@ mod test {
         let (horizon_mock, opa_mock) = setup_healthy_mocks().await;
         let mut config = crate::config::PDPConfig::for_test_with_mocks(&horizon_mock, &opa_mock);
         config.api_key = ApiKeySource::Horizon;
-        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock).await;
+        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock);
 
         let response = fixture.get("/health").await;
 
@@ -322,7 +322,7 @@ mod test {
         TestFixture::setup_logger(LevelFilter::Info);
         let (horizon_mock, opa_mock) = setup_healthy_mocks().await;
         let config = crate::config::PDPConfig::for_test_with_mocks(&horizon_mock, &opa_mock);
-        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock).await;
+        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock);
         let response = fixture.get("/ready").await;
         response.assert_ok();
         let json_response = response.json();
@@ -334,7 +334,7 @@ mod test {
         TestFixture::setup_logger(LevelFilter::Info);
         let (horizon_mock, opa_mock) = setup_healthy_mocks().await;
         let config = crate::config::PDPConfig::for_test_with_mocks(&horizon_mock, &opa_mock);
-        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock).await;
+        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock);
         let response = fixture.get("/healthy").await;
         response.assert_ok();
         let json_response = response.json();
@@ -346,7 +346,7 @@ mod test {
         TestFixture::setup_logger(LevelFilter::Info);
         let (horizon_mock, opa_mock) = setup_healthy_mocks().await;
         let config = crate::config::PDPConfig::for_test_with_mocks(&horizon_mock, &opa_mock);
-        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock).await;
+        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock);
         let response = fixture.get("/health?check_cache=true").await;
         response.assert_ok();
         let json_response = response.json();
@@ -368,7 +368,7 @@ mod test {
         TestFixture::setup_logger(LevelFilter::Info);
         let (horizon_mock, opa_mock) = setup_unhealthy_horizon_mock().await;
         let config = crate::config::PDPConfig::for_test_with_mocks(&horizon_mock, &opa_mock);
-        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock).await;
+        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock);
         let response = fixture.get("/health").await;
         assert_eq!(response.status, StatusCode::SERVICE_UNAVAILABLE);
         let json_response = response.json();
@@ -392,7 +392,7 @@ mod test {
         TestFixture::setup_logger(LevelFilter::Info);
         let (horizon_mock, opa_mock) = setup_unhealthy_horizon_mock().await;
         let config = crate::config::PDPConfig::for_test_with_mocks(&horizon_mock, &opa_mock);
-        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock).await;
+        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock);
         let response = fixture.get("/health?check_cache=true").await;
         assert_eq!(response.status, StatusCode::SERVICE_UNAVAILABLE);
         let json_response = response.json();
@@ -435,7 +435,7 @@ mod test {
 
         let mut config = crate::config::PDPConfig::for_test_with_mocks(&horizon_mock, &opa_mock);
         config.healthcheck_timeout = 0.5;
-        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock).await;
+        let fixture = TestFixture::with_config(config, opa_mock, horizon_mock);
 
         let start_time = Instant::now();
         let response_with_cache = fixture.get("/health?check_cache=true").await;
@@ -489,7 +489,7 @@ mod test {
             crate::config::PDPConfig::for_test_with_mocks(&horizon_mock_success, &opa_mock_success);
         config.healthcheck_timeout = 2.0;
         let fixture_success =
-            TestFixture::with_config(config, opa_mock_success, horizon_mock_success).await;
+            TestFixture::with_config(config, opa_mock_success, horizon_mock_success);
 
         let start_time_success = Instant::now();
         let response_success = fixture_success.get("/health?check_cache=true").await;

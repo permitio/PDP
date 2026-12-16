@@ -1,0 +1,37 @@
+{
+  "message": "gate-alert",
+  "case": "ci-worst-case",
+  "channel": "rnd",
+  "when": "A test of the limits, not a real run: every gate failed or was cancelled, on a long branch name with special characters.",
+  "payload": {
+    "text": ":rotating_light: CI failed on feature/a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-n… in permitio/PDP: `changes` failed; `pre-commit` was cancelled; `gitleaks` failed; `pytests` was cancelled; `build-pdp-image` failed; `pdp-tester` was cancelled; `dependency-review` failed; `python-audit` was cancelled; `rust-ci` failed; `cargo-audit` was cancelled; `cargo-deny` failed; `slack-scripts-test` was cancelled; `helm_test` failed.",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": ":rotating_light: CI failed on feature/a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-name-a-very-long-bra…",
+          "emoji": true
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*permitio/PDP*: `changes` failed; `pre-commit` was cancelled; `gitleaks` failed; `pytests` was cancelled; `build-pdp-image` failed; `pdp-tester` was cancelled; `dependency-review` failed; `python-audit` was cancelled; `rust-ci` failed; `cargo-audit` was cancelled; `cargo-deny` failed; `slack-scripts-test` was cancelled; `helm_test` failed. A job that hits its time limit ends cancelled."
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Branch `feature/a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-n…` · Commit <https://github.com/permitio/PDP/commit/0123456789abcdef0123456789abcdef01234567|0123456> · <https://github.com/permitio/PDP/actions/runs/42|View the run>"
+          }
+        ]
+      }
+    ],
+    "unfurl_links": false,
+    "unfurl_media": false
+  }
+}

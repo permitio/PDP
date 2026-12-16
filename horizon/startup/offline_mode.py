@@ -13,9 +13,7 @@ from horizon.startup.schemas import RemoteConfig, RemoteConfigBackup
 
 
 class OfflineModeManager:
-    """
-    A backup for the remote config, in case the sidecar can't fetch the remote config.
-    """
+    """A backup for the remote config, in case the sidecar can't fetch the remote config."""
 
     def __init__(self, backup_path: Path, api_key: str):
         self._backup_path = backup_path
@@ -33,7 +31,8 @@ class OfflineModeManager:
         )
         # We don't bother extracting the actual cryptographic bytes from the API key
         # (which has a urlsafe encoding + a prefix),
-        # The 512-bit entropy is still there, and HKDF's extract phase handles inputs of non-uniform randomness.
+        # The 512-bit entropy is still there, and HKDF's extract phase handles inputs of non-uniform
+        # randomness.
         key_bytes = hkdf.derive(self._api_key.encode("utf-8"))
         return base64.urlsafe_b64encode(key_bytes), base64.urlsafe_b64encode(salt)
 
@@ -61,7 +60,9 @@ class OfflineModeManager:
         )
         remote_config_backup: RemoteConfigBackup
         try:
-            remote_config_backup = RemoteConfigBackup.model_validate_json(self._backup_path.read_bytes())
+            remote_config_backup = RemoteConfigBackup.model_validate_json(
+                self._backup_path.read_bytes()
+            )
         except FileNotFoundError:
             logger.warning("Local backup file of sidecar config not found")
             return None
@@ -70,7 +71,9 @@ class OfflineModeManager:
             return None
 
         dec_key, _ = self._derive_backup_key(remote_config_backup.key_derivation_salt)
-        return RemoteConfig.model_validate_json(Fernet(dec_key).decrypt(remote_config_backup.enc_remote_config))
+        return RemoteConfig.model_validate_json(
+            Fernet(dec_key).decrypt(remote_config_backup.enc_remote_config)
+        )
 
     def process_remote_config(self, remote_config: RemoteConfig | None) -> RemoteConfig | None:
         if remote_config is None:

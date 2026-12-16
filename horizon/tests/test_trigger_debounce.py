@@ -22,6 +22,7 @@ tests in ``test_debounce_unit.py`` cover the same state machine directly, with a
 import asyncio
 import time
 from dataclasses import dataclass
+from typing import Any
 from unittest.mock import AsyncMock
 
 import aiohttp
@@ -78,7 +79,9 @@ def auth() -> dict[str, str]:
 # --- case 1: triggers within the window coalesce into a single underlying reload ---------
 
 
-def test_policy_triggers_within_window_coalesce(pdp: MockPermitPDP, auth: dict[str, str], monkeypatch):
+def test_policy_triggers_within_window_coalesce(
+    pdp: MockPermitPDP, auth: dict[str, str], monkeypatch
+):
     monkeypatch.setattr(sidecar_config, "TRIGGER_DEBOUNCE_SECONDS", WINDOW)
     trigger = AsyncMock()
     monkeypatch.setattr(pdp._opal.policy_updater, "trigger_update_policy", trigger)
@@ -102,7 +105,9 @@ def test_policy_triggers_within_window_coalesce(pdp: MockPermitPDP, auth: dict[s
     # and the trailing-edge tests in test_debounce_unit.py.
 
 
-def test_data_triggers_within_window_coalesce(pdp: MockPermitPDP, auth: dict[str, str], monkeypatch):
+def test_data_triggers_within_window_coalesce(
+    pdp: MockPermitPDP, auth: dict[str, str], monkeypatch
+):
     monkeypatch.setattr(sidecar_config, "TRIGGER_DEBOUNCE_SECONDS", WINDOW)
     get_base = AsyncMock()
     monkeypatch.setattr(pdp._opal.data_updater, "get_base_policy_data", get_base)
@@ -118,7 +123,9 @@ def test_data_triggers_within_window_coalesce(pdp: MockPermitPDP, auth: dict[str
     get_base.assert_awaited_once_with(data_fetch_reason="request from sdk")
 
 
-def test_canonical_and_legacy_policy_share_one_debouncer(pdp: MockPermitPDP, auth: dict[str, str], monkeypatch):
+def test_canonical_and_legacy_policy_share_one_debouncer(
+    pdp: MockPermitPDP, auth: dict[str, str], monkeypatch
+):
     # Alternating canonical + legacy alias within the window must still collapse into one reload:
     # both routes hit the same policy debouncer instance.
     monkeypatch.setattr(sidecar_config, "TRIGGER_DEBOUNCE_SECONDS", WINDOW)
@@ -136,7 +143,9 @@ def test_canonical_and_legacy_policy_share_one_debouncer(pdp: MockPermitPDP, aut
     trigger.assert_awaited_once_with(force_full_update=True)
 
 
-def test_canonical_and_legacy_data_share_one_debouncer(pdp: MockPermitPDP, auth: dict[str, str], monkeypatch):
+def test_canonical_and_legacy_data_share_one_debouncer(
+    pdp: MockPermitPDP, auth: dict[str, str], monkeypatch
+):
     monkeypatch.setattr(sidecar_config, "TRIGGER_DEBOUNCE_SECONDS", WINDOW)
     get_base = AsyncMock()
     monkeypatch.setattr(pdp._opal.data_updater, "get_base_policy_data", get_base)
@@ -157,7 +166,9 @@ def test_canonical_and_legacy_data_share_one_debouncer(pdp: MockPermitPDP, auth:
 # --- case 2: after the window elapses, the next trigger fires again ----------------------
 
 
-def test_trigger_fires_again_after_window_elapses(pdp: MockPermitPDP, auth: dict[str, str], monkeypatch):
+def test_trigger_fires_again_after_window_elapses(
+    pdp: MockPermitPDP, auth: dict[str, str], monkeypatch
+):
     monkeypatch.setattr(sidecar_config, "TRIGGER_DEBOUNCE_SECONDS", WINDOW)
     trigger = AsyncMock()
     monkeypatch.setattr(pdp._opal.policy_updater, "trigger_update_policy", trigger)
@@ -183,7 +194,9 @@ def test_trigger_fires_again_after_window_elapses(pdp: MockPermitPDP, auth: dict
 # --- case 3: window == 0 disables the TIME window (sequential triggers all pass through) --
 
 
-def test_zero_window_passes_every_sequential_trigger_through(pdp: MockPermitPDP, auth: dict[str, str], monkeypatch):
+def test_zero_window_passes_every_sequential_trigger_through(
+    pdp: MockPermitPDP, auth: dict[str, str], monkeypatch
+):
     # Note the scope: 0 disables the time window only. Concurrent triggers are still collapsed
     # by the in-flight guard (test_in_flight_guard_applies_even_with_the_window_disabled in
     # test_debounce_unit.py); these calls are sequential, so each completes before the next.
@@ -204,7 +217,9 @@ def test_zero_window_passes_every_sequential_trigger_through(pdp: MockPermitPDP,
 
 
 @pytest.mark.asyncio
-async def test_in_flight_guard_beats_an_elapsed_window(pdp: MockPermitPDP, auth: dict[str, str], monkeypatch):
+async def test_in_flight_guard_beats_an_elapsed_window(
+    pdp: MockPermitPDP, auth: dict[str, str], monkeypatch
+):
     """Set both conditions at once: a reload in flight AND a window that has already elapsed.
 
     Getting there needs three triggers, because a dispatch records ``_last_dispatched`` only
@@ -254,7 +269,8 @@ async def test_in_flight_guard_beats_an_elapsed_window(pdp: MockPermitPDP, auth:
             await asyncio.wait_for(started[0].wait(), timeout=TIMEOUT)
             assert debouncer._in_flight is True
             assert time.monotonic() - debouncer._last_dispatched > WINDOW, (
-                "the window must be elapsed, otherwise the window guard could be doing the coalescing"
+                "the window must be elapsed, otherwise the window guard could be doing "
+                "the coalescing"
             )
 
             # 3. The third trigger: only the in-flight guard can account for this coalesce.
@@ -263,7 +279,9 @@ async def test_in_flight_guard_beats_an_elapsed_window(pdp: MockPermitPDP, auth:
             #    also keeps a regression here failing rather than HANGING: a third call that
             #    wrongly dispatched would park on `release`, which nothing has set yet, and
             #    this repo has no pytest-timeout plugin to rescue the run.
-            third = await asyncio.wait_for(client.post("/data-updater/trigger", headers=auth), timeout=TIMEOUT)
+            third = await asyncio.wait_for(
+                client.post("/data-updater/trigger", headers=auth), timeout=TIMEOUT
+            )
             assert third.status_code == 200
             assert third.json() == COALESCED
             assert get_base.await_count == 2
@@ -299,7 +317,9 @@ async def test_in_flight_guard_beats_an_elapsed_window(pdp: MockPermitPDP, auth:
 # --- case 5: a dispatch that RAISES consumes the window and answers with a gateway error ---
 
 
-def test_control_plane_failure_502s_and_consumes_the_window(pdp: MockPermitPDP, auth: dict[str, str], monkeypatch):
+def test_control_plane_failure_502s_and_consumes_the_window(
+    pdp: MockPermitPDP, auth: dict[str, str], monkeypatch
+):
     """A FAILING control plane must be damped harder than a healthy one, not left unthrottled.
 
     ``get_policy_data_config`` raises ``ClientError`` on any non-200 from the control plane, so
@@ -370,12 +390,13 @@ def test_an_unexpected_error_is_still_a_500(pdp: MockPermitPDP, auth: dict[str, 
 @dataclass(frozen=True, kw_only=True)
 class UpdaterRoute:
     """A trigger route, the OpalClient attribute holding its updater, the updater method a reload
-    awaits and its arguments, and the route's 503 detail while that updater is disabled."""
+    awaits and its arguments, and the route's 503 detail while that updater is disabled.
+    """
 
     path: str
     updater: str
     reload: str
-    reload_kwargs: dict
+    reload_kwargs: dict[str, Any]
     disabled_detail: str
 
 
@@ -387,14 +408,18 @@ UPDATER_ROUTES = [
         updater="policy_updater",
         reload="trigger_update_policy",
         reload_kwargs={"force_full_update": True},
-        disabled_detail="Policy Updater is currently disabled. Dynamic policy updates are not available.",
+        disabled_detail=(
+            "Policy Updater is currently disabled. Dynamic policy updates are not available."
+        ),
     ),
     UpdaterRoute(
         path="/data-updater/trigger",
         updater="data_updater",
         reload="get_base_policy_data",
         reload_kwargs={"data_fetch_reason": "request from sdk"},
-        disabled_detail="Data Updater is currently disabled. Dynamic data updates are not available.",
+        disabled_detail=(
+            "Data Updater is currently disabled. Dynamic data updates are not available."
+        ),
     ),
 ]
 
@@ -426,7 +451,9 @@ def test_disabled_updater_503s_before_debouncer(
 # --- case 7: policy and data debouncers are independent; state is per-instance -----------
 
 
-def test_policy_and_data_debouncers_are_independent(pdp: MockPermitPDP, auth: dict[str, str], monkeypatch):
+def test_policy_and_data_debouncers_are_independent(
+    pdp: MockPermitPDP, auth: dict[str, str], monkeypatch
+):
     monkeypatch.setattr(sidecar_config, "TRIGGER_DEBOUNCE_SECONDS", WINDOW)
     policy_trigger = AsyncMock()
     data_get_base = AsyncMock()
@@ -449,7 +476,9 @@ def test_debounce_state_is_per_pdp_instance(auth: dict[str, str], monkeypatch):
     pdp_a = MockPermitPDP()
     trigger_a = AsyncMock()
     monkeypatch.setattr(pdp_a._opal.policy_updater, "trigger_update_policy", trigger_a)
-    resp_a = TestClient(pdp_a._app).post("/policy-updater/trigger", headers=auth, follow_redirects=False)
+    resp_a = TestClient(pdp_a._app).post(
+        "/policy-updater/trigger", headers=auth, follow_redirects=False
+    )
     assert resp_a.status_code == 200
     assert resp_a.json() == DISPATCHED
     trigger_a.assert_awaited_once()
@@ -459,7 +488,9 @@ def test_debounce_state_is_per_pdp_instance(auth: dict[str, str], monkeypatch):
     pdp_b = MockPermitPDP()
     trigger_b = AsyncMock()
     monkeypatch.setattr(pdp_b._opal.policy_updater, "trigger_update_policy", trigger_b)
-    resp_b = TestClient(pdp_b._app).post("/policy-updater/trigger", headers=auth, follow_redirects=False)
+    resp_b = TestClient(pdp_b._app).post(
+        "/policy-updater/trigger", headers=auth, follow_redirects=False
+    )
     assert resp_b.status_code == 200
     assert resp_b.json() == DISPATCHED
     trigger_b.assert_awaited_once()

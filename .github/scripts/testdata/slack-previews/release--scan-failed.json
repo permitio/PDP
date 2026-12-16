@@ -1,0 +1,50 @@
+{
+  "message": "release",
+  "case": "scan-failed",
+  "channel": "rnd",
+  "when": "The pre-publish scan found an unwaived CRITICAL or HIGH, so nothing was published.",
+  "payload": {
+    "text": ":x: Release failed: permitio/pdp-v2:0.9.17. scan-pdp-release failed.",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": ":x: Release failed: permitio/pdp-v2:0.9.17",
+          "emoji": true
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*permitio/pdp-v2:0.9.17 was not released*: scan-pdp-release failed. The pre-publish scan did not pass. Nothing reached Docker Hub, and ECS was not touched. The run says which platform failed and why."
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": "*Release*\n<https://github.com/permitio/PDP/releases/tag/0.9.17|PDP 0.9.17>"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*Jobs*\n:white_check_mark: check-release\n:white_check_mark: pdp-tests\n:white_check_mark: build-pdp-release\n:x: scan-pdp-release failed\n:x: publish-pdp-release did not run\n:x: verify-pdp-release did not run"
+          }
+        ]
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Branch `0.9.17` · Commit <https://github.com/permitio/PDP/commit/0123456789abcdef0123456789abcdef01234567|0123456> · <https://github.com/permitio/PDP/actions/runs/42|View the run>"
+          }
+        ]
+      }
+    ],
+    "unfurl_links": false,
+    "unfurl_media": false
+  }
+}

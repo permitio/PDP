@@ -1,0 +1,44 @@
+{
+  "message": "gate-alert",
+  "case": "hardening-cancelled",
+  "channel": "rnd",
+  "when": "The Workflow Hardening check ran past its time limit on a push to main.",
+  "payload": {
+    "text": ":rotating_light: Workflow Hardening was cancelled on main in permitio/PDP: `workflow-hardening` was cancelled.",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": ":rotating_light: Workflow Hardening was cancelled on main",
+          "emoji": true
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*permitio/PDP*: `workflow-hardening` was cancelled. A job that hits its time limit ends cancelled."
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "actionlint or zizmor found a problem in a workflow, or could not run. The run's log has the findings."
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Branch `main` · Commit <https://github.com/permitio/PDP/commit/0123456789abcdef0123456789abcdef01234567|0123456> · <https://github.com/permitio/PDP/actions/runs/42|View the run>"
+          }
+        ]
+      }
+    ],
+    "unfurl_links": false,
+    "unfurl_media": false
+  }
+}

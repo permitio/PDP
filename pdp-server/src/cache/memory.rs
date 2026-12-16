@@ -14,9 +14,10 @@ impl InMemoryCache {
     /// Initialize a new in-memory cache instance
     pub fn new(ttl_secs: u64, capacity_mib: usize) -> Result<Self, String> {
         // Convert MiB to bytes for max_capacity (1 MiB = 1024 * 1024 bytes)
-        let max_capacity_bytes: u64 = (capacity_mib * 1024 * 1024)
-            .try_into()
-            .expect("Capacity overflow");
+        let max_capacity_bytes: u64 = capacity_mib
+            .checked_mul(1024 * 1024)
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .ok_or_else(|| format!("Capacity overflow: {capacity_mib} MiB is too large"))?;
 
         let cache = MokaCache::builder()
             .time_to_live(Duration::from_secs(ttl_secs))
@@ -140,5 +141,11 @@ mod tests {
             found_items < 10,
             "Expected some items to be evicted, but found {found_items} items"
         );
+    }
+
+    #[test]
+    fn test_capacity_overflow_is_an_error() {
+        let result = InMemoryCache::new(60, usize::MAX);
+        assert!(result.is_err_and(|e| e.contains("Capacity overflow")));
     }
 }

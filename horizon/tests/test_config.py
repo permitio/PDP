@@ -1,9 +1,9 @@
 """How horizon.config reads PDP_IGNORE_DEFAULT_DATA_UPDATE_CALLBACKS_URLS.
 
-The PDP drops a default data-update callback whose URL is IN this setting. Read as a raw string, `in`
-was a substring test, so a callback whose URL merely appears inside the JSON text was dropped too.
-Plain text that worked as a raw string still works: an empty value, a bare URL, URLs separated by
-commas or spaces.
+The PDP drops a default data-update callback whose URL is IN this setting. Read as a raw string,
+`in` was a substring test, so a callback whose URL merely appears inside the JSON text was dropped
+too. Plain text that worked as a raw string still works: an empty value, a bare URL, URLs separated
+by commas or spaces.
 """
 
 import json
@@ -28,9 +28,13 @@ CACHE_REBUILD = "http://localhost:8181/v1/data/permit/rebac/cache_rebuild"
 
 def _shipped_value() -> str:
     """The value the Dockerfile sets, so a malformed default fails here and not at PDP startup."""
-    match = re.search(rf"^ENV PDP_{SETTING}='(.*)'$", (REPO_ROOT / "Dockerfile").read_text(), re.MULTILINE)
+    match = re.search(
+        rf"^ENV PDP_{SETTING}='(.*)'$", (REPO_ROOT / "Dockerfile").read_text(), re.MULTILINE
+    )
     assert match is not None, f"Dockerfile no longer sets PDP_{SETTING} as ENV PDP_{SETTING}='...'"
-    return match.group(1)
+    value = match.group(1)
+    assert isinstance(value, str)
+    return value
 
 
 def _load_in_fresh_interpreter(env_value: str) -> subprocess.CompletedProcess[str]:
@@ -38,7 +42,10 @@ def _load_in_fresh_interpreter(env_value: str) -> subprocess.CompletedProcess[st
 
     A new interpreter, because the config singleton reads the environment once, at import.
     """
-    code = f"import json; from horizon.config import sidecar_config; print(json.dumps(sidecar_config.{SETTING}))"
+    code = (
+        "import json; from horizon.config import sidecar_config; "
+        f"print(json.dumps(sidecar_config.{SETTING}))"
+    )
     return subprocess.run(
         [sys.executable, "-c", code],
         cwd=REPO_ROOT,
@@ -68,7 +75,11 @@ def test_the_shipped_value_reads_as_a_list_of_urls():
         pytest.param("", [], id="empty"),
         pytest.param("   ", [], id="blank"),
         pytest.param(CACHE_REBUILD, [CACHE_REBUILD], id="bare-url"),
-        pytest.param("http://a/cb, http://b/cb http://c/cb", ["http://a/cb", "http://b/cb", "http://c/cb"], id="list"),
+        pytest.param(
+            "http://a/cb, http://b/cb http://c/cb",
+            ["http://a/cb", "http://b/cb", "http://c/cb"],
+            id="list",
+        ),
     ],
 )
 def test_plain_text_reads_as_the_urls_it_holds(env_value: str, urls: list[str]):
@@ -82,7 +93,9 @@ def test_plain_text_reads_as_the_urls_it_holds(env_value: str, urls: list[str]):
     ("env_value", "urls"),
     [
         pytest.param('"http://a/cb"', ["http://a/cb"], id="double-quoted"),
-        pytest.param("'http://a/cb', 'http://b/cb'", ["http://a/cb", "http://b/cb"], id="single-quoted"),
+        pytest.param(
+            "'http://a/cb', 'http://b/cb'", ["http://a/cb", "http://b/cb"], id="single-quoted"
+        ),
     ],
 )
 def test_quotes_around_plain_text_urls_are_dropped(env_value: str, urls: list[str]):
@@ -92,10 +105,14 @@ def test_quotes_around_plain_text_urls_are_dropped(env_value: str, urls: list[st
 @pytest.mark.parametrize(
     ("env_value", "reason"),
     [
-        pytest.param("['http://a/x']", "JSON needs double quotes around each URL", id="python-list"),
+        pytest.param(
+            "['http://a/x']", "JSON needs double quotes around each URL", id="python-list"
+        ),
         pytest.param("[http://a/x, http://b/y]", "put each URL in double quotes", id="unquoted"),
         pytest.param('["http://a/x",]', "remove the trailing comma", id="trailing-comma"),
-        pytest.param('{"url": "http://a/x"}', "it is a JSON object, not a list of URLs", id="object"),
+        pytest.param(
+            '{"url": "http://a/x"}', "it is a JSON object, not a list of URLs", id="object"
+        ),
         pytest.param("[1, 2]", "item 0 is 1, which is not a URL in double quotes", id="number"),
         pytest.param('["http://a/x", ["nested"]]', 'item 1 is ["nested"]', id="nested"),
     ],
@@ -123,7 +140,9 @@ def test_a_long_malformed_value_is_shown_shortened():
     assert f"Got: {value[:200]}...\n" in str(exc_info.value)
 
 
-@pytest.mark.parametrize("env_value", ['{"url": "http://a"}', "[1, [", '["http://a", ["nested"]]', "['http://a']"])
+@pytest.mark.parametrize(
+    "env_value", ['{"url": "http://a"}', "[1, [", '["http://a", ["nested"]]', "['http://a']"]
+)
 def test_json_that_is_not_a_list_of_urls_stops_startup(env_value: str):
     result = _load_in_fresh_interpreter(env_value)
 
@@ -159,7 +178,9 @@ def logged():
     logger.remove(handler_id)
 
 
-def test_a_malformed_control_plane_override_keeps_the_current_value_and_says_why(monkeypatch, logged):
+def test_a_malformed_control_plane_override_keeps_the_current_value_and_says_why(
+    monkeypatch, logged
+):
     monkeypatch.setattr(sidecar_config, SETTING, [CACHE_REBUILD])
 
     apply_config({SETTING: "['http://a/cb']"}, sidecar_config)
@@ -181,7 +202,9 @@ def _remove_ignored(monkeypatch, ignored: list[str], registered: list[str]) -> l
 
 
 def test_an_exact_url_drops_its_callback_without_a_warning(monkeypatch, logged):
-    remaining = _remove_ignored(monkeypatch, [CACHE_REBUILD], [CACHE_REBUILD, "http://opal/data/callback_report"])
+    remaining = _remove_ignored(
+        monkeypatch, [CACHE_REBUILD], [CACHE_REBUILD, "http://opal/data/callback_report"]
+    )
 
     assert remaining == ["http://opal/data/callback_report"]
     assert not [line for line in logged if line.startswith("WARNING|")]
@@ -196,7 +219,9 @@ def test_an_exact_url_drops_its_callback_without_a_warning(monkeypatch, logged):
         pytest.param("http://localhost:8181/v1/data/permit/rebac", id="prefix"),
     ],
 )
-def test_a_near_miss_keeps_the_callback_and_warns_with_the_url_to_use(monkeypatch, logged, near_miss: str):
+def test_a_near_miss_keeps_the_callback_and_warns_with_the_url_to_use(
+    monkeypatch, logged, near_miss: str
+):
     remaining = _remove_ignored(monkeypatch, [near_miss], [CACHE_REBUILD])
 
     assert remaining == [CACHE_REBUILD]

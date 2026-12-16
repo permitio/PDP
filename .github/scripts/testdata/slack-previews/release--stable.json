@@ -1,0 +1,53 @@
+{
+  "message": "release",
+  "case": "stable",
+  "channel": "rnd",
+  "when": "Docker Hub has a stable release and its attestations verified, so `latest` points to it, and the chart's appVersion is due.",
+  "payload": {
+    "text": ":rocket: permitio/pdp-v2:0.9.17 is on Docker Hub: `latest` now points to it.",
+    "blocks": [
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": ":rocket: *permitio/pdp-v2:0.9.17 is on Docker Hub*: `latest` now points to it."
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": "*Release*\n<https://github.com/permitio/PDP/releases/tag/0.9.17|PDP 0.9.17>"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*Docker Hub*\n<https://hub.docker.com/r/permitio/pdp-v2/tags?name=0.9.17|permitio/pdp-v2:0.9.17>"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*Index digest*\n`sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Next*: bump `charts/pdp` appVersion to `0.9.17` in a PR."
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Branch `main` · Commit <https://github.com/permitio/PDP/commit/0123456789abcdef0123456789abcdef01234567|0123456> · <https://github.com/permitio/PDP/actions/runs/42|View the run>"
+          }
+        ]
+      }
+    ],
+    "unfurl_links": false,
+    "unfurl_media": false
+  }
+}

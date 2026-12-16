@@ -141,9 +141,11 @@ impl CacheBackend for Cache {
 pub async fn create_cache(config: &crate::config::PDPConfig) -> Result<Cache, CacheError> {
     match config.cache.store {
         crate::config::CacheStore::InMemory => {
-            let cache =
-                memory::InMemoryCache::new(config.cache.ttl as u64, config.cache.memory.capacity)
-                    .map_err(CacheError::Config)?;
+            let cache = memory::InMemoryCache::new(
+                u64::from(config.cache.ttl),
+                config.cache.memory.capacity,
+            )
+            .map_err(CacheError::Config)?;
             Ok(Cache::InMemory(cache))
         }
         crate::config::CacheStore::Redis => {
@@ -152,9 +154,10 @@ pub async fn create_cache(config: &crate::config::PDPConfig) -> Result<Cache, Ca
                     "Redis URL is required for Redis cache".to_string(),
                 ));
             }
-            let cache = redis::RedisCache::new(&config.cache.redis.url, config.cache.ttl as u64)
-                .await
-                .map_err(CacheError::Config)?;
+            let cache =
+                redis::RedisCache::new(&config.cache.redis.url, u64::from(config.cache.ttl))
+                    .await
+                    .map_err(CacheError::Config)?;
             Ok(Cache::Redis(cache))
         }
         crate::config::CacheStore::None => {

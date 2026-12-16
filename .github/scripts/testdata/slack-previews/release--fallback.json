@@ -1,0 +1,37 @@
+{
+  "message": "release",
+  "case": "fallback",
+  "channel": "rnd",
+  "when": "The release's outcome was not posted, here because the checkout failed after the publish, so the job's last step posts this with bash, jq and curl.",
+  "payload": {
+    "text": ":x: Release alert: the release workflow failed",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": ":x: Release alert: the release workflow failed",
+          "emoji": true
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "The release workflow for 0.9.17 could not post its result. The publish-pdp-release job passed."
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "<https://github.com/permitio/PDP/actions/runs/42|View the run>"
+          }
+        ]
+      }
+    ],
+    "unfurl_links": false,
+    "unfurl_media": false
+  }
+}

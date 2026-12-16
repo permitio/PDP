@@ -27,7 +27,9 @@ def proxy_client(monkeypatch) -> TestClient:
     return TestClient(app)
 
 
-@pytest.mark.parametrize(("route", "backend"), [("/cloud", CLOUD_BACKEND), ("/sdk", LEGACY_BACKEND)])
+@pytest.mark.parametrize(
+    ("route", "backend"), [("/cloud", CLOUD_BACKEND), ("/sdk", LEGACY_BACKEND)]
+)
 @pytest.mark.parametrize(
     ("query_string", "expected"),
     [
@@ -41,7 +43,11 @@ def proxy_client(monkeypatch) -> TestClient:
     ids=["none", "single", "repeated"],
 )
 def test_proxy_forwards_every_query_parameter_value_in_order(
-    proxy_client: TestClient, route: str, backend: str, query_string: str, expected: list[tuple[str, str]]
+    proxy_client: TestClient,
+    route: str,
+    backend: str,
+    query_string: str,
+    expected: list[tuple[str, str]],
 ):
     with aioresponses() as backend_mock:
         backend_mock.get(re.compile(rf"^{re.escape(backend)}/v2/role_assignments"), payload=[])

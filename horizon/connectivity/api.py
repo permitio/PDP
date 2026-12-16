@@ -41,7 +41,10 @@ def init_connectivity_router(opal_client: OpalClient):
         status_code=status.HTTP_200_OK,
         response_model=ConnectivityStatus,
         summary="Get control plane connectivity status",
-        description="Returns the current connectivity state to the control plane and whether offline mode is enabled.",
+        description=(
+            "Returns the current connectivity state to the control plane and whether "
+            "offline mode is enabled."
+        ),
     )
     async def get_connectivity_status():
         return ConnectivityStatus(
@@ -90,8 +93,11 @@ def init_connectivity_router(opal_client: OpalClient):
             500: {"description": "Failed to disable control plane connectivity"},
         },
         summary="Disable control plane connectivity",
-        description="Stops the policy and data updaters, disconnecting from the control plane. "
-        "Requires offline mode to be enabled. The policy store continues serving from its current state.",
+        description=(
+            "Stops the policy and data updaters, disconnecting from the control plane. "
+            "Requires offline mode to be enabled. The policy store continues serving from "
+            "its current state."
+        ),
     )
     async def disable_connectivity():
         if not opal_client.offline_mode_enabled:

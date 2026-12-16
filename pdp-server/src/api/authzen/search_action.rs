@@ -51,7 +51,7 @@ impl From<ActionSearchRequest> for UserPermissionsQuery {
             .properties
             .unwrap_or_default()
             .get("tenant")
-            .map(|v| v.to_string());
+            .map(ToString::to_string);
 
         let resources = req.resource.id.map(|id| vec![id]);
 

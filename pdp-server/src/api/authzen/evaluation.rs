@@ -699,7 +699,7 @@ mod tests {
 
         // Verify it's a plain string, not JSON
         assert!(
-            !error_response_text.starts_with("{"),
+            !error_response_text.starts_with('{'),
             "AuthZen errors must be plain strings per spec section 12.1.11, got: {error_response_text}"
         );
         assert!(
@@ -806,7 +806,7 @@ mod tests {
             let error_text = String::from_utf8_lossy(&response.body);
             assert_eq!(error_text.trim(), "Internal server error");
             assert!(
-                !error_text.contains("{"),
+                !error_text.contains('{'),
                 "Error must be plain string per AuthZen spec"
             );
             fixture.opa_mock.verify().await;

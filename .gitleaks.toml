@@ -1,0 +1,17 @@
+# gitleaks configuration, read by the pre-commit hook in .pre-commit-config.yaml and by the
+# gitleaks job in .github/workflows/tests.yml, which scans a pull request's new commits.
+#
+# GitHub secret scanning has no pattern for Permit API keys, so the permit-api-key rule below
+# is what catches one before it reaches git. Add an allowlist entry only for a real false
+# positive, scoped as narrowly as possible, with a comment saying why it is not a secret.
+
+title = "PDP gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "permit-api-key"
+description = "Permit.io API key"
+regex = '''permit_key_[A-Za-z0-9]{20,}'''
+keywords = ["permit_key_"]

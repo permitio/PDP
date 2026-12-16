@@ -11,6 +11,12 @@
 # which is the intended prompt to re-check it. Push the date out deliberately; do
 # not delete the field. See PER-15358.
 #
+# An entry may name the GHSA id of its advisory under `ghsa:`, one id or a list of them.
+# Trivy ignores the key; the parity check reads it. Each GHSA named here must also be in the
+# `allow-ghsas` of the dependency-review step in .github/workflows/tests.yml, and each GHSA
+# allowed there must belong to an entry here. An entry whose `id` is a GHSA id needs no
+# `ghsa:` key. .github/scripts/check_waiver_parity.py fails on a mismatch either way.
+#
 # Empty since PER-16197. The four starlette waivers (opal-common 0.9.6 capped
 # starlette<1) went when the PDP moved to OPAL 0.10 and starlette 1.x; the ddtrace
 # one went in PER-17853.

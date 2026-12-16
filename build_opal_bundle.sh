@@ -44,6 +44,10 @@ if [ "${PDP_VANILLA:-}" != "true" ]; then
   # Custom OPA tarball creation section
   build_root="$PWD"
   cd "../permit-opa"
+  # `find *`, not `find ./*`: a `./` prefix would rename every archive entry, and GNU tar's
+  # `--exclude '.*'` would then drop them all. The checkout has no top-level name starting
+  # with `-`.
+  # shellcheck disable=SC2035
   find * \( -name '*go*' -o -name 'LICENSE.md' \) -print0 | xargs -0 tar -czf "$build_root"/custom/custom_opa.tar.gz --exclude '.*'
   cd "$build_root"
   echo "Custom OPA tarball created successfully."

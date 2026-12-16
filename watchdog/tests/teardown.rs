@@ -30,7 +30,7 @@ impl log::Log for StartLines {
             || line.starts_with("Watchdog received restart signal")
             || line.starts_with("Watchdog shut down; not starting")
         {
-            self.0.lock().unwrap().push(line);
+            self.0.lock().expect("log lines lock").push(line);
         }
     }
 
@@ -53,7 +53,7 @@ fn lines_of(prefix: &str, marker: &str) -> usize {
     start_lines()
         .0
         .lock()
-        .unwrap()
+        .expect("log lines lock")
         .iter()
         .filter(|line| line.starts_with(prefix) && line.contains(marker))
         .count()
@@ -81,7 +81,7 @@ fn stops_of(marker: &str) -> usize {
 fn marker(name: &str, round: usize) -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .expect("system clock after the Unix epoch")
         .as_nanos();
     format!("{name}-{round}-{nanos}")
 }

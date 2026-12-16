@@ -9,7 +9,7 @@ import itertools
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import pytest
 import yaml
@@ -55,14 +55,18 @@ ALL_SETTINGS = [
     )
 ]
 CONFIG_FILE_SETTINGS = [
-    settings for settings in ALL_SETTINGS if settings.decision_logs or settings.plugins or settings.console
+    settings
+    for settings in ALL_SETTINGS
+    if settings.decision_logs or settings.plugins or settings.console
 ]
 
 
 @pytest.fixture
 def opa_files(monkeypatch, tmp_path) -> SimpleNamespace:
     """Write the OPA files under tmp_path, and answer the API key lookup without a control plane."""
-    files = SimpleNamespace(config=tmp_path / "opa" / "config.yaml", authz=tmp_path / "opa" / "basic-authz.rego")
+    files = SimpleNamespace(
+        config=tmp_path / "opa" / "config.yaml", authz=tmp_path / "opa" / "basic-authz.rego"
+    )
     monkeypatch.setattr(sidecar_config, "OPA_CONFIG_FILE_PATH", str(files.config))
     monkeypatch.setattr(sidecar_config, "OPA_AUTH_POLICY_FILE_PATH", str(files.authz))
     monkeypatch.setattr(sidecar_config, "OPA_DECISION_LOG_INGRESS_BACKEND_TIER_URL", BACKEND_TIER)
@@ -73,13 +77,22 @@ def opa_files(monkeypatch, tmp_path) -> SimpleNamespace:
 
 @pytest.fixture
 def inline_opa_config(monkeypatch) -> OpaServerOptions:
-    """The image's OPAL_INLINE_OPA_CONFIG. The OPAL settings the PDP may change are restored after."""
+    """The image's OPAL_INLINE_OPA_CONFIG.
+
+    The OPAL settings the PDP may change are restored after.
+    """
     shipped = OpaServerOptions(v0_compatible=True)
     monkeypatch.setattr(opal_client_config, "INLINE_OPA_CONFIG", shipped)
-    monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_TOKEN", opal_client_config.POLICY_STORE_AUTH_TOKEN)
-    monkeypatch.setattr(opal_client_config, "POLICY_STORE_AUTH_TYPE", opal_client_config.POLICY_STORE_AUTH_TYPE)
+    monkeypatch.setattr(
+        opal_client_config, "POLICY_STORE_AUTH_TOKEN", opal_client_config.POLICY_STORE_AUTH_TOKEN
+    )
+    monkeypatch.setattr(
+        opal_client_config, "POLICY_STORE_AUTH_TYPE", opal_client_config.POLICY_STORE_AUTH_TYPE
+    )
     monkeypatch.setattr(opal_client_config, "INLINE_OPA_LOG_FORMAT", EngineLogFormat.NONE)
-    monkeypatch.setattr(opal_common_config, "LOG_MODULE_EXCLUDE_LIST", ["uvicorn", OPA_LOGGER_MODULE])
+    monkeypatch.setattr(
+        opal_common_config, "LOG_MODULE_EXCLUDE_LIST", ["uvicorn", OPA_LOGGER_MODULE]
+    )
     return shipped
 
 
@@ -87,7 +100,9 @@ def inline_opa_config(monkeypatch) -> OpaServerOptions:
 def logged_warnings() -> Iterator[list[str]]:
     """Every loguru message at WARNING or above emitted during the test."""
     messages: list[str] = []
-    sink_id = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+    sink_id = logger.add(
+        lambda message: messages.append(message.record["message"]), level="WARNING"
+    )
     yield messages
     logger.remove(sink_id)
 
@@ -99,8 +114,8 @@ def _configure(monkeypatch, settings: OpaSettings) -> None:
     monkeypatch.setattr(sidecar_config, "OPA_DECISION_LOG_CONSOLE", settings.console)
 
 
-def _expected_config(settings: OpaSettings) -> dict:
-    expected: dict = {}
+def _expected_config(settings: OpaSettings) -> dict[str, Any]:
+    expected: dict[str, Any] = {}
     if settings.decision_logs:
         expected["services"] = {
             "permit_io": {"url": BACKEND_TIER, "credentials": {"bearer": {"token": API_KEY}}},
@@ -122,14 +137,17 @@ def _expected_config(settings: OpaSettings) -> dict:
     if settings.plugins:
         # A plugin with an empty config is written as `permit_graph:`, which YAML reads as null.
         expected["plugins"] = {
-            plugin_id: plugin_config or None for plugin_id, plugin_config in settings.plugins.items()
+            plugin_id: plugin_config or None
+            for plugin_id, plugin_config in settings.plugins.items()
         }
     return expected
 
 
 def _configure_inline_opa_config() -> OpaServerOptions:
     PermitPDP._configure_inline_opa_config()
-    return opal_client_config.INLINE_OPA_CONFIG
+    config = opal_client_config.INLINE_OPA_CONFIG
+    assert isinstance(config, OpaServerOptions)
+    return config
 
 
 @pytest.mark.parametrize("settings", ALL_SETTINGS, ids=lambda settings: settings.id)
@@ -178,7 +196,9 @@ def test_a_required_bearer_token_alone_writes_no_config_file(monkeypatch, opa_fi
     assert configured.v0_compatible is True  # the image's own setting is kept
 
 
-def test_with_nothing_to_add_the_inline_config_is_left_as_it_is(monkeypatch, opa_files, inline_opa_config):
+def test_with_nothing_to_add_the_inline_config_is_left_as_it_is(
+    monkeypatch, opa_files, inline_opa_config
+):
     _configure(monkeypatch, OpaSettings(decision_logs=False, plugins={}, bearer_required=False))
 
     configured = _configure_inline_opa_config()
@@ -193,9 +213,13 @@ def test_a_different_config_file_in_the_inline_config_is_replaced_with_a_warning
 ):
     user_config_file = "/etc/opa/user-config.yaml"
     monkeypatch.setattr(
-        opal_client_config, "INLINE_OPA_CONFIG", OpaServerOptions(v0_compatible=True, config_file=user_config_file)
+        opal_client_config,
+        "INLINE_OPA_CONFIG",
+        OpaServerOptions(v0_compatible=True, config_file=user_config_file),
     )
-    _configure(monkeypatch, OpaSettings(decision_logs=False, plugins=PLUGINS, bearer_required=False))
+    _configure(
+        monkeypatch, OpaSettings(decision_logs=False, plugins=PLUGINS, bearer_required=False)
+    )
 
     configured = _configure_inline_opa_config()
 
@@ -210,9 +234,13 @@ def test_the_pdp_config_file_already_in_the_inline_config_is_kept_without_a_warn
     monkeypatch, opa_files, logged_warnings
 ):
     monkeypatch.setattr(
-        opal_client_config, "INLINE_OPA_CONFIG", OpaServerOptions(v0_compatible=True, config_file=str(opa_files.config))
+        opal_client_config,
+        "INLINE_OPA_CONFIG",
+        OpaServerOptions(v0_compatible=True, config_file=str(opa_files.config)),
     )
-    _configure(monkeypatch, OpaSettings(decision_logs=False, plugins=PLUGINS, bearer_required=False))
+    _configure(
+        monkeypatch, OpaSettings(decision_logs=False, plugins=PLUGINS, bearer_required=False)
+    )
 
     configured = _configure_inline_opa_config()
 

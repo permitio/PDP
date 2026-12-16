@@ -1,4 +1,4 @@
-"""Tests for check_trust_store.py, the image build's gate on the compromised eMudhra CAs (PER-17672).
+"""Tests for check_trust_store.py, the image build's gate on compromised eMudhra CAs (PER-17672).
 
 The image runs the script against its real trust stores, where none of the keys should be
 present, so a broken check passes there silently. These tests feed it stores that do hold them.
@@ -25,7 +25,10 @@ import check_trust_store
 FIXTURE = Path(__file__).with_name("emudhra_compromised_cas.pem")
 # A PEM block, and the first of the comment lines above it, if any.
 BLOCK = re.compile(
-    r"(?:^# ([^\n]+)\n)?(?:^#[^\n]*\n)*(-----BEGIN CERTIFICATE-----\n.+?-----END CERTIFICATE-----\n)",
+    (
+        r"(?:^# ([^\n]+)\n)?(?:^#[^\n]*\n)*(-----BEGIN CERTIFICATE-----\n.+?-----END "
+        r"CERTIFICATE-----\n)"
+    ),
     re.MULTILINE | re.DOTALL,
 )
 # The fixture's certificates by the name in the comment above each.
@@ -40,7 +43,8 @@ def _blocks(text: str) -> list[str]:
 
 def _key_hash(pem: str) -> str | None:
     """The SubjectPublicKeyInfo SHA-256, computed by cryptography rather than by the script; None
-    for a certificate cryptography refuses to load."""
+    for a certificate cryptography refuses to load.
+    """
     try:
         with warnings.catch_warnings():
             # A non-positive serial in a real root only warns, for now; a later cryptography will
@@ -49,7 +53,9 @@ def _key_hash(pem: str) -> str | None:
             cert = x509.load_pem_x509_certificate(pem.encode())
     except ValueError:
         return None
-    return hashlib.sha256(cert.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+    return hashlib.sha256(
+        cert.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    ).hexdigest()
 
 
 def _relabelled(pem: str, label: str, trailer: bytes = b"") -> str:
@@ -62,7 +68,9 @@ def _relabelled(pem: str, label: str, trailer: bytes = b"") -> str:
 def stores(tmp_path, monkeypatch):
     """A certifi bundle, a system bundle and a certificate directory, holding clean roots only."""
     certifi_pems = _blocks(Path(certifi.where()).read_text())
-    clean = "".join(pem for pem in certifi_pems if _key_hash(pem) not in check_trust_store.DISTRUSTED_KEYS)
+    clean = "".join(
+        pem for pem in certifi_pems if _key_hash(pem) not in check_trust_store.DISTRUSTED_KEYS
+    )
     certifi_bundle = tmp_path / "cacert.pem"
     system_bundle = tmp_path / "cert.pem"
     certs_dir = tmp_path / "certs"
@@ -74,7 +82,12 @@ def stores(tmp_path, monkeypatch):
         check_trust_store.ssl,
         "get_default_verify_paths",
         lambda: ssl.DefaultVerifyPaths(
-            str(system_bundle), str(certs_dir), "SSL_CERT_FILE", str(system_bundle), "SSL_CERT_DIR", str(certs_dir)
+            str(system_bundle),
+            str(certs_dir),
+            "SSL_CERT_FILE",
+            str(system_bundle),
+            "SSL_CERT_DIR",
+            str(certs_dir),
         ),
     )
     return certifi_bundle, system_bundle, certs_dir
@@ -125,7 +138,8 @@ def test_root_in_the_certificate_directory_is_found(stores):
 
 @pytest.mark.parametrize(
     ("label", "trailer"),
-    # A TRUSTED CERTIFICATE's DER is followed by OpenSSL's trust settings; any DER element stands in.
+    # A TRUSTED CERTIFICATE's DER is followed by OpenSSL's trust settings; any DER element stands
+    # in.
     [("TRUSTED CERTIFICATE", bytes.fromhex("3003020100")), ("X509 CERTIFICATE", b"")],
 )
 def test_every_label_openssl_loads_is_read(stores, label, trailer):
@@ -149,7 +163,10 @@ def test_a_symlinked_default_ca_file_is_read_once(stores):
     real_bundle = system_bundle.rename(certs_dir / "ca-certificates.crt")
     real_bundle.write_text(real_bundle.read_text() + CAS[G3])
     system_bundle.symlink_to("certs/ca-certificates.crt")
-    assert check_trust_store.trust_stores() == ([certifi_bundle.resolve(), real_bundle.resolve()], [])
+    assert check_trust_store.trust_stores() == (
+        [certifi_bundle.resolve(), real_bundle.resolve()],
+        [],
+    )
     assert check_trust_store.find_distrusted() == {real_bundle.resolve(): [G3]}
 
 
@@ -165,15 +182,21 @@ def test_an_empty_or_missing_bundle_fails(stores, store, state):
         check_trust_store.find_distrusted()
 
 
-@pytest.mark.parametrize("body", ["", "not base64!\n", base64.encodebytes(b"\x30\x82\x01\x00").decode()])
+@pytest.mark.parametrize(
+    "body", ["", "not base64!\n", base64.encodebytes(b"\x30\x82\x01\x00").decode()]
+)
 def test_an_unparseable_certificate_fails_with_its_file(stores, body):
     _, _, certs_dir = stores
-    (certs_dir / "broken.pem").write_text(f"-----BEGIN CERTIFICATE-----\n{body}-----END CERTIFICATE-----\n")
+    (certs_dir / "broken.pem").write_text(
+        f"-----BEGIN CERTIFICATE-----\n{body}-----END CERTIFICATE-----\n"
+    )
     with pytest.raises(SystemExit, match=r"broken\.pem: unparseable certificate"):
         check_trust_store.find_distrusted()
 
 
-def test_no_certificate_directory_does_not_scan_the_working_directory(stores, tmp_path, monkeypatch):
+def test_no_certificate_directory_does_not_scan_the_working_directory(
+    stores, tmp_path, monkeypatch
+):
     # get_default_verify_paths() reports capath as None when the directory does not exist. The
     # check must then skip it, not fall back to Path("") - the working directory.
     certifi_bundle, system_bundle, _ = stores
@@ -193,7 +216,10 @@ def test_no_certificate_directory_does_not_scan_the_working_directory(stores, tm
             "/nonexistent",
         ),
     )
-    assert check_trust_store.trust_stores() == ([certifi_bundle.resolve(), system_bundle.resolve()], [])
+    assert check_trust_store.trust_stores() == (
+        [certifi_bundle.resolve(), system_bundle.resolve()],
+        [],
+    )
     assert check_trust_store.find_distrusted() == {}
 
 
@@ -218,7 +244,8 @@ def _children(der: bytes, element_start: int) -> list[bytes]:
 
 def _rebuilt(pem: str, edit_tbs) -> str:
     """The certificate with its TBSCertificate's fields passed through edit_tbs; the signature
-    no longer verifies, which the key walk never checks."""
+    no longer verifies, which the key walk never checks.
+    """
     der = ssl.PEM_cert_to_DER_cert(pem)
     tbs, sig_alg, sig = _children(der, 0)
     tbs = _tlv(0x30, b"".join(edit_tbs(_children(tbs, 0))))
@@ -232,11 +259,18 @@ def test_a_v1_certificate_is_walked_without_the_version_field():
     assert check_trust_store.key_hashes(v1) == {_key_hash(CAS[G3])}
 
 
-def _reencoded(field: bytes, tag: bytes | None = None, length: bytes | None = None, trailer: bytes = b"") -> bytes:
+def _reencoded(
+    field: bytes, tag: bytes | None = None, length: bytes | None = None, trailer: bytes = b""
+) -> bytes:
     """A TBSCertificate field with its tag and/or length octets replaced; the content is kept."""
     content_start, end = check_trust_store._element(field, 0)
     header_length = field[1:content_start]
-    return (tag or field[:1]) + (length if length is not None else header_length) + field[content_start:end] + trailer
+    return (
+        (tag or field[:1])
+        + (length if length is not None else header_length)
+        + field[content_start:end]
+        + trailer
+    )
 
 
 SERIAL, ISSUER, SUBJECT, KEY = 1, 3, 5, 6  # TBSCertificate field positions in a v3 certificate
@@ -272,10 +306,19 @@ NON_DER = {
         _reencoded(f[KEY], length=b"\x82\x00" + bytes([_field_content_length(f[KEY])])),
         *f[KEY + 1 :],
     ],
-    # A high-tag-number tag for the subject's SEQUENCE: a one-octet reading takes 0x10 as the length.
-    "high-tag-number tag": lambda f: [*f[:SUBJECT], _reencoded(f[SUBJECT], tag=b"\x3f\x10"), *f[SUBJECT + 1 :]],
+    # A high-tag-number tag for the subject's SEQUENCE: a one-octet reading takes 0x10 as the
+    # length.
+    "high-tag-number tag": lambda f: [
+        *f[:SUBJECT],
+        _reencoded(f[SUBJECT], tag=b"\x3f\x10"),
+        *f[SUBJECT + 1 :],
+    ],
     # A primitive one (1f, not 3f): a mask that only caught constructed forms would miss it.
-    "primitive high-tag-number tag": lambda f: [*f[:SERIAL], _reencoded(f[SERIAL], tag=b"\x1f\x02"), *f[SERIAL + 1 :]],
+    "primitive high-tag-number tag": lambda f: [
+        *f[:SERIAL],
+        _reencoded(f[SERIAL], tag=b"\x1f\x02"),
+        *f[SERIAL + 1 :],
+    ],
 }
 
 
@@ -292,7 +335,8 @@ def test_a_non_der_certificate_fails_instead_of_hashing_the_wrong_bytes(stores, 
 @pytest.mark.parametrize(
     ("header", "reason"),
     [
-        # Lengths of 128 or more, so the long form is the right form and only the named rule applies.
+        # Lengths of 128 or more, so the long form is the right form and only the named rule
+        # applies.
         pytest.param(b"\x30\x85\x01\x00\x00\x00\x00", "oversized", id="five length octets"),
         pytest.param(b"\x30\x82\x00\x80", "non-minimal", id="leading zero octet"),
         pytest.param(b"\x30\x80", "indefinite", id="indefinite"),
@@ -333,7 +377,11 @@ def _key_edited(edit_children):
 
     def edit(fields):
         algorithm, bits = _children(fields[KEY], 0)
-        return [*fields[:KEY], _tlv(0x30, b"".join(edit_children(algorithm, bits))), *fields[KEY + 1 :]]
+        return [
+            *fields[:KEY],
+            _tlv(0x30, b"".join(edit_children(algorithm, bits))),
+            *fields[KEY + 1 :],
+        ]
 
     return edit
 

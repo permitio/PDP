@@ -57,7 +57,7 @@ impl CacheBackend for RedisCache {
             .set_ex::<_, _, ()>(key, serialized, self.ttl_secs)
             .await
         {
-            Ok(_) => Ok(()),
+            Ok(()) => Ok(()),
             Err(err) => {
                 error!("Redis error while setting key {key}: {err}");
                 Err(CacheError::Redis(err.to_string()))
@@ -104,7 +104,7 @@ impl CacheBackend for RedisCache {
         let mut conn = self.conn_manager.clone();
 
         match conn.del::<_, ()>(key).await {
-            Ok(_) => Ok(()),
+            Ok(()) => Ok(()),
             Err(err) => {
                 error!("Redis error while deleting key {key}: {err}");
                 Err(CacheError::Redis(err.to_string()))
@@ -135,7 +135,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore]
+    #[ignore = "needs a Redis server; rust-ci runs ignored tests with one"]
     async fn test_redis_cache_operations() {
         // Start a Redis server for testing
         let server = RedisServer::new();
@@ -159,7 +159,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore]
+    #[ignore = "needs a Redis server; rust-ci runs ignored tests with one"]
     async fn test_redis_health_check() {
         // Arrange
         let server = RedisServer::new();

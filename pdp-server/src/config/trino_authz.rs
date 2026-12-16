@@ -22,7 +22,7 @@ pub struct RowFilterConfig {
 /// Configuration for column masking on a table
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ColumnMaskConfig {
-    /// Optional table-level action (defaults to "AddColumnMask")
+    /// Optional table-level action (defaults to `"AddColumnMask"`)
     #[serde(default = "default_column_mask_action")]
     pub action: String,
     /// List of columns to mask
@@ -110,7 +110,7 @@ impl TrinoAuthzConfig {
     /// Validate and deduplicate columns in column mask configurations
     /// Keeps the first occurrence of duplicate columns and logs warnings
     fn validate_and_deduplicate_columns(&mut self) {
-        for (table_name, mask_config) in self.column_masks.iter_mut() {
+        for (table_name, mask_config) in &mut self.column_masks {
             let mut seen_columns = HashSet::new();
             let mut deduplicated_columns = Vec::new();
 

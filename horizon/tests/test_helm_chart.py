@@ -1,11 +1,12 @@
 """Render tests for the Helm chart in charts/pdp.
 
-They live here because the required `pytests` job runs exactly
-`pytest -s --cache-clear horizon/tests/`, and that job installs Helm for them. Without Helm on
-PATH they skip locally and fail in CI, so a runner that lost Helm cannot pass them silently.
+They live here because the required `pytests` job runs pytest on all of `horizon/tests/`, and
+that job installs Helm for them. Without Helm on PATH they skip locally and fail in CI, so a
+runner that lost Helm cannot pass them silently.
 """
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,6 +16,7 @@ import pytest
 import yaml
 
 CHART = Path(__file__).resolve().parents[2] / "charts" / "pdp"
+APP_VERSION = yaml.safe_load((CHART / "Chart.yaml").read_text(encoding="utf-8"))["appVersion"]
 TEMPLATE = ["template", "pdp", str(CHART), "--namespace", "pdp"]
 EXISTING_SECRET = {"existingApiKeySecret": {"name": "pdp-api-key", "key": "api-key"}}
 USER_PROVIDED_SECRET = {
@@ -24,11 +26,15 @@ USER_PROVIDED_SECRET = {
 SCHEDULING_KEYS = {"nodeSelector", "tolerations", "affinity", "topologySpreadConstraints"}
 SCHEDULING = {
     "nodeSelector": {"pool": "pdp"},
-    "tolerations": [{"key": "dedicated", "operator": "Equal", "value": "pdp", "effect": "NoSchedule"}],
+    "tolerations": [
+        {"key": "dedicated", "operator": "Equal", "value": "pdp", "effect": "NoSchedule"}
+    ],
     "affinity": {
         "nodeAffinity": {
             "requiredDuringSchedulingIgnoredDuringExecution": {
-                "nodeSelectorTerms": [{"matchExpressions": [{"key": "pool", "operator": "In", "values": ["pdp"]}]}]
+                "nodeSelectorTerms": [
+                    {"matchExpressions": [{"key": "pool", "operator": "In", "values": ["pdp"]}]}
+                ]
             }
         }
     },
@@ -56,10 +62,21 @@ DEFAULT_CONTAINER_FIELDS = {
     "readinessProbe",
     "volumeMounts",
 }
-DEFAULT_LIVENESS = {"httpGet": {"path": "/health", "port": 7000}, "initialDelaySeconds": 10, "periodSeconds": 10}
-DEFAULT_READINESS = {"httpGet": {"path": "/healthy", "port": 7000}, "initialDelaySeconds": 10, "periodSeconds": 10}
+DEFAULT_LIVENESS = {
+    "httpGet": {"path": "/health", "port": 7000},
+    "initialDelaySeconds": 10,
+    "periodSeconds": 10,
+}
+DEFAULT_READINESS = {
+    "httpGet": {"path": "/healthy", "port": 7000},
+    "initialDelaySeconds": 10,
+    "periodSeconds": 10,
+}
 OPENSHIFT = {"openshift": {"enabled": True}}
-OPENSHIFT_POD_SECURITY_CONTEXT = {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}}
+OPENSHIFT_POD_SECURITY_CONTEXT = {
+    "runAsNonRoot": True,
+    "seccompProfile": {"type": "RuntimeDefault"},
+}
 OPENSHIFT_SECURITY_CONTEXT = {
     "allowPrivilegeEscalation": False,
     "capabilities": {"drop": ["ALL"]},
@@ -68,11 +85,23 @@ OPENSHIFT_SECURITY_CONTEXT = {
 }
 
 # pdp.probes.<name> -> the container field it sets.
-PROBE_FIELDS = {"startup": "startupProbe", "liveness": "livenessProbe", "readiness": "readinessProbe"}
+PROBE_FIELDS = {
+    "startup": "startupProbe",
+    "liveness": "livenessProbe",
+    "readiness": "readinessProbe",
+}
 PROBES = {
-    "startup": {"httpGet": {"path": "/healthy", "port": 7000}, "periodSeconds": 10, "failureThreshold": 30},
+    "startup": {
+        "httpGet": {"path": "/healthy", "port": 7000},
+        "periodSeconds": 10,
+        "failureThreshold": 30,
+    },
     "liveness": {"tcpSocket": {"port": 7000}, "periodSeconds": 10, "failureThreshold": 3},
-    "readiness": {"httpGet": {"path": "/healthy", "port": 7000}, "periodSeconds": 5, "failureThreshold": 2},
+    "readiness": {
+        "httpGet": {"path": "/healthy", "port": 7000},
+        "periodSeconds": 5,
+        "failureThreshold": 2,
+    },
 }
 # values.yaml's security example: the user goes in the container's context, because the pod's
 # also applies to the logs-forwarder sidecar, which must run as root.
@@ -108,13 +137,15 @@ def _helm() -> str:
     helm = shutil.which("helm")
     if helm is None:
         message = "helm is not on PATH: install Helm to run the chart tests"
-        if os.environ.get("CI"):
+        if os.environ.get("CI", ""):
             pytest.fail(message)
         pytest.skip(message)
     return helm
 
 
-def _helm_run(tmp_path: Path, command: list[str], values: dict[str, Any] | None) -> subprocess.CompletedProcess[str]:
+def _helm_run(
+    tmp_path: Path, command: list[str], values: dict[str, Any] | None
+) -> subprocess.CompletedProcess[str]:
     args = [_helm(), *command]
     if values is not None:
         values_file = tmp_path / "values.yaml"
@@ -138,9 +169,13 @@ def _pod_spec(docs: list[dict[str, Any]]) -> dict[str, Any]:
     return deployment["spec"]["template"]["spec"]
 
 
-def _pdp_container(docs: list[dict[str, Any]]) -> dict[str, Any]:
-    [container] = [c for c in _pod_spec(docs)["containers"] if c["name"] == "permitio-pdp"]
+def _container(docs: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    [container] = [c for c in _pod_spec(docs)["containers"] if c["name"] == name]
     return container
+
+
+def _pdp_container(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    return _container(docs, "permitio-pdp")
 
 
 def _pdp_env(docs: list[dict[str, Any]], *names: str) -> list[dict[str, Any]]:
@@ -158,7 +193,13 @@ def _pdp_env(docs: list[dict[str, Any]], *names: str) -> list[dict[str, Any]]:
         pytest.param({"pdp": {"userProvidedSecret": True}}, id="user-provided-secret-without-envs"),
         pytest.param({"pdp": EVERY_OPTIONAL_VALUE}, id="every-optional-value"),
         pytest.param(
-            {**OPENSHIFT, "pdp": {**EVERY_OPTIONAL_VALUE, "securityContext": OPENSHIFT_VALUES_SECURITY_CONTEXT}},
+            {
+                **OPENSHIFT,
+                "pdp": {
+                    **EVERY_OPTIONAL_VALUE,
+                    "securityContext": OPENSHIFT_VALUES_SECURITY_CONTEXT,
+                },
+            },
             id="every-optional-value-openshift",
         ),
     ],
@@ -188,9 +229,13 @@ def test_each_scheduling_value_renders_on_its_own(tmp_path, key):
     ("values", "volumes"),
     [
         pytest.param(
-            {"pdp": {"logs_forwarder": {"enabled": True}}}, ["fluent-bit-config", "logs"], id="logs-forwarder"
+            {"pdp": {"logs_forwarder": {"enabled": True}}},
+            ["fluent-bit-config", "logs"],
+            id="logs-forwarder",
         ),
-        pytest.param({"openshift": {"enabled": True}}, ["tmp-volume", "opa-volume"], id="openshift"),
+        pytest.param(
+            {"openshift": {"enabled": True}}, ["tmp-volume", "opa-volume"], id="openshift"
+        ),
     ],
 )
 def test_scheduling_values_sit_beside_the_optional_volumes(tmp_path, values, volumes):
@@ -203,7 +248,12 @@ def test_scheduling_values_sit_beside_the_optional_volumes(tmp_path, values, vol
     ("values", "pod_fields", "container_fields"),
     [
         pytest.param(None, set(), set(), id="defaults"),
-        pytest.param(OPENSHIFT, {"serviceAccountName", "securityContext"}, {"securityContext"}, id="openshift"),
+        pytest.param(
+            OPENSHIFT,
+            {"serviceAccountName", "securityContext"},
+            {"securityContext"},
+            id="openshift",
+        ),
     ],
 )
 def test_default_render_adds_no_optional_fields(tmp_path, values, pod_fields, container_fields):
@@ -212,7 +262,9 @@ def test_default_render_adds_no_optional_fields(tmp_path, values, pod_fields, co
     assert _pdp_container(docs).keys() == DEFAULT_CONTAINER_FIELDS | container_fields
 
 
-@pytest.mark.parametrize("values", [pytest.param(None, id="defaults"), pytest.param(OPENSHIFT, id="openshift")])
+@pytest.mark.parametrize(
+    "values", [pytest.param(None, id="defaults"), pytest.param(OPENSHIFT, id="openshift")]
+)
 def test_default_probes_are_unchanged(tmp_path, values):
     container = _pdp_container(_render(tmp_path, values))
     assert container["livenessProbe"] == DEFAULT_LIVENESS
@@ -232,7 +284,9 @@ def test_a_probe_set_in_values_replaces_only_that_probe_whole(tmp_path, probe):
     expected = {"livenessProbe": DEFAULT_LIVENESS, "readinessProbe": DEFAULT_READINESS}
     # Replaced, not merged: a tcpSocket liveness probe must not keep the default's httpGet.
     expected[PROBE_FIELDS[probe]] = PROBES[probe]
-    assert {field: container[field] for field in PROBE_FIELDS.values() if field in container} == expected
+    assert {
+        field: container[field] for field in PROBE_FIELDS.values() if field in container
+    } == expected
 
 
 def test_probes_set_to_null_render_the_defaults(tmp_path):
@@ -270,7 +324,10 @@ def test_security_contexts_set_in_values_replace_the_openshift_ones(tmp_path):
         tmp_path,
         {
             **OPENSHIFT,
-            "pdp": {"podSecurityContext": POD_SECURITY_CONTEXT, "securityContext": OPENSHIFT_VALUES_SECURITY_CONTEXT},
+            "pdp": {
+                "podSecurityContext": POD_SECURITY_CONTEXT,
+                "securityContext": OPENSHIFT_VALUES_SECURITY_CONTEXT,
+            },
         },
     )
     pod = _pod_spec(docs)
@@ -280,8 +337,11 @@ def test_security_contexts_set_in_values_replace_the_openshift_ones(tmp_path):
 
 
 def test_the_security_example_leaves_the_logs_forwarder_as_root(tmp_path):
-    """values.yaml's example sets the user on the PDP container only: a user in the pod's context
-    would also reach the fluent-bit sidecar, which then can't open its database under /var/log."""
+    """values.yaml's example sets the user on the PDP container only.
+
+    A user in the pod's context would also reach the fluent-bit sidecar, which then can't open its
+    database under /var/log.
+    """
     docs = _render(
         tmp_path,
         {
@@ -309,7 +369,8 @@ def test_the_security_example_leaves_the_logs_forwarder_as_root(tmp_path):
         ),
         pytest.param(
             {"terminationGracePeriodSeconds": "30"},
-            'pdp.terminationGracePeriodSeconds must be a whole number of seconds, 0 or more, got the string "30"',
+            "pdp.terminationGracePeriodSeconds must be a whole number of seconds, 0 or more,"
+            ' got the string "30"',
             id="grace-period-string",
         ),
         pytest.param(
@@ -345,7 +406,10 @@ def test_api_key_comes_from_the_chart_secret_by_default(tmp_path, values):
     assert secret["metadata"]["name"] == "permitio-pdp-secret"
     assert set(secret["data"]) == {"ApiKey"}
     assert _pdp_env(docs, "PDP_API_KEY") == [
-        {"name": "PDP_API_KEY", "valueFrom": {"secretKeyRef": {"name": "permitio-pdp-secret", "key": "ApiKey"}}}
+        {
+            "name": "PDP_API_KEY",
+            "valueFrom": {"secretKeyRef": {"name": "permitio-pdp-secret", "key": "ApiKey"}},
+        }
     ]
 
 
@@ -353,14 +417,19 @@ def test_existing_secret_replaces_the_chart_secret(tmp_path):
     docs = _render(tmp_path, {"pdp": EXISTING_SECRET})
     assert not _of_kind(docs, "Secret")
     assert _pdp_env(docs, "PDP_API_KEY") == [
-        {"name": "PDP_API_KEY", "valueFrom": {"secretKeyRef": {"name": "pdp-api-key", "key": "api-key"}}}
+        {
+            "name": "PDP_API_KEY",
+            "valueFrom": {"secretKeyRef": {"name": "pdp-api-key", "key": "api-key"}},
+        }
     ]
 
 
 def test_user_provided_secret_leaves_the_api_key_to_pdp_envs(tmp_path):
     docs = _render(tmp_path, {"pdp": USER_PROVIDED_SECRET})
     assert not _of_kind(docs, "Secret")
-    assert _pdp_env(docs, "PDP_API_KEY") == [{"name": "PDP_API_KEY", "value": "vault:secret/data/pdp#api-key"}]
+    assert _pdp_env(docs, "PDP_API_KEY") == [
+        {"name": "PDP_API_KEY", "value": "vault:secret/data/pdp#api-key"}
+    ]
 
 
 def test_user_provided_secret_without_pdp_envs_sets_no_api_key(tmp_path):
@@ -380,4 +449,43 @@ def test_user_provided_secret_given_as_a_string_fails_to_render(tmp_path, value)
     # A quoted "false" is truthy in a template, so without this check it would drop PDP_API_KEY.
     result = _helm_run(tmp_path, TEMPLATE, {"pdp": {"userProvidedSecret": value}})
     assert result.returncode != 0
-    assert f'pdp.userProvidedSecret must be true or false, got the string "{value}"' in result.stderr
+    assert (
+        f'pdp.userProvidedSecret must be true or false, got the string "{value}"' in result.stderr
+    )
+
+
+def test_app_version_is_a_stable_pdp_release() -> None:
+    """The default image is a fixed stable release, never a floating tag such as latest."""
+    assert isinstance(APP_VERSION, str)
+    assert re.fullmatch(r"\d+\.\d+\.\d+", APP_VERSION), APP_VERSION
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param(None, id="defaults"),
+        pytest.param({"pdp": {"image": {"tag": ""}}}, id="empty-tag"),
+        # A null in a values file removes the key, which must fall back like an empty tag.
+        pytest.param({"pdp": {"image": {"tag": None}}}, id="null-tag"),
+    ],
+)
+def test_pdp_image_defaults_to_the_app_version(
+    tmp_path: Path, values: dict[str, Any] | None
+) -> None:
+    """Without a tag the PDP runs the chart's appVersion, not latest."""
+    image = _container(_render(tmp_path, values), "permitio-pdp")["image"]
+    assert image == f"permitio/pdp-v2:{APP_VERSION}"
+
+
+@pytest.mark.parametrize("tag", ["0.9.16", "latest"])
+def test_an_explicit_pdp_image_tag_wins(tmp_path: Path, tag: str) -> None:
+    """A tag set in values replaces the appVersion, latest included."""
+    image = _container(_render(tmp_path, {"pdp": {"image": {"tag": tag}}}), "permitio-pdp")["image"]
+    assert image == f"permitio/pdp-v2:{tag}"
+
+
+def test_logs_forwarder_image_is_pinned_by_digest(tmp_path: Path) -> None:
+    """The fluent-bit sidecar runs the exact image the chart was released with."""
+    docs = _render(tmp_path, {"pdp": {"logs_forwarder": {"enabled": True}}})
+    image = _container(docs, "fluentbit")["image"]
+    assert re.fullmatch(r"fluent/fluent-bit:[\w.]+@sha256:[0-9a-f]{64}", image), image

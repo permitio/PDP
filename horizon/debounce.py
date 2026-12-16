@@ -93,7 +93,9 @@ async def _sleep(seconds: float) -> None:
     await asyncio.sleep(seconds)
 
 
-def resolve_window(value: Any, default: float = DEFAULT_DEBOUNCE_SECONDS) -> tuple[float, WindowProblem | None]:
+def resolve_window(
+    value: Any, default: float = DEFAULT_DEBOUNCE_SECONDS
+) -> tuple[float, WindowProblem | None]:
     """Normalise a configured debounce window, reporting *why* it was changed.
 
     Coerces defensively rather than trusting the type. ``confi.float`` casts from the
@@ -123,7 +125,10 @@ def resolve_window(value: Any, default: float = DEFAULT_DEBOUNCE_SECONDS) -> tup
 
 
 def clamp_window(value: Any, default: float = DEFAULT_DEBOUNCE_SECONDS) -> float:
-    """The window :meth:`DebouncedTrigger.trigger` will actually honour. See :func:`resolve_window`."""
+    """The window :meth:`DebouncedTrigger.trigger` will actually honour.
+
+    See :func:`resolve_window`.
+    """
     return resolve_window(value, default)[0]
 
 
@@ -191,7 +196,9 @@ class DebouncedTrigger:
         self._coalesced: int = 0
 
     async def trigger(self, run: Callable[[], Awaitable[None]], window_seconds: float) -> bool:
-        """Dispatch ``run`` (a coroutine factory doing the forced reload) unless it can be coalesced.
+        """Dispatch ``run`` unless it can be coalesced.
+
+        ``run`` is a coroutine factory doing the forced reload.
 
         Returns ``True`` if ``run`` was dispatched, ``False`` if the trigger was coalesced into a
         recent/in-flight reload. A coalesced trigger is an immediate no-op success from the
@@ -215,7 +222,9 @@ class DebouncedTrigger:
             if elapsed < window_seconds:
                 self._pending = True
                 self._note_coalesced(
-                    "within the {:g}s debounce window ({:.1f}s remaining)", window_seconds, window_seconds - elapsed
+                    "within the {:g}s debounce window ({:.1f}s remaining)",
+                    window_seconds,
+                    window_seconds - elapsed,
                 )
                 self._arm_trailing(run, window_seconds)
                 return False
@@ -297,9 +306,13 @@ class DebouncedTrigger:
         if not task.cancelled() and task.exception() is not None:
             # Retrieved here so it cannot resurface as "Task exception was never retrieved"
             # at garbage-collection time, detached from any useful context.
-            logger.opt(exception=task.exception()).error("Trailing {} reload task failed.", self._name)
+            logger.opt(exception=task.exception()).error(
+                "Trailing {} reload task failed.", self._name
+            )
 
-    async def _run_trailing(self, run: Callable[[], Awaitable[None]], window_seconds: float) -> None:
+    async def _run_trailing(
+        self, run: Callable[[], Awaitable[None]], window_seconds: float
+    ) -> None:
         """Serve the triggers coalesced since the last dispatch, once the window has expired.
 
         Failures are logged and swallowed, never propagated: nobody is awaiting this task, and
@@ -310,7 +323,9 @@ class DebouncedTrigger:
             delay = self._time_until_window_expires(window_seconds)
             if delay > 0:
                 logger.info(
-                    "Scheduling a trailing {} reload in {:.1f}s to serve coalesced trigger(s).", self._name, delay
+                    "Scheduling a trailing {} reload in {:.1f}s to serve coalesced trigger(s).",
+                    self._name,
+                    delay,
                 )
                 await _sleep(delay)
             # Cleared immediately before the run: anything arriving from here on counts as
@@ -331,7 +346,9 @@ class DebouncedTrigger:
                     self._name,
                 )
             finally:
-                if not cancelled:
+                # ty reads `cancelled` here as always False: it misses the CancelledError
+                # handler above, which sets it and re-raises into this finally.
+                if not cancelled:  # ty: ignore[redundant-condition-strict]
                     self._last_dispatched = time.monotonic()
                 self._in_flight = False
                 self._in_flight_since = None
@@ -364,7 +381,9 @@ class DebouncedTrigger:
         """Report how many triggers the dispatch that just completed absorbed."""
         if not self._coalesced:
             return
-        logger.info("Dispatched {} reload, absorbing {} coalesced trigger(s).", self._name, self._coalesced)
+        logger.info(
+            "Dispatched {} reload, absorbing {} coalesced trigger(s).", self._name, self._coalesced
+        )
         # Reset only here, on a dispatch that actually completed. A dispatch that raised leaves
         # the count standing, so the triggers it failed to serve are still attributed to the
         # dispatch that eventually does serve them.
@@ -392,8 +411,11 @@ class DebouncedTrigger:
         age = self._in_flight_age()
         if age > MAX_DISPATCH_SECONDS:
             self._note_coalesced(
-                "a forced reload has been in flight for {:.1f}s (over the {:g}s a healthy dispatch takes) - "
-                "the control plane looks stalled and forced reloads are being absorbed, not served",
+                (
+                    "a forced reload has been in flight for {:.1f}s (over the {:g}s a "
+                    "healthy dispatch takes) - the control plane looks stalled and forced "
+                    "reloads are being absorbed, not served"
+                ),
                 age,
                 MAX_DISPATCH_SECONDS,
                 stalled=True,
