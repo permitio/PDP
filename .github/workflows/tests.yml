@@ -521,7 +521,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: "permitio/pdp-tester"
-          ref: 411eb8b21959d92a690d12997b7d412fc16b03de  # end-to-end tester main, 2026-12-02
+          ref: 9c8e9506ea51c82127fcd660891f7876f5839ae9  # end-to-end tester main, 2026-12-16
           token: ${{ steps.pdp-tester-token.outputs.token }}
           path: './pdp-tester'
           # Nothing after the clone needs the token; don't leave it in .git/config.
