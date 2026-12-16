@@ -280,7 +280,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: permitio/permit-opa
-          ref: 4bc515eb87f154d335f1b4cad8a4532d6c404e1d  # OPA build repo main with containerd/containerd/v2 2.2.10 (CVE-2026-95839)
+          ref: 287b0f7e7e4505d2bbe591574df9f2e4307954f9  # OPA build repo main with golang.org/x/net 0.65.0 (GO-2026-7051, GO-2026-7052)
           path: './permit-opa'
           token: ${{ steps.permit-opa-token.outputs.token }}
           # Nothing after the clone needs the token; don't leave it in .git/config.
@@ -691,6 +691,17 @@ jobs:
               "which this run does not have."
             exit 1
           fi
+
+      # As in pdp-tester. The tester logs the CI project's id when it creates its environment,
+      # and the run log is public: this step masks the ids of the project and its organization
+      # for the rest of the job, before the tester runs.
+      - name: Find the CI project
+        timeout-minutes: 2
+        env:
+          PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+        run: >-
+          python3 -I -S .github/scripts/scratch_envs.py project
+          --github-output "${GITHUB_OUTPUT}"
 
       - name: Download Docker image artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

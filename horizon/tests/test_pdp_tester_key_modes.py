@@ -96,6 +96,22 @@ def test_only_the_org_leg_gets_the_organization_key() -> None:
     assert "secrets.PDP_TESTER_ORG_API_KEY != ''" in job["steps"][1]["env"]["HAS_ORG_KEY"]
 
 
+def test_the_project_and_organization_ids_are_masked_before_the_tester_runs() -> None:
+    """The tester logs the CI project's id, and the run log is public.
+
+    The step pdp-tester uses to find the CI project masks both ids for the rest of the job, so it
+    runs, the same way, before the tester does.
+    """
+    job = _job()
+    names = [step.get("name") for step in job["steps"]]
+    find = _step(job, "Find the CI project")
+    env_mode_find = _step(_job("pdp-tester"), "Find the CI project")
+    assert find["run"] == env_mode_find["run"]
+    assert find["env"] == {"PROJECT_API_KEY": "${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}"}
+    assert "if" not in find
+    assert names.index(KEYS_STEP) < names.index("Find the CI project") < names.index(TESTER_STEP)
+
+
 def test_the_legs_run_the_cases_and_the_pinned_tester_pdp_tester_runs() -> None:
     """Same tester commit, same exclusions, same floor: only the PDP's key differs."""
     job, env_mode = _job(), _job("pdp-tester")
