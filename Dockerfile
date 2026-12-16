@@ -402,8 +402,10 @@ COPY kong_routes.json /config/kong_routes.json
 # (PER-17672).
 #
 # uv leaves an empty /tmp/uv-<hash>.lock (its lock on the environment it installs into) that
-# would otherwise ship. The last step fails the build if this layer leaves anything in /tmp
-# besides its own bind mounts (PER-17255).
+# would otherwise ship. ddtrace, which opal_client imports, touches an empty file named with 16
+# hex digits in the temp dir on import (ddtrace/internal/ipc.py), so the checks run with TMPDIR
+# set to a directory this step then removes. The last step fails the build if this layer leaves
+# anything in /tmp besides its own bind mounts (PER-17255).
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
     --mount=type=bind,source=pyproject.toml,target=/tmp/project/pyproject.toml \
@@ -419,8 +421,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     python -m pip uninstall -y pip setuptools wheel && \
     rm -r "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"])')/ensurepip" && \
     apk del .build-deps && \
-    python /tmp/check_aiofiles_override.py && \
-    python /tmp/check_trust_store.py && \
+    checks_tmp="$(mktemp -d)" && \
+    TMPDIR="$checks_tmp" python /tmp/check_aiofiles_override.py && \
+    TMPDIR="$checks_tmp" python /tmp/check_trust_store.py && \
+    rm -r "$checks_tmp" && \
     left="$(find /tmp -mindepth 1 -maxdepth 1 ! -name project \
         ! -name check_aiofiles_override.py ! -name check_trust_store.py)" && \
     { [ -z "$left" ] || { echo "the dependency layer left files in /tmp: $left" >&2; exit 1; }; }
