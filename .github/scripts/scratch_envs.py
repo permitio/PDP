@@ -21,8 +21,8 @@ deletes by the id alone.
 ``sweep`` lists the CI project's environments and picks those whose key has the form
 tests.yml gives its scratch environments, ``pdp-ci-<run id>-<run attempt>-<suffix>``, and
 that are older than ``--older-than-hours``. Without ``--delete`` it lists them and deletes
-nothing. With it, it deletes each one as ``delete`` does. It touches no other environment:
-the CI of other repositories shares the project.
+nothing. With it, it deletes each one as ``delete`` does. It touches no other environment,
+so one made in the project by hand stays.
 
 ``project`` writes the CI project's id to ``--github-output`` as ``id``, for the steps of
 tests.yml that create a scratch environment and read its API key.
@@ -35,15 +35,16 @@ The run log is public, so the script masks the ids of the project and its organi
 both forms, for the rest of the job (``::add-mask::``). No project or organization id is
 written in this repository.
 
-The commands read the CI project's API key, the PERMITIO_SDK_CI_PROJECT_API_KEY secret,
-from the PROJECT_API_KEY environment variable, so it is on no command line. They send it
-only in the Authorization header of requests to the API, follow no redirect, and never
-print it. The script needs only the standard library. tests.yml runs it with
-``python3 -I -S``: -I ignores PYTHON* variables, such as one a step wrote to $GITHUB_ENV,
-and leaves the user's site-packages and the script's own directory off the import path, and -S
-leaves out site-packages and the .pth files in them. Neither keeps out code that runs before
-the script or beside it, such as a python3 that a step put first on PATH, or a process a
-step left running: anything a job runs can read every secret the job references.
+The commands read the CI project's API key, the PDP_TESTER_PROJECT_API_KEY secret, a key
+of a project in the Permit organization "PDP Repository Tests", from the PROJECT_API_KEY
+environment variable, so it is on no command line. They send it only in the Authorization
+header of requests to the API, follow no redirect, and never print it. The script needs only
+the standard library. tests.yml runs it with ``python3 -I -S``: -I ignores PYTHON* variables,
+such as one a step wrote to $GITHUB_ENV, and leaves the user's site-packages and the script's
+own directory off the import path, and -S leaves out site-packages and the .pth files in them.
+Neither keeps out code that runs before the script or beside it, such as a python3 that a step
+put first on PATH, or a process a step left running: anything a job runs can read every secret
+the job references.
 
 Exit codes:
 
@@ -110,7 +111,7 @@ NOT_FOUND = 404
 NO_REF = ("", "null")
 LEAKED = "::warning title=Scratch env leaked::"
 # The name of the secret the workflows hand the script as PROJECT_API_KEY.
-PROJECT_KEY_NAME = "PERMITIO_SDK_CI_PROJECT_API_KEY"
+PROJECT_KEY_NAME = "PDP_TESTER_PROJECT_API_KEY"
 SCOPE_PATH = "/v2/api-key/scope"
 SCOPE_SECONDS = 30.0
 # 32 hex digits, with or without the dashes of a UUID.

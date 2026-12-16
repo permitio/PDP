@@ -214,7 +214,7 @@ describe("buildSweepMessage", () => {
     assert.deepEqual(payload, {
       text:
         ":rotating_light: Scratch environment sweep did not complete in " +
-        "permitio/PDP: `PERMITIO_SDK_CI_PROJECT_API_KEY` is not set or not a " +
+        "permitio/PDP: `PDP_TESTER_PROJECT_API_KEY` is not set or not a " +
         "project's key, or the CI project's environments could not be listed.",
       blocks: [
         {
@@ -232,7 +232,7 @@ describe("buildSweepMessage", () => {
           text: {
             type: "mrkdwn",
             text:
-              ":x: *The sweep did not run to the end*: `PERMITIO_SDK_CI_PROJECT_API_KEY` is not " +
+              ":x: *The sweep did not run to the end*: `PDP_TESTER_PROJECT_API_KEY` is not " +
               "set or not a project's key, or the CI project's environments could not be " +
               "listed. There is no result, which is not a clean one. Read the log and run the " +
               "workflow again.",

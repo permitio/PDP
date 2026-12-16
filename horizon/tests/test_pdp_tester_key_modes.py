@@ -75,7 +75,7 @@ def test_the_tester_creates_its_own_environment_in_production_with_the_ci_projec
     assert job["env"]["API_URL"] == "https://api.permit.io"
     assert step["env"]["TEMP_ENV"] == "true"
     assert step["env"]["PDP_AUTH_MODE"] == "${{ matrix.mode }}"
-    assert step["env"]["PROJECT_API_KEY"] == "${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}"
+    assert step["env"]["PROJECT_API_KEY"] == "${{ secrets.PDP_TESTER_PROJECT_API_KEY }}"
     assert "TOKEN" not in step["env"]
     assert "--skip-generate" not in step["run"]
 
@@ -107,7 +107,7 @@ def test_the_project_and_organization_ids_are_masked_before_the_tester_runs() ->
     find = _step(job, "Find the CI project")
     env_mode_find = _step(_job("pdp-tester"), "Find the CI project")
     assert find["run"] == env_mode_find["run"]
-    assert find["env"] == {"PROJECT_API_KEY": "${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}"}
+    assert find["env"] == {"PROJECT_API_KEY": "${{ secrets.PDP_TESTER_PROJECT_API_KEY }}"}
     assert "if" not in find
     assert names.index(KEYS_STEP) < names.index("Find the CI project") < names.index(TESTER_STEP)
 
@@ -152,7 +152,7 @@ def test_the_last_step_deletes_what_a_killed_run_left_without_failing_the_job() 
     assert cleanup["continue-on-error"] is True
     assert "-m pdp_tester.sweep_temp_envs" in cleanup["run"]
     assert '--run-id "${TEMP_ENV_RUN_ID}" --older-than 0s' in cleanup["run"]
-    assert cleanup["env"] == {"PROJECT_API_KEY": "${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}"}
+    assert cleanup["env"] == {"PROJECT_API_KEY": "${{ secrets.PDP_TESTER_PROJECT_API_KEY }}"}
     tester = _step(job, TESTER_STEP)
     assert tester["timeout-minutes"] + cleanup["timeout-minutes"] < job["timeout-minutes"]
 
@@ -171,9 +171,7 @@ def test_the_organization_key_reaches_the_workflow_from_every_caller() -> None:
         pytest.param("project", "true", "false", None, id="project-leg-needs-no-org-key"),
         pytest.param("org", "true", "true", None, id="org-leg-with-both"),
         pytest.param("org", "true", "false", "PDP_TESTER_ORG_API_KEY", id="org-leg-no-org-key"),
-        pytest.param(
-            "project", "false", "true", "PERMITIO_SDK_CI_PROJECT_API_KEY", id="no-project-key"
-        ),
+        pytest.param("project", "false", "true", "PDP_TESTER_PROJECT_API_KEY", id="no-project-key"),
     ],
 )
 def test_a_leg_without_a_key_it_needs_fails_naming_the_secret(

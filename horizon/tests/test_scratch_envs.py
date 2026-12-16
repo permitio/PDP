@@ -390,7 +390,7 @@ def test_with_no_project_key_it_sends_nothing(
     assert run.code == 0
     assert fake.scope_asks == 0
     assert fake.requests == []
-    assert "PERMITIO_SDK_CI_PROJECT_API_KEY is empty" in run.out
+    assert "PDP_TESTER_PROJECT_API_KEY is empty" in run.out
 
 
 @pytest.mark.parametrize(
@@ -966,7 +966,7 @@ ENVIRONMENT_SCOPE = {**SCOPE, "environment_id": ENV_ID}
 ORGANIZATION_SCOPE = {**SCOPE, "project_id": None}
 ENVIRONMENT_KEY = "holds an environment's key; set it to the CI project's key."
 ORGANIZATION_KEY = "holds an organization's key; set it to the CI project's key."
-NO_SCOPE = "The API gave no valid scope for PERMITIO_SDK_CI_PROJECT_API_KEY"
+NO_SCOPE = "The API gave no valid scope for PDP_TESTER_PROJECT_API_KEY"
 
 
 def test_project_writes_the_id_and_masks_both_forms_of_each(script: Script, fake: FakeApi) -> None:
@@ -1064,7 +1064,7 @@ def test_project_needs_the_project_key(
     run = script.run("project", "--github-output", str(script.output))
 
     assert run.code == 2
-    assert run.out == "::error title=No CI project::PERMITIO_SDK_CI_PROJECT_API_KEY is not set.\n"
+    assert run.out == "::error title=No CI project::PDP_TESTER_PROJECT_API_KEY is not set.\n"
     assert fake.scope_asks == 0
     assert not script.output.exists()
 
@@ -1078,7 +1078,7 @@ def test_a_delete_that_cannot_find_the_project_is_a_leak(script: Script, fake: F
 
     assert run.code == 1
     assert fake.requests == []
-    assert f"{LEAKED}{ENV_KEY} was not deleted: PERMITIO_SDK_CI_PROJECT_API_KEY " in run.out
+    assert f"{LEAKED}{ENV_KEY} was not deleted: PDP_TESTER_PROJECT_API_KEY " in run.out
     assert ORGANIZATION_KEY in script.summary_text()
     assert fake.keys() == [ENV_KEY]
 
@@ -1092,7 +1092,7 @@ def test_a_sweep_that_cannot_find_the_project_lists_nothing(script: Script, fake
 
     assert run.code == 2
     assert (
-        f"::error title=Scratch env sweep failed::PERMITIO_SDK_CI_PROJECT_API_KEY {ENVIRONMENT_KEY}"
+        f"::error title=Scratch env sweep failed::PDP_TESTER_PROJECT_API_KEY {ENVIRONMENT_KEY}"
         in run.out
     )
     assert fake.requests == []
