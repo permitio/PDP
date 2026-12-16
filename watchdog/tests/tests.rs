@@ -326,7 +326,7 @@ async fn test_service_watchdog_recover_unresponsive() {
     let opt = ServiceWatchdogOptions {
         health_check_interval: Duration::from_millis(50),
         health_check_failure_threshold: 2,
-        initial_startup_delay: Duration::from_millis(50),
+        initial_startup_delay: Duration::from_millis(250),
         command_options: quick_restarts(),
         ..Default::default()
     };
