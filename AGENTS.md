@@ -87,8 +87,9 @@ PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload --port=7000
 
 - **uv only.** No pip, poetry or hand-written requirements files. Python 3.13 only
   (`requires-python`, `.python-version` and the image's interpreter agree). The one requirements
-  file, `test_offline_mode/requirements.txt`, is generated with hashes by `uv pip compile` for the
-  offline-mode checker image; its header holds the command that regenerates it.
+  file, `test_offline_mode/requirements.txt`, is generated with hashes by `uv pip compile` from
+  `test_offline_mode/requirements.in` for the offline-mode checker image; its header holds the
+  command that regenerates it. Change a version in the `.in` file, never in the `.txt`.
 - **`uv lock` after editing `pyproject.toml`**, and commit both files. CI and the image install
   `uv.lock` as it is, and the `uv.lock matches pyproject.toml` hook fails on a stale lock.
 - **Every cargo command that resolves dependencies takes `--locked`** (`build`, `test`,
