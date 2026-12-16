@@ -292,13 +292,20 @@ jobs:
         with:
           # Pinned by digest: the action defaults to the floating `latest` tag, and this image
           # runs privileged.
-          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          image: mirror.gcr.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
           cache-image: ${{ github.event_name != 'release' }}
 
+      # Docker Hub refuses pulls from throttled GitHub-hosted runner IPs ("429 Too Many Requests:
+      # too many failed login attempts"), so Docker Hub images come from Google's public mirror
+      # of it, mirror.gcr.io, at the same digests. BuildKit falls back to Docker Hub for an
+      # image the mirror does not hold.
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           cache-binary: ${{ github.event_name != 'release' }}
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Pre build PDP tests
         run: bash .github/scripts/prepare_pdp_build.sh
@@ -1571,7 +1578,7 @@ jobs:
       # this pin automatically.
       - name: Install redis-server for the ignored Redis tests
         env:
-          REDIS_IMAGE: redis:7.2.17-bookworm@sha256:8ee762cfc4d740ebe5f1371b108487a129cf5fd68b40156d183fc17f0ae512dc
+          REDIS_IMAGE: mirror.gcr.io/library/redis:7.2.17-bookworm@sha256:8ee762cfc4d740ebe5f1371b108487a129cf5fd68b40156d183fc17f0ae512dc
         run: |
           container="$(docker create "$REDIS_IMAGE")"
           trap 'docker rm "$container" > /dev/null' EXIT
