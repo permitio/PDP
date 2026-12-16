@@ -306,7 +306,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # uv installs the locked Python dependencies in the main stage below. It is mounted from this
 # stage for that one RUN, never copied, so it does not ship. Digest-pinned, and bumped by the
 # same Dependabot `docker` entry as the other base images.
-FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.16@sha256:492bbd8e3e2c99944a4c1d7b27710e89394d969552b744997797029223094c09 AS uv
 
 FROM python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2 AS main
 
