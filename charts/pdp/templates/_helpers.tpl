@@ -29,6 +29,23 @@ Fail on API key settings that contradict each other or that a template would mis
 {{- end }}
 
 {{/*
+Fail on pod settings that a template would misread rather than render
+*/}}
+{{- define "pdp.validatePodValues" -}}
+{{- $automount := .Values.pdp.automountServiceAccountToken -}}
+{{- if not (or (kindIs "invalid" $automount) (kindIs "bool" $automount)) -}}
+{{- fail (printf "pdp.automountServiceAccountToken must be true or false, got the %s %q. A quoted \"false\" would be ignored and leave the token mounted." (kindOf $automount) (toString $automount)) -}}
+{{- end -}}
+{{- $grace := .Values.pdp.terminationGracePeriodSeconds -}}
+{{- if not (kindIs "invalid" $grace) -}}
+{{- $isNumber := or (kindIs "int" $grace) (kindIs "int64" $grace) (kindIs "float64" $grace) -}}
+{{- if not (and $isNumber (ge (float64 $grace) 0.0) (eq (float64 $grace) (floor $grace))) -}}
+{{- fail (printf "pdp.terminationGracePeriodSeconds must be a whole number of seconds, 0 or more, got the %s %q." (kindOf $grace) (toString $grace)) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Get the secret name for the API key
 */}}
 {{- define "pdp.secretName" -}}

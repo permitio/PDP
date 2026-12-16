@@ -31,11 +31,16 @@ jobs:
         with:
           persist-credentials: false
 
-      # No inputs: the repository has no action.yml, so the runner builds its
-      # Dockerfile and runs actionlint with no arguments. actionlint exits 1
-      # on any finding, and a non-zero container exit fails the step.
+      # actionlint's published v1.7.12 image (it bundles shellcheck), from Google's public mirror
+      # of Docker Hub: the rhysd/actionlint action builds its Dockerfile on the runner and pulls
+      # the base images from Docker Hub, which refuses pulls from throttled GitHub-hosted runner
+      # IPs. actionlint checks every workflow under .github/workflows, exits 1 on any finding,
+      # and a non-zero exit fails the step.
       - name: actionlint
-        uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+        run: >-
+          docker run --rm --volume "${GITHUB_WORKSPACE}:/repo" --workdir /repo
+          mirror.gcr.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          -color
 
       - name: zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2

@@ -1,6 +1,6 @@
 [toolchain]
-# The Rust the image is built with: the Dockerfile's rust:1.98-alpine digest ships 1.98.1.
+# The Rust the image is built with: the Dockerfile's rust:1.100-alpine digest ships 1.100.0.
 # Move both together: the image build fails while they differ (RUSTUP_AUTO_INSTALL=0 there).
-channel = "1.98.1"
+channel = "1.100.0"
 # For CI and local work; the image build does not install them.
 components = ["rustfmt", "clippy"]
