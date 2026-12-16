@@ -44,19 +44,25 @@ class FactsClient:
         query_params: dict[str, Any] | None = None,
         is_consistent_update: bool = False,
     ) -> HttpxRequest:
-        """
-        Build an HTTPX request from a FastAPI request to forward to the facts service.
-        :param request: FastAPI request
-        :param path: Backend facts service path to forward to
-        :param query_params: query parameters to set on the forwarded request. Each replaces every value
-            the request has for the same key; every other request query parameter is forwarded with all
-            of its values, in order.
-        :param is_consistent_update: if True, marks the request as a consistent update so the
-            backend skips the control-plane delta update (the PDP handles propagation locally).
-        :return: HTTPX request
+        """Build an HTTPX request from a FastAPI request to forward to the facts service.
+
+        Args:
+            request: FastAPI request
+            path: Backend facts service path to forward to
+            query_params: query parameters to set on the forwarded request. Each replaces every
+                value the request has for the same key; every other request query parameter is
+                forwarded with all of its values, in order.
+            is_consistent_update: if True, marks the request as a consistent update so the
+                backend skips the control-plane delta update (the PDP handles propagation
+                locally).
+
+        Returns:
+            HTTPX request
         """
         forward_headers = {
-            key: value for key, value in request.headers.items() if key.lower() in {"authorization", "content-type"}
+            key: value
+            for key, value in request.headers.items()
+            if key.lower() in {"authorization", "content-type"}
         }
         if is_consistent_update:
             forward_headers[CONSISTENT_UPDATE_HEADER] = CONSISTENT_UPDATE_HEADER_VALUE
@@ -72,7 +78,9 @@ class FactsClient:
         full_path = urljoin(f"/v2/facts/{project_id}/{environment_id}/", path.removeprefix("/"))
         overrides = query_params or {}
         forward_params: list[tuple[str, Any]] = [
-            (key, value) for key, value in request.query_params.multi_items() if key not in overrides
+            (key, value)
+            for key, value in request.query_params.multi_items()
+            if key not in overrides
         ]
         forward_params.extend(overrides.items())
         return self.client.build_request(
@@ -95,12 +103,16 @@ class FactsClient:
         query_params: dict[str, Any] | None = None,
         is_consistent_update: bool = False,
     ) -> HttpxResponse:
-        """
-        Send a forward request to the facts service.
-        :param request: FastAPI request
-        :param path: Backend facts service path to forward to
-        :param is_consistent_update: see build_forward_request.
-        :return: HTTPX response
+        """Send a forward request to the facts service.
+
+        Args:
+            request: FastAPI request
+            path: Backend facts service path to forward to
+            query_params: see build_forward_request.
+            is_consistent_update: see build_forward_request.
+
+        Returns:
+            HTTPX response
         """
         forward_request = await self.build_forward_request(
             request, path, query_params=query_params, is_consistent_update=is_consistent_update
@@ -113,11 +125,15 @@ class FactsClient:
         *,
         stream: bool = False,
     ) -> FastApiResponse:
-        """
-        Convert an HTTPX response to a FastAPI response.
-        :param response: HTTPX response
-        :param stream: Stream the response content (automatic by default if content has not loaded)
-        :return:
+        """Convert an HTTPX response to a FastAPI response.
+
+        Args:
+            response: HTTPX response
+            stream: Stream the response content (automatic by default if content has not
+                loaded)
+
+        Returns:
+            The FastAPI response.
         """
         if stream or not hasattr(response, "_content"):
             # if the response content has not loaded yet, optimize it to stream the response.
@@ -136,7 +152,8 @@ class FactsClient:
     def extract_body(response: HttpxResponse):
         if not response.is_success:
             logger.warning(
-                f"Response status code is not successful ( {response.status_code} ), skipping wait for update."
+                f"Response status code is not successful ( {response.status_code} ), "
+                "skipping wait for update."
             )
             return None
 

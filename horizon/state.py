@@ -43,7 +43,6 @@ class PersistentStateHandler:
         self._seen_sdk_update_lock = asyncio.Lock()
         self._state_update_lock = asyncio.Lock()
         self._env_api_key = env_api_key
-        self._tasks: list[asyncio.Task] = []
         self._write_lock = asyncio.Lock()
         if not self._load():
             self._new()
@@ -78,7 +77,8 @@ class PersistentStateHandler:
     @classmethod
     def get_instance(cls) -> "PersistentStateHandler":
         if cls._instance is None:
-            raise RuntimeError("PersistentStateHandler not initialized.")
+            msg = "PersistentStateHandler not initialized."
+            raise RuntimeError(msg)
         return cls._instance
 
     @classmethod
@@ -88,7 +88,9 @@ class PersistentStateHandler:
     @asynccontextmanager
     async def update_state(self) -> AsyncGenerator[PersistentState]:
         async with self._state_update_lock:
-            next_allowed_update = MAX_STATE_UPDATE_INTERVAL_SECONDS - (time.time() - self._prev_state_update_attempt)
+            next_allowed_update = MAX_STATE_UPDATE_INTERVAL_SECONDS - (
+                time.time() - self._prev_state_update_attempt
+            )
             # Since state updated are (for now) opportunistic and happen
             # regularly, we simply refuse to send them if they're too fast.
             # TODO: When we actually report information that doesn't repeat,
@@ -121,7 +123,7 @@ class PersistentStateHandler:
         return path.read_text().strip()
 
     @classmethod
-    def _get_pdp_runtime(cls) -> dict:
+    def _get_pdp_runtime(cls) -> dict[str, str | None]:
         return {
             "version": cls._get_pdp_version(),
             "os_name": platform.system(),
@@ -134,7 +136,7 @@ class PersistentStateHandler:
         }
 
     @classmethod
-    def _get_opa_version_vars(cls) -> dict:
+    def _get_opa_version_vars(cls) -> dict[str, str]:
         # `opa` is resolved from PATH, which is where the image installs it.
         opa_proc = subprocess.run(["opa", "version"], capture_output=True, check=False)  # noqa: S607
         if opa_proc.returncode != 0:
@@ -152,7 +154,7 @@ class PersistentStateHandler:
         return result
 
     @classmethod
-    def get_runtime_state(cls) -> dict:
+    def get_runtime_state(cls) -> dict[str, Any]:
         # This is sync and called with run_in_executor because it has to be also
         # called from a sync context without using asyncio.run
         result = {}
@@ -167,7 +169,7 @@ class PersistentStateHandler:
         return result
 
     @classmethod
-    def _build_state_payload(cls, state: PersistentState | None = None) -> dict:
+    def _build_state_payload(cls, state: PersistentState | None = None) -> dict[str, Any]:
         if state is None:
             state = cls.get()
         return {
@@ -184,13 +186,15 @@ class PersistentStateHandler:
         }
 
     @classmethod
-    async def build_state_payload(cls) -> dict:
+    async def build_state_payload(cls) -> dict[str, Any]:
         payload = cls._build_state_payload()
-        payload["state"].update(await asyncio.get_event_loop().run_in_executor(None, cls.get_runtime_state))
+        payload["state"].update(
+            await asyncio.get_event_loop().run_in_executor(None, cls.get_runtime_state)
+        )
         return payload
 
     @classmethod
-    def build_state_payload_sync(cls) -> dict:
+    def build_state_payload_sync(cls) -> dict[str, Any]:
         payload = cls._build_state_payload()
         payload["state"].update(cls.get_runtime_state())
         return payload
@@ -214,7 +218,8 @@ class PersistentStateHandler:
                     "Unable to post PDP state update to server: {}",
                     await response.text(),
                 )
-                raise RuntimeError("Unable to post PDP state update to server.")
+                msg = "Unable to post PDP state update to server."
+                raise RuntimeError(msg)
 
     async def seen_sdk(self, sdk: str):
         if sdk not in (self._state.seen_sdks or []):

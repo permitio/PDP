@@ -1,9 +1,9 @@
 import asyncio
 import json
 import random
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 import httpx
@@ -17,7 +17,12 @@ from opal_client.config import opal_client_config
 from starlette import status
 
 from horizon.config import sidecar_config
-from horizon.enforcer.api import extract_pdp_api_key, log_query_result, log_query_result_kong, stats_manager
+from horizon.enforcer.api import (
+    extract_pdp_api_key,
+    log_query_result,
+    log_query_result_kong,
+    stats_manager,
+)
 from horizon.enforcer.schemas import (
     AuthorizationQuery,
     Resource,
@@ -51,7 +56,7 @@ sidecar = MockPermitPDP()
 
 
 @asynccontextmanager
-async def pdp_api_client() -> AsyncIterator[TestClient]:
+async def pdp_api_client() -> AsyncGenerator[TestClient]:
     _client = TestClient(sidecar._app)
     await stats_manager.run()
     yield _client
@@ -88,8 +93,8 @@ MALFORMED_AUTH_HEADERS = [
     f"basic {sidecar_config.API_KEY}",  # ... and lowercasing the scheme must not help either
 ]
 
-# Nested deeper than json.loads can decode: it raises RecursionError, which is not a ValueError. Kept
-# under aiohttp's 128 KiB stream buffer, which a larger body mocked by aioresponses overflows.
+# Nested deeper than json.loads can decode: it raises RecursionError, which is not a ValueError.
+# Kept under aiohttp's 128 KiB stream buffer, which a larger body mocked by aioresponses overflows.
 DEEPLY_NESTED_OPA_BODY = '{"result": ' + "[" * 30_000 + "]" * 30_000 + "}"
 
 KONG_QUERY = {
@@ -220,9 +225,12 @@ def test_kong_endpoint_enabled_integration_allowed_flow(kong_client):
 )
 def test_kong_endpoint_undecodable_opa_result_denies_with_200(kong_client, opa_response):
     """An OPA answer the decision log cannot read sends it to its fallback branch, which
-    must log and return; the endpoint then denies instead of failing the request."""
+    must log and return; the endpoint then denies instead of failing the request.
+    """
     with aioresponses() as m:
-        m.post(f"{opal_client_config.POLICY_STORE_URL}/v1/data/permit/root", status=200, **opa_response)
+        m.post(
+            f"{opal_client_config.POLICY_STORE_URL}/v1/data/permit/root", status=200, **opa_response
+        )
         response = kong_client.post(
             "/kong",
             headers={"authorization": f"Bearer {sidecar_config.API_KEY}"},
@@ -255,7 +263,9 @@ def logged_records() -> Iterator[list["Record"]]:
     logger.remove(sink_id)
 
 
-DECISION_QUERY = AuthorizationQuery(user=User(key="user1"), action="read", resource=Resource(type="doc"))
+DECISION_QUERY = AuthorizationQuery(
+    user=User(key="user1"), action="read", resource=Resource(type="doc")
+)
 
 
 def test_decision_log_shows_an_allow_decision(logged_records: list["Record"]):
@@ -275,11 +285,20 @@ def test_decision_log_shows_an_allow_decision(logged_records: list["Record"]):
         b"not json",
         DEEPLY_NESTED_OPA_BODY.encode(),
     ],
-    ids=["user-permissions", "user-tenants", "result-is-a-list", "body-is-not-json", "body-is-nested-too-deeply"],
+    ids=[
+        "user-permissions",
+        "user-tenants",
+        "result-is-a-list",
+        "body-is-not-json",
+        "body-is-nested-too-deeply",
+    ],
 )
-def test_decision_log_logs_a_result_without_a_decision_raw_in_one_line(logged_records: list["Record"], body: bytes):
+def test_decision_log_logs_a_result_without_a_decision_raw_in_one_line(
+    logged_records: list["Record"], body: bytes
+):
     """Routine for /user-permissions, /user-tenants and /authorized_users, whose results carry no
-    "allow" or "allowed_tenants": one INFO line with the body, no warning and no traceback."""
+    "allow" or "allowed_tenants": one INFO line with the body, no warning and no traceback.
+    """
     log_query_result(DECISION_QUERY, Response(content=body))
 
     [record] = logged_records
@@ -294,9 +313,12 @@ def test_decision_log_logs_a_result_without_a_decision_raw_in_one_line(logged_re
     [b'{"result": {"allow": [1]}}', b'{"result": {"allowed_tenants": [1]}}'],
     ids=["bulk", "all-tenants"],
 )
-def test_decision_log_that_fails_to_format_a_decision_logs_the_traceback(logged_records: list["Record"], body: bytes):
-    """A result with a decision that the log line cannot format points to a bug, so it is logged with
-    its traceback, and the decision is still logged raw."""
+def test_decision_log_that_fails_to_format_a_decision_logs_the_traceback(
+    logged_records: list["Record"], body: bytes
+):
+    """A result with a decision that the log line cannot format points to a bug, so it is logged
+    with its traceback, and the decision is still logged raw.
+    """
     log_query_result(DECISION_QUERY, Response(content=body))
 
     warning, raw = logged_records
@@ -314,7 +336,11 @@ def test_allowed_with_an_opa_body_nested_too_deeply_to_decode_denies_with_200(mo
     monkeypatch.setattr(stats_manager, "_messages", asyncio.Queue())
     client = TestClient(sidecar._app)
     with aioresponses() as m:
-        m.post(f"{opal_client_config.POLICY_STORE_URL}/v1/data/permit/root", status=200, body=DEEPLY_NESTED_OPA_BODY)
+        m.post(
+            f"{opal_client_config.POLICY_STORE_URL}/v1/data/permit/root",
+            status=200,
+            body=DEEPLY_NESTED_OPA_BODY,
+        )
         response = client.post(
             "/allowed",
             headers={"authorization": f"Bearer {sidecar_config.API_KEY}"},
@@ -332,7 +358,9 @@ def test_authorized_users_endpoint_valid_token_allowed_flow(monkeypatch):
         m.post(
             f"{opal_client_config.POLICY_STORE_URL}/v1/data/permit/authorized_users/authorized_users",
             status=200,
-            payload={"result": {"result": {"resource": "resource1:*", "tenant": "default", "users": {}}}},
+            payload={
+                "result": {"result": {"resource": "resource1:*", "tenant": "default", "users": {}}}
+            },
         )
         response = client.post(
             "/authorized_users",
@@ -367,7 +395,9 @@ def test_nginx_allowed_endpoint_valid_token_allowed_flow(monkeypatch):
 
 
 @pytest.mark.parametrize("missing", ["permit-user-key", "permit-action", "permit-resource-type"])
-def test_nginx_allowed_without_a_required_header_is_422_and_never_asks_opa(monkeypatch, missing: str):
+def test_nginx_allowed_without_a_required_header_is_422_and_never_asks_opa(
+    monkeypatch, missing: str
+):
     monkeypatch.setattr(stats_manager, "_messages", asyncio.Queue())
     headers = {
         "authorization": f"Bearer {sidecar_config.API_KEY}",
@@ -384,29 +414,52 @@ def test_nginx_allowed_without_a_required_header_is_422_and_never_asks_opa(monke
 
 
 DOCUMENTS_URL = "https://api.example.com/documents"
-DOC_ID_RULE = {"url": DOCUMENTS_URL + "?id={doc_id}", "http_method": "get", "action": "read", "resource": "document"}
+DOC_ID_RULE = {
+    "url": DOCUMENTS_URL + "?id={doc_id}",
+    "http_method": "get",
+    "action": "read",
+    "resource": "document",
+}
 CONFLICTING_QUERY_PARAMETER_REASON = (
     "A query parameter the mapping rule reads has more than one distinct value in the requested URL"
 )
 DOC_7_RULE_OVER_CATCH_ALL = [
-    {"url": DOCUMENTS_URL + "?id=7", "http_method": "get", "action": "edit", "resource": "document", "priority": 10},
-    {"url": DOCUMENTS_URL, "http_method": "get", "action": "read", "resource": "document", "priority": 1},
+    {
+        "url": DOCUMENTS_URL + "?id=7",
+        "http_method": "get",
+        "action": "edit",
+        "resource": "document",
+        "priority": 10,
+    },
+    {
+        "url": DOCUMENTS_URL,
+        "http_method": "get",
+        "action": "read",
+        "resource": "document",
+        "priority": 1,
+    },
 ]
 
 
-def _post_allowed_url(monkeypatch, url: str, mapping_rules: list[dict]) -> tuple[httpx.Response, list[dict]]:
+def _post_allowed_url(
+    monkeypatch, url: str, mapping_rules: list[dict[str, Any]]
+) -> tuple[httpx.Response, list[dict[str, Any]]]:
     """POST /allowed_url for ``url`` with OPA holding ``mapping_rules`` and allowing every check.
 
     Returns the response and the input of each check the PDP asked OPA to decide.
     """
     monkeypatch.setattr(stats_manager, "_messages", asyncio.Queue())
     opa_data_url = f"{opal_client_config.POLICY_STORE_URL}/v1/data"
-    query = UrlAuthorizationQuery(user=User(key="user1"), http_method="GET", url=url, tenant="default")
+    query = UrlAuthorizationQuery(
+        user=User(key="user1"), http_method="GET", url=url, tenant="default"
+    )
     with aioresponses() as m:
         m.post(f"{opa_data_url}/mapping_rules", payload={"result": {"all": mapping_rules}})
         m.post(f"{opa_data_url}/permit/root", payload={"result": {"allow": True}}, repeat=True)
         response = TestClient(sidecar._app).post(
-            "/allowed_url", headers={"authorization": f"Bearer {sidecar_config.API_KEY}"}, json=query.model_dump()
+            "/allowed_url",
+            headers={"authorization": f"Bearer {sidecar_config.API_KEY}"},
+            json=query.model_dump(),
         )
     checks = [
         json.loads(call.kwargs["data"])["input"]
@@ -422,7 +475,9 @@ def _post_allowed_url(monkeypatch, url: str, mapping_rules: list[dict]) -> tuple
     ["?id=7", "?id=7&id=7", "?z=1?id=5&id=7"],
     ids=["single", "repeated-same-value", "question-mark-in-another-value"],
 )
-def test_allowed_url_checks_the_value_of_the_query_parameter_the_rule_reads(monkeypatch, query_string: str):
+def test_allowed_url_checks_the_value_of_the_query_parameter_the_rule_reads(
+    monkeypatch, query_string: str
+):
     response, checks = _post_allowed_url(monkeypatch, DOCUMENTS_URL + query_string, [DOC_ID_RULE])
 
     assert response.status_code == status.HTTP_200_OK
@@ -431,12 +486,16 @@ def test_allowed_url_checks_the_value_of_the_query_parameter_the_rule_reads(monk
     assert check["resource"]["attributes"] == {"doc_id": "7"}
 
 
-@pytest.mark.parametrize("query_string", ["?id=7&id=8", "?id=8&id=7"], ids=["rule-value-first", "rule-value-last"])
 @pytest.mark.parametrize(
-    "mapping_rules", [[DOC_ID_RULE], DOC_7_RULE_OVER_CATCH_ALL], ids=["attribute-rule", "literal-rule-over-catch-all"]
+    "query_string", ["?id=7&id=8", "?id=8&id=7"], ids=["rule-value-first", "rule-value-last"]
+)
+@pytest.mark.parametrize(
+    "mapping_rules",
+    [[DOC_ID_RULE], DOC_7_RULE_OVER_CATCH_ALL],
+    ids=["attribute-rule", "literal-rule-over-catch-all"],
 )
 def test_allowed_url_with_conflicting_values_for_a_rule_query_parameter_is_not_allowed(
-    monkeypatch, query_string: str, mapping_rules: list[dict]
+    monkeypatch, query_string: str, mapping_rules: list[dict[str, Any]]
 ):
     """The app behind the URL may read either value, so no single check covers the request."""
     response, checks = _post_allowed_url(monkeypatch, DOCUMENTS_URL + query_string, mapping_rules)
@@ -449,17 +508,29 @@ def test_allowed_url_with_conflicting_values_for_a_rule_query_parameter_is_not_a
     assert checks == []
 
 
-@pytest.mark.parametrize("tag_rule_first", [True, False], ids=["tag-rule-listed-first", "tag-rule-listed-last"])
+@pytest.mark.parametrize(
+    "tag_rule_first", [True, False], ids=["tag-rule-listed-first", "tag-rule-listed-last"]
+)
 def test_allowed_url_checks_a_higher_priority_rule_that_reads_no_conflicting_parameter(
     monkeypatch, *, tag_rule_first: bool
 ):
-    """tag=x&tag=y could select the lower-priority tag rule, but the id rule comes first either way."""
-    tag_rule = {"url": DOCUMENTS_URL + "?tag=x", "http_method": "get", "action": "tag", "resource": "document"}
+    """tag=x&tag=y could select the lower-priority tag rule.
+
+    The id rule comes first either way.
+    """
+    tag_rule = {
+        "url": DOCUMENTS_URL + "?tag=x",
+        "http_method": "get",
+        "action": "tag",
+        "resource": "document",
+    }
     mapping_rules = [{**DOC_ID_RULE, "priority": 10}, {**tag_rule, "priority": 1}]
     if tag_rule_first:
         mapping_rules.reverse()
 
-    response, checks = _post_allowed_url(monkeypatch, DOCUMENTS_URL + "?id=7&tag=x&tag=y", mapping_rules)
+    response, checks = _post_allowed_url(
+        monkeypatch, DOCUMENTS_URL + "?id=7&tag=x&tag=y", mapping_rules
+    )
 
     assert response.status_code == status.HTTP_200_OK
     assert response.json()["allow"] is True
@@ -478,7 +549,9 @@ DOC_ID_REGEX_RULE = {
 
 
 def test_allowed_url_checks_the_value_a_regex_rule_captures(monkeypatch):
-    response, checks = _post_allowed_url(monkeypatch, DOCUMENTS_URL + "?id=7&tag=a&tag=b", [DOC_ID_REGEX_RULE])
+    response, checks = _post_allowed_url(
+        monkeypatch, DOCUMENTS_URL + "?id=7&tag=a&tag=b", [DOC_ID_REGEX_RULE]
+    )
 
     assert response.status_code == status.HTTP_200_OK
     assert response.json()["allow"] is True
@@ -487,10 +560,16 @@ def test_allowed_url_checks_the_value_a_regex_rule_captures(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "query_string", ["?id=7&id=8", "?id=8&id=7"], ids=["captured-value-first", "captured-value-last"]
+    "query_string",
+    ["?id=7&id=8", "?id=8&id=7"],
+    ids=["captured-value-first", "captured-value-last"],
 )
-def test_allowed_url_with_conflicting_values_for_a_regex_rule_is_not_allowed(monkeypatch, query_string: str):
-    response, checks = _post_allowed_url(monkeypatch, DOCUMENTS_URL + query_string, [DOC_ID_REGEX_RULE])
+def test_allowed_url_with_conflicting_values_for_a_regex_rule_is_not_allowed(
+    monkeypatch, query_string: str
+):
+    response, checks = _post_allowed_url(
+        monkeypatch, DOCUMENTS_URL + query_string, [DOC_ID_REGEX_RULE]
+    )
 
     assert response.status_code == status.HTTP_200_OK
     body = response.json()
@@ -1047,10 +1126,12 @@ ALLOWED_ENDPOINTS = [
                 ]
             }
         },
+        # RE2 regex engine doesn't support lookaheads, system correctly denies access for invalid
+        # patterns
         {
             "allow": True
             # TODO: change to False when we switch to re2 regex engine
-        },  # RE2 regex engine doesn't support lookaheads, system correctly denies access for invalid patterns
+        },
     ),
     (
         "/allowed_url",
@@ -1162,8 +1243,8 @@ async def test_enforce_endpoint_statistics(
     endpoint: str,
     opa_endpoint: str,
     query: AuthorizationQuery | list[AuthorizationQuery],
-    opa_response: dict,
-    expected_response: dict,
+    opa_response: dict[str, Any],
+    expected_response: dict[str, Any] | list[dict[str, Any]],
 ) -> None:
     async with pdp_api_client() as client:
 
@@ -1171,7 +1252,9 @@ async def test_enforce_endpoint_statistics(
             return client.post(
                 endpoint,
                 headers={"authorization": f"Bearer {sidecar_config.API_KEY}"},
-                json=query.model_dump() if not isinstance(query, list) else [q.model_dump() for q in query],
+                json=query.model_dump()
+                if not isinstance(query, list)
+                else [q.model_dump() for q in query],
             )
 
         with aioresponses() as m:
@@ -1194,9 +1277,11 @@ async def test_enforce_endpoint_statistics(
                 for k, v in expected_response.items():
                     assert response.json()[k] == v
             else:
-                raise TypeError(
-                    f"Unexpected expected response type, expected one of list, dict and got {type(expected_response)}"
+                msg = (
+                    "Unexpected expected response type, expected one of list, dict and "
+                    f"got {type(expected_response)}"
                 )
+                raise TypeError(msg)
 
             # Test bad status from OPA
             bad_status = random.choice([401, 404, 400, 500, 503])
@@ -1238,7 +1323,9 @@ async def test_enforce_endpoint_statistics(
             assert client.get("/health").status_code == status.HTTP_503_SERVICE_UNAVAILABLE
 
 
-@pytest.mark.parametrize(("endpoint", "opa_endpoint", "query", "opa_response", "expected_response"), ALLOWED_ENDPOINTS)
+@pytest.mark.parametrize(
+    ("endpoint", "opa_endpoint", "query", "opa_response", "expected_response"), ALLOWED_ENDPOINTS
+)
 def test_enforce_endpoint(
     endpoint,
     opa_endpoint,
@@ -1252,14 +1339,17 @@ def test_enforce_endpoint(
         return _client.post(
             endpoint,
             headers={"authorization": f"Bearer {sidecar_config.API_KEY}"},
-            json=query.model_dump() if not isinstance(query, list) else [q.model_dump() for q in query],
+            json=query.model_dump()
+            if not isinstance(query, list)
+            else [q.model_dump() for q in query],
         )
 
     with aioresponses() as m:
         opa_url = f"{opal_client_config.POLICY_STORE_URL}/v1/data/{opa_endpoint}"
 
         if endpoint == "/allowed_url":
-            # allowed_url gonna first call the mapping rules endpoint then the normal OPA allow endpoint
+            # allowed_url gonna first call the mapping rules endpoint then the normal OPA allow
+            # endpoint
             m.post(
                 url=f"{opal_client_config.POLICY_STORE_URL}/v1/data/permit/root",
                 status=200,
@@ -1283,9 +1373,11 @@ def test_enforce_endpoint(
             for k, v in expected_response.items():
                 assert response.json()[k] == v
         else:
-            raise TypeError(
-                f"Unexpected expected response type, expected one of list, dict and got {type(expected_response)}"
+            msg = (
+                "Unexpected expected response type, expected one of list, dict and got "
+                f"{type(expected_response)}"
             )
+            raise TypeError(msg)
 
         # Test bad status from OPA
         bad_status = random.choice([401, 404, 400, 500, 503])

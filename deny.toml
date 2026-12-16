@@ -1,0 +1,89 @@
+# cargo-deny configuration for the Rust workspace, run as `cargo deny --locked check` by the
+# `cargo deny` job in .github/workflows/tests.yml. cargo audit, in the same workflow, reads the
+# same RustSec advisories; this adds the license, ban and source checks, and fails on unsound
+# and yanked crates and on unmaintained direct dependencies, which cargo audit only warns about.
+
+[graph]
+# The image ships pdp-server for x86_64 and aarch64 musl (Dockerfile), and CI builds and tests
+# on x86_64 glibc. Dependencies that only other targets pull in never ship.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+]
+all-features = true
+
+[advisories]
+# Every vulnerability fails the check. Unmaintained crates fail only when pdp-server or watchdog
+# depends on them directly; cargo audit still lists the transitive ones as warnings.
+unmaintained = "workspace"
+unsound = "all"
+yanked = "deny"
+
+# Waivers. Each advisory waiver (`id = ...`) needs a reason and an expiry: once the expiry
+# passes, the finding fails the check again. A waiver that no longer matches anything is
+# reported as unused.
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0386"
+expiry = "2027-01-07"
+reason = """
+tokio's AsyncFd constructors are unsound; neither pdp-server, watchdog nor any dependency \
+calls them. tokio 1.53.3 fixes it: update Cargo.lock and drop this waiver (PER-20484)."""
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0486"
+expiry = "2027-01-07"
+reason = """
+rustix's xattr functions, reached only through tempfile, which does not call them. \
+rustix 1.1.6 fixes it: update Cargo.lock and drop this waiver (PER-20484)."""
+
+# A yanked-crate waiver (`crate = ...`) cannot expire: cargo deny reads only its `crate` and
+# `reason` and silently ignores an `expiry`. It holds until Cargo.lock moves off the version.
+[[advisories.ignore]]
+crate = "pin-project-lite@0.2.17"
+reason = "Yanked. `cargo update -p pin-project-lite` clears it (PER-20484)."
+
+[[advisories.ignore]]
+id = "RUSTSEC-2026-0543"
+expiry = "2027-03-08"
+reason = """
+chrono is unmaintained, with no successor release. pdp-server uses it for header dates, \
+and replacing it is a code change (PER-20484)."""
+
+[licenses]
+confidence-threshold = 0.93
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+]
+
+# pdp-server and watchdog declare no license in Cargo.toml. They are covered by the repository's
+# Apache-2.0 LICENSE; the hash pins that file's text, so the clarification stops applying if
+# the file changes.
+[[licenses.clarify]]
+crate = "pdp-server"
+expression = "Apache-2.0"
+license-files = [{ path = "../LICENSE", hash = 0xdc7c7c2c }]
+
+[[licenses.clarify]]
+crate = "watchdog"
+expression = "Apache-2.0"
+license-files = [{ path = "../LICENSE", hash = 0xdc7c7c2c }]
+
+[bans]
+# syn 2 and 3, and two winnow versions, come in through upstream crates; duplicates cost build
+# time, not safety.
+multiple-versions = "allow"
+# pdp-server's path dependency on watchdog counts as a wildcard because neither crate sets
+# `publish = false`, which allow-wildcard-paths needs. Cargo.lock and --locked pin every
+# registry dependency regardless.
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

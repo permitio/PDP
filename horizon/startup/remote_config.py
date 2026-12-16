@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import requests
 from opal_common.logger import logger
@@ -23,8 +23,7 @@ DEFAULT_RETRY_CONFIG: dict[str, Any] = {
 
 
 class RemoteConfigFetcher:
-    """
-    Fetches sidecar configuration from Permit.io cloud (backend).
+    """Fetches sidecar configuration from Permit.io cloud (backend).
 
     The sidecar should give a seamless experience to Permit.io users,
     so they should not worry (or be aware) about OPAL and multiple config options.
@@ -33,7 +32,7 @@ class RemoteConfigFetcher:
     loop is starting (no way around that) so the fetcher uses blocking HTTP requests.
     However this happens once when the sidecar loads, so it's a reasonable tradeoff.
 
-    Main configuation items that must be fetched remotely:
+    Main configuration items that must be fetched remotely:
 
     * OPAL client token - the client token is a JWT signed by the OPAL server and
     must have an `permit_client_id` claim.
@@ -54,13 +53,15 @@ class RemoteConfigFetcher:
         timeout: float = sidecar_config.CONTROL_PLANE_TIMEOUT,
         retry_config: dict[str, Any] | None = None,
     ):
-        """
-        inits the RemoteConfigFetcher.
+        """Inits the RemoteConfigFetcher.
 
         Args:
             backend_url (string, optional): url of the backend
-            sidecar_access_token (string, optional): access token identifying this client (sidecar) to the backend
             remote_config_route (string, optional): api route to fetch sidecar config
+            shard_id (string, optional): sent to the backend as the X-Shard-ID header
+            timeout (float, optional): timeout in seconds of each request to the backend
+            retry_config (dict, optional): keyword arguments for tenacity's retry() around
+                the fetch; DEFAULT_RETRY_CONFIG when None
         """
         self._url = f"{backend_url}{remote_config_route}"
         self._backend_url = backend_url
@@ -70,21 +71,21 @@ class RemoteConfigFetcher:
         self._shard_id = shard_id
 
     def fetch_config(self) -> RemoteConfig | None:
-        """
-        fetches the sidecar config by identifying with the sidecar access token.
+        """Fetches the sidecar config by identifying with the sidecar access token.
+
         if failed to get config from backend, returns None.
         """
         logger.info("Fetching PDP config from control plane: {url}", url=self._url)
         fetch_with_retry = retry(**self._retry_config)(self._fetch_config)
         try:
-            return fetch_with_retry()
+            # retry(**config) is typed Any: the config could hold the function to wrap.
+            return cast("RemoteConfig", fetch_with_retry())
         except requests.RequestException:
             logger.warning("Failed to get PDP config from control plane")
             return None
 
     def _fetch_config(self) -> RemoteConfig:
-        """
-        Inner implementation of fetch_config()
+        """Inner implementation of fetch_config().
 
         NOTE: This method is using a *blocking* HTTP call.
         This is not ideal, but uvicorn does not currently allow running async code before
@@ -127,7 +128,8 @@ def get_remote_config():
 
     if sidecar_config.ENABLE_OFFLINE_MODE:
         offline_mode = OfflineModeManager(
-            Path(sidecar_config.OFFLINE_MODE_BACKUP_DIR) / sidecar_config.OFFLINE_MODE_BACKUP_FILENAME,
+            Path(sidecar_config.OFFLINE_MODE_BACKUP_DIR)
+            / sidecar_config.OFFLINE_MODE_BACKUP_FILENAME,
             get_env_api_key(),
         )
         _remote_config = offline_mode.process_remote_config(_remote_config)

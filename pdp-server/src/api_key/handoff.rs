@@ -446,6 +446,10 @@ mod tests {
     /// 503 on protected routes and still serves health and the API docs; afterwards it accepts the
     /// key horizon derived, presents it to OPA and horizon, and follows a rotation.
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one end-to-end scenario: before the handover, after it and after a rotation"
+    )]
     async fn test_app_uses_the_key_horizon_hands_over() {
         let fixture = TestFixture::with_config_modifier(|config| {
             config.api_key = ApiKeySource::Horizon;

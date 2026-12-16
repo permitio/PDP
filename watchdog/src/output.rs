@@ -24,6 +24,7 @@ pub enum ChildStream {
 
 impl ChildStream {
     /// A stable, lowercase name suitable for use as a log field value.
+    #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Stdout => "stdout",
@@ -122,18 +123,14 @@ pub(crate) async fn read_line_bounded<R: AsyncBufRead + Unpin>(
                 ReadOutcome::Line { truncated }
             });
         }
-        match available.iter().position(|&b| b == b'\n') {
-            Some(idx) => {
-                append_bounded(out, &available[..idx], &mut truncated);
-                reader.consume(idx + 1);
-                return Ok(ReadOutcome::Line { truncated });
-            }
-            None => {
-                let len = available.len();
-                append_bounded(out, available, &mut truncated);
-                reader.consume(len);
-            }
+        if let Some(idx) = available.iter().position(|&b| b == b'\n') {
+            append_bounded(out, &available[..idx], &mut truncated);
+            reader.consume(idx + 1);
+            return Ok(ReadOutcome::Line { truncated });
         }
+        let len = available.len();
+        append_bounded(out, available, &mut truncated);
+        reader.consume(len);
     }
 }
 
@@ -263,7 +260,7 @@ mod tests {
     async fn an_empty_stream_yields_no_lines() {
         let collector = Arc::new(Collector::default());
         pump(&b""[..], ChildStream::Stdout, collector.clone()).await;
-        assert!(collector.lines().is_empty());
+        assert_eq!(collector.lines(), Vec::<(ChildStream, String)>::new());
     }
 
     /// A trailing `\r` from a child that writes CRLF must not become part of

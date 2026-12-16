@@ -15,46 +15,12 @@ docker run -it -p 7766:7000 -e PDP_API_KEY=<YOUR_API_KEY> -e PDP_DEBUG=True perm
 You can deploy the PDP to production in multiple designs. See the [Permit.io documentation](https://docs.permit.io/concepts/pdp/overview) for more information.
 
 ## Contributing
-
-### Setting up the development environment
-1. Clone the repository
-2. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.12.19 or later
-3. Install the locked dependencies, including the dev group, into `.venv` (uv fetches Python 3.13
-if it is missing)
-```bash
-uv sync
-```
-4. Run the tests
-```bash
-uv run pytest horizon/tests/
-```
-5. Run the type check ([ty](https://docs.astral.sh/ty/), configured under `[tool.ty]` in
-`pyproject.toml`). CI fails on any diagnostic, warnings included.
-```bash
-uv run ty check
-```
-6. Install the git hooks (ruff, rustfmt, clippy, the ty type check, the waiver and lock checks), or
-run them on demand
-```bash
-uvx prek install
-uvx prek run --all-files
-```
-
-Dependencies live in `pyproject.toml` and are locked in `uv.lock`, which the Docker image and CI
-install as-is. After editing `pyproject.toml`, run `uv lock` and commit both files.
-
-### Running locally (during development)
-```
-PDP_API_KEY=<YOUR_API_KEY> uv run uvicorn horizon.main:app --reload --port=7000
-```
-
-You can pass environment variables to control the behavior of the PDP image.
-For example, running a local PDP against the Permit API:
-```
-PDP_CONTROL_PLANE=https://api.permit.io PDP_API_KEY=<YOUR_API_KEY> uv run uvicorn horizon.main:app --reload --port=7000
-```
+[CONTRIBUTING.md](CONTRIBUTING.md) covers setup, tests, lint, dependencies, running the parts
+locally, commit and pull request rules, and the release process.
 
 ## Building a Custom PDP Docker image
+Run `make` to list every target and the variables they read.
+
 The build compiles Permit's OPA build from the private `permitio/permit-opa` repository, which
 `build_opal_bundle.sh` clones over SSH into `../permit-opa`.
 
@@ -67,9 +33,9 @@ For AMD64 architecture:
 VERSION=<TAG> make build-amd64
 ```
 
-### Building without access to permit-opa
+### Building without access to the OPA build repository
 `PDP_VANILLA=true` builds the image with upstream OPA instead (`OPA_BUILD=vanilla`), for
-development without access to `permitio/permit-opa`. It works with every build target:
+development without access to that repository. It works with every build target:
 ```
 PDP_VANILLA=true VERSION=<TAG> make build
 ```
@@ -81,3 +47,12 @@ image.
 ```
 VERSION=<TAG> API_KEY=<PDP_API_KEY> make run
 ```
+
+## More documentation
+- [CONTRIBUTING.md](CONTRIBUTING.md): setup, tests, lint, pull requests and releases
+- [docs/releasing.md](docs/releasing.md): cutting a release, the approvals it needs, verifying the
+  published image's attestations, and releasing the Helm chart
+- [docs/image-vulnerability-management.md](docs/image-vulnerability-management.md): how CVEs in the
+  image are found, triaged and cleared
+- [SECURITY.md](SECURITY.md): reporting a vulnerability
+- [AGENTS.md](AGENTS.md): the repository layout, commands and rules for coding agents

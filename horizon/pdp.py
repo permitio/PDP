@@ -3,7 +3,7 @@ import math
 import os
 import sys
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -34,7 +34,11 @@ from horizon.authentication import enforce_pdp_token
 from horizon.config import IGNORED_CALLBACK_URLS_SETTING, sidecar_config
 from horizon.connectivity.api import init_connectivity_router
 from horizon.debounce import MAX_DEBOUNCE_SECONDS, DebouncedTrigger, clamp_window, resolve_window
-from horizon.enforcer.api import init_enforcer_api_router, init_enforcer_health_router, stats_manager
+from horizon.enforcer.api import (
+    init_enforcer_api_router,
+    init_enforcer_health_router,
+    stats_manager,
+)
 from horizon.enforcer.opa.config_maker import (
     get_opa_authz_policy_file_path,
     get_opa_config_file_path,
@@ -58,8 +62,8 @@ MAX_NICENESS = 19
 
 
 def set_process_niceness(target_nice: int) -> None:
-    """
-    Attempts to set the current process's niceness value to `target_nice`.
+    """Attempts to set the current process's niceness value to `target_nice`.
+
     This operation is performed only once during the call.
 
     This function is idempotent if the current niceness already equals `target_nice`.
@@ -67,7 +71,10 @@ def set_process_niceness(target_nice: int) -> None:
     capabilities and could fail if the process lacks sufficient privileges.
     """
     if not MIN_NICENESS <= target_nice <= MAX_NICENESS:
-        raise ValueError(f"Target niceness must be between {MIN_NICENESS} and {MAX_NICENESS}, got {target_nice}")
+        msg = (
+            f"Target niceness must be between {MIN_NICENESS} and {MAX_NICENESS}, got {target_nice}"
+        )
+        raise ValueError(msg)
 
     try:
         current_niceness = os.nice(0)  # Read current niceness without changing it
@@ -83,13 +90,19 @@ def set_process_niceness(target_nice: int) -> None:
                 target_nice,
             )
         else:
-            logger.debug("Process niceness is already {}, which matches the target; no change made.", current_niceness)
+            logger.debug(
+                "Process niceness is already {}, which matches the target; no change made.",
+                current_niceness,
+            )
     except OSError as exc:
         logger.warning("Failed to change process niceness to {}: {}", target_nice, exc)
 
 
 def _comparable_url(url: str) -> tuple[str, str, str]:
-    """The parts of a URL an operator usually means, ignoring case, query string and trailing slash."""
+    """The parts of a URL an operator usually means.
+
+    Case, query string and trailing slash are ignored.
+    """
     parts = urlsplit(url.strip().lower())
     return parts.scheme, parts.netloc, parts.path.rstrip("/")
 
@@ -109,7 +122,9 @@ def _similar_callback_urls(url: str, registered_urls: list[str]) -> list[str]:
     return sorted(similar)
 
 
-def _report_unmatched_ignored_callback_urls(ignored_urls: list[str], registered_urls: list[str]) -> None:
+def _report_unmatched_ignored_callback_urls(
+    ignored_urls: list[str], registered_urls: list[str]
+) -> None:
     """Log each ignored URL that matched no registered callback, with a fix when one is likely.
 
     Matching is exact, so a near miss (trailing slash, query string, a shortened URL) leaves the
@@ -123,27 +138,31 @@ def _report_unmatched_ignored_callback_urls(ignored_urls: list[str], registered_
         similar = _similar_callback_urls(url, registered_urls)
         if similar:
             logger.warning(
-                "{setting} lists {url!r}, but no registered data-update callback has exactly that URL, so "
-                "that callback is still called. Did you mean {similar}? Set the exact URL: scheme, host, port, "
-                "path, query string and trailing slash must all match.",
+                (
+                    "{setting} lists {url!r}, but no registered data-update callback has "
+                    "exactly that URL, so that callback is still called. Did you mean "
+                    "{similar}? Set the exact URL: scheme, host, port, path, query string "
+                    "and trailing slash must all match."
+                ),
                 setting=IGNORED_CALLBACK_URLS_SETTING,
                 url=url,
                 similar=" or ".join(repr(candidate) for candidate in similar),
             )
         else:
             logger.info(
-                "{setting} lists {url!r}, which matches no registered data-update callback; nothing was "
-                "dropped for it. Registered callbacks: {registered}",
+                (
+                    "{setting} lists {url!r}, which matches no registered data-update "
+                    "callback; nothing was dropped for it. Registered callbacks: "
+                    "{registered}"
+                ),
                 setting=IGNORED_CALLBACK_URLS_SETTING,
                 url=url,
                 registered=registered_urls,
             )
 
 
-def apply_config(overrides_dict: dict, config_object: Confi):
-    """
-    apply config values from dict into a confi object
-    """
+def apply_config(overrides_dict: dict[str, Any], config_object: Confi):
+    """Apply config values from dict into a confi object."""
     for key, value in overrides_dict.items():
         prefixed_key = config_object._prefix_key(key)
         if key in config_object.entries:
@@ -159,7 +178,7 @@ def apply_config(overrides_dict: dict, config_object: Confi):
                     "keeping its current value:"
                 )
                 continue
-            logger.info(f"Overriden config key: {prefixed_key}")
+            logger.info(f"Overridden config key: {prefixed_key}")
             continue
         logger.warning(f"Ignored non-existing config key: {prefixed_key}")
 
@@ -167,7 +186,7 @@ def apply_config(overrides_dict: dict, config_object: Confi):
 DECISION_LOG_ENABLED_KEY = "OPA_DECISION_LOG_ENABLED"
 
 
-def apply_pdp_overrides(overrides_dict: dict) -> None:
+def apply_pdp_overrides(overrides_dict: dict[str, Any]) -> None:
     """Apply the control plane's PDP config overrides to ``sidecar_config``.
 
     The control plane sends the same ``OPA_DECISION_LOG_ENABLED`` to every PDP. When
@@ -228,7 +247,9 @@ class TriggerResponse(BaseModel):
 
     status: Literal["ok"] = Field(
         "ok",
-        description="Always `ok`. Retained verbatim from the pre-debounce body so SDKs never error-spiral.",
+        description=(
+            "Always `ok`. Retained verbatim from the pre-debounce body so SDKs never error-spiral."
+        ),
     )
     triggered: bool = Field(
         ...,
@@ -247,7 +268,9 @@ class TriggerResponse(BaseModel):
 # _configure_api_routes) with its own gated, debounced handlers at the same paths. Kept as a
 # frozenset so the route-audit test (test_route_auth_audit.py) can assert both remain present
 # and authenticated after the swap.
-OPAL_TRIGGER_ROUTE_PATHS: frozenset[str] = frozenset({"/policy-updater/trigger", "/data-updater/trigger"})
+OPAL_TRIGGER_ROUTE_PATHS: frozenset[str] = frozenset(
+    {"/policy-updater/trigger", "/data-updater/trigger"}
+)
 
 
 def _remove_opal_trigger_routes(app: FastAPI) -> None:
@@ -296,15 +319,15 @@ def _warn_if_opal_verifier_disabled(opal_client: OpalClient) -> None:
     enabled = getattr(getattr(opal_client, "verifier", None), "enabled", None)
     if enabled is False:
         logger.warning(
-            "The OPAL JWT verifier is DISABLED (OPAL_AUTH_PUBLIC_KEY unset). The OPAL-authenticated "
-            "routes /policy-store, /callbacks and /opal-server are effectively UNAUTHENTICATED. This "
-            "is expected in local/dev but must never happen in a managed PDP - set OPAL_AUTH_PUBLIC_KEY."
+            "The OPAL JWT verifier is DISABLED (OPAL_AUTH_PUBLIC_KEY unset). The "
+            "OPAL-authenticated routes /policy-store, /callbacks and /opal-server are "
+            "effectively UNAUTHENTICATED. This is expected in local/dev but must never "
+            "happen in a managed PDP - set OPAL_AUTH_PUBLIC_KEY."
         )
 
 
 class PermitPDP:
-    """
-    Permit.io PDP (Policy Decision Point)
+    """Permit.io PDP (Policy Decision Point).
 
     This process acts as a policy agents that is automatically configured by Permit.io cloud.
     You only need an API key to configure this correctly.
@@ -334,7 +357,10 @@ class PermitPDP:
         try:
             remote_config = get_remote_config()
         except InvalidPDPTokenError as e:
-            logger.critical("An invalid API key was specified. Please verify the PDP_API_KEY environment variable.")
+            logger.critical(
+                "An invalid API key was specified. Please verify the PDP_API_KEY "
+                "environment variable."
+            )
             raise SystemExit(GUNICORN_EXIT_APP) from e
 
         if not remote_config:
@@ -372,9 +398,12 @@ class PermitPDP:
         if sidecar_config.HORIZON_NICENESS:
             set_process_niceness(sidecar_config.HORIZON_NICENESS)
 
-        self._opal = OpalClient(shard_id=sidecar_config.SHARD_ID, data_topics=self._fix_data_topics())
+        self._opal = OpalClient(
+            shard_id=sidecar_config.SHARD_ID, data_topics=self._fix_data_topics()
+        )
         self._inject_extra_callbacks()
-        # remove default data update callbacks that are not needed and might be managed by the control plane
+        # remove default data update callbacks that are not needed and might be managed by the
+        # control plane
         self._remove_ignored_default_callbacks_urls()
         self._configure_cloud_logging(remote_config.context)
 
@@ -394,9 +423,7 @@ class PermitPDP:
             await self._opal_relay.initialize()
 
     def _setup_temp_logger(self):
-        """
-        until final config is set, we need to make sure sane defaults are in place
-        """
+        """Until final config is set, we need to make sure sane defaults are in place."""
         # Clean slate
         logger.remove()
         # Logger configuration
@@ -411,7 +438,11 @@ class PermitPDP:
         )
 
     def _log_environment(self, pdp_context: dict[str, str]):
-        if "org_id" not in pdp_context or "project_id" not in pdp_context or "env_id" not in pdp_context:
+        if (
+            "org_id" not in pdp_context
+            or "project_id" not in pdp_context
+            or "env_id" not in pdp_context
+        ):
             logger.warning("Didn't get org_id, project_id, or env_id context from backend.")
             return
         logger.info("PDP started at: ")
@@ -420,9 +451,7 @@ class PermitPDP:
         logger.info("  env_id:     {}", UUID(pdp_context["env_id"]))
 
     def _configure_monitoring(self):
-        """
-        patch fastapi to enable tracing and monitoring
-        """
+        """Patch fastapi to enable tracing and monitoring."""
         # Imported only when monitoring is on: importing ddtrace has side effects of its own.
         from ddtrace import config, patch  # noqa: PLC0415
 
@@ -432,7 +461,7 @@ class PermitPDP:
         config.fastapi["service_name"] = "permit-pdp"
         config.fastapi["request_span_name"] = "permit-pdp"
 
-    def _configure_cloud_logging(self, remote_context: dict | None = None):
+    def _configure_cloud_logging(self, remote_context: dict[str, Any] | None = None):
         if not sidecar_config.CENTRAL_LOG_ENABLED:
             return
 
@@ -461,7 +490,7 @@ class PermitPDP:
             level=logging.INFO,
             format=formatter.format,
             colorize=False,  # no colors
-            enqueue=True,  # make sure logging to cloud is done asyncronously and thread-safe
+            enqueue=True,  # make sure logging to cloud is done asynchronously and thread-safe
             catch=True,  # if sink throws exceptions, swallow them as not critical
         )
 
@@ -491,10 +520,15 @@ class PermitPDP:
             config_file_path = get_opa_config_file_path(sidecar_config)
 
             existing_config_file = inline_opa_config.get("config_file")
-            if existing_config_file and Path(existing_config_file).expanduser() != Path(config_file_path):
+            if existing_config_file and Path(existing_config_file).expanduser() != Path(
+                config_file_path
+            ):
                 logger.warning(
-                    "OPAL_INLINE_OPA_CONFIG sets config_file={existing}; OPA uses the PDP's config file "
-                    "{path} instead, which holds its decision log and plugin settings.",
+                    (
+                        "OPAL_INLINE_OPA_CONFIG sets config_file={existing}; OPA uses the "
+                        "PDP's config file {path} instead, which holds its decision log "
+                        "and plugin settings."
+                    ),
                     existing=existing_config_file,
                     path=config_file_path,
                 )
@@ -525,14 +559,15 @@ class PermitPDP:
         # override OPAL client default config to show OPA logs
         if sidecar_config.OPA_DECISION_LOG_CONSOLE:
             opal_client_config.INLINE_OPA_LOG_FORMAT = EngineLogFormat.FULL
-            exclude_list: list[str] = opal_common_config.LOG_MODULE_EXCLUDE_LIST.copy()
+            # confi.list() is typed as returning a bare list.
+            exclude_list = cast("list[str]", opal_common_config.LOG_MODULE_EXCLUDE_LIST).copy()
             if OPA_LOGGER_MODULE in exclude_list:
                 exclude_list.remove(OPA_LOGGER_MODULE)
                 opal_common_config.LOG_MODULE_EXCLUDE_LIST = exclude_list
 
     def _configure_opal_data_updater(self):
-        # Retry 10 times with (random) exponential backoff (wait times up to 1, 2, 4, 6, 8, 16, 32, 64, 128, 256 secs),
-        # and overall timeout of 64 seconds
+        # Retry 10 times with (random) exponential backoff (wait times up to 1, 2, 4, 6, 8, 16, 32,
+        # 64, 128, 256 secs), and overall timeout of 64 seconds
         opal_client_config.DATA_UPDATER_CONN_RETRY = ConnRetryOptions(
             wait_strategy="random_exponential",
             attempts=14,
@@ -540,13 +575,17 @@ class PermitPDP:
         )
 
     def _configure_data_update_reports(self) -> None:
-        """Add the PDP's state to OPAL's data update reports, or say that OPAL's data updater is disabled."""
+        """Add the PDP's state to OPAL's data update reports.
+
+        When OPAL's data updater is disabled, say so instead.
+        """
         data_updater = self._opal.data_updater
         if data_updater is None:
             logger.warning(
-                "OPAL's data updater is disabled (OPAL_DATA_UPDATER_ENABLED=false), so dynamic data updates are "
-                "off: facts writes are forwarded to the control plane without waiting for them to apply on this "
-                "PDP, and /data-updater/trigger and /update_policy_data answer 503."
+                "OPAL's data updater is disabled (OPAL_DATA_UPDATER_ENABLED=false), so "
+                "dynamic data updates are off: facts writes are forwarded to the "
+                "control plane without waiting for them to apply on this PDP, and "
+                "/data-updater/trigger and /update_policy_data answer 503."
             )
             return
         data_updater.callbacks_reporter.set_user_data_handler(
@@ -554,55 +593,60 @@ class PermitPDP:
         )
 
     def _configure_opal_offline_mode(self):
-        """
-        configure opal to use offline mode when enabled
-        """
+        """Configure opal to use offline mode when enabled."""
         opal_client_config.OFFLINE_MODE_ENABLED = sidecar_config.ENABLE_OFFLINE_MODE
         opal_client_config.STORE_BACKUP_PATH = str(
-            Path(sidecar_config.OFFLINE_MODE_BACKUP_DIR) / sidecar_config.OFFLINE_MODE_POLICY_BACKUP_FILENAME
+            Path(sidecar_config.OFFLINE_MODE_BACKUP_DIR)
+            / sidecar_config.OFFLINE_MODE_POLICY_BACKUP_FILENAME
         )
 
     def _configure_opal_server_connectivity(self):
-        """
-        configure control plane connectivity when offline mode is enabled.
+        """Configure control plane connectivity when offline mode is enabled.
+
         When both offline mode and connectivity disabled are set, the PDP starts
         disconnected from the control plane and serves from a local backup.
         """
         opal_client_config.DEFAULT_OPAL_SERVER_CONNECTIVITY_DISABLED = (
-            sidecar_config.ENABLE_OFFLINE_MODE and sidecar_config.CONTROL_PLANE_CONNECTIVITY_DISABLED
+            sidecar_config.ENABLE_OFFLINE_MODE
+            and sidecar_config.CONTROL_PLANE_CONNECTIVITY_DISABLED
         )
 
     def _fix_data_topics(self) -> list[str]:
-        """
-        This is a worksaround for the following issue:
-        Permit backend services use the topic 'policy_data/{client_id}' to configure PDPs and to publish data updates.
-        However, opal-server is configured to return DataSourceConfig with the topic 'policy_data'
-         (without the client_id suffix) from `/scope/{client_id}/data` endpoint.
-        In the new OPAL client, this is an issue since data updater validates DataSourceConfig's topics
-        against its configured data topics.
+        """This is a workaround for the following issue.
 
-        Simply fixing the backend to use the shorter topic everywhere is problematic since it would require a breaking
-        change / migration for all clients.
-        The shorter version logically includes the longer version so it's fine having OPAL listen to the
-        shorter version when updates are still published to the longer one.
+        Permit backend services use the topic 'policy_data/{client_id}' to configure PDPs and to
+        publish data updates. However, opal-server is configured to return DataSourceConfig with the
+        topic 'policy_data' (without the client_id suffix) from `/scope/{client_id}/data` endpoint.
+        In the new OPAL client, this is an issue since data updater validates DataSourceConfig's
+        topics against its configured data topics.
+
+        Simply fixing the backend to use the shorter topic everywhere is problematic since it would
+        require a breaking change / migration for all clients.
+        The shorter version logically includes the longer version so it's fine having OPAL listen to
+        the shorter version when updates are still published to the longer one.
 
         We don't edit `opal_client_config.DATA_TOPICS` directly because relay's ping reports it -
         and reported subscribed topics are expected to match the topics used in publish.
             (relay ignores the hierarchical structure of topics - this could be fixed in the future)
         """
+        # confi.list() is typed as returning a bare list.
+        data_topics = cast("list[str]", opal_client_config.DATA_TOPICS)
         if opal_client_config.SCOPE_ID == "default":
-            return opal_client_config.DATA_TOPICS
+            return data_topics
 
         return [
-            topic.removesuffix(f"/{opal_client_config.SCOPE_ID}")  # Only remove suffix if it's of the expected form
-            for topic in opal_client_config.DATA_TOPICS
+            topic.removesuffix(
+                f"/{opal_client_config.SCOPE_ID}"
+            )  # Only remove suffix if it's of the expected form
+            for topic in data_topics
         ]
 
     def _override_app_metadata(self, app: FastAPI):
         app.title = "Permit.io PDP"
         app.description = (
-            "The PDP (Policy decision point) container wraps Open Policy Agent (OPA) with a higher-level API intended "
-            "for fine grained application-level authorization. The PDP automatically handles pulling policy updates in "
+            "The PDP (Policy decision point) container wraps Open Policy Agent (OPA) "
+            "with a higher-level API intended for fine grained application-level "
+            "authorization. The PDP automatically handles pulling policy updates in "
             "real-time from a centrally managed cloud-service (api.permit.io)."
         )
         app.version = "0.2.0"
@@ -610,10 +654,7 @@ class PermitPDP:
         return app
 
     def _configure_api_routes(self, app: FastAPI):
-        """
-        mounts the api routes on the app object
-        """
-
+        """Mounts the api routes on the app object."""
         # Init api routers with required dependencies
         app.on_event("startup")(stats_manager.run)  # ty: ignore[deprecated]  # OPAL builds this app with on_event handlers
         app.on_event("shutdown")(stats_manager.stop_tasks)  # ty: ignore[deprecated]  # OPAL builds this app with on_event handlers
@@ -725,22 +766,32 @@ class PermitPDP:
         effective_window, problem = resolve_window(sidecar_config.TRIGGER_DEBOUNCE_SECONDS)
         if problem == "unparseable":
             logger.error(
-                "PDP_TRIGGER_DEBOUNCE_SECONDS={!r} is not a usable window; falling back to the default "
-                "{:g}s. Forced-reload trigger debouncing REMAINS ENABLED.",
+                (
+                    "PDP_TRIGGER_DEBOUNCE_SECONDS={!r} is not a usable window; falling "
+                    "back to the default {:g}s. Forced-reload trigger debouncing REMAINS "
+                    "ENABLED."
+                ),
                 sidecar_config.TRIGGER_DEBOUNCE_SECONDS,
                 effective_window,
             )
         elif problem == "clamped":
             logger.warning(
-                "PDP_TRIGGER_DEBOUNCE_SECONDS={!r} is out of range; clamped to {:g}s (allowed 0-{:g}s).",
+                (
+                    "PDP_TRIGGER_DEBOUNCE_SECONDS={!r} is out of range; clamped to {:g}s "
+                    "(allowed 0-{:g}s)."
+                ),
                 sidecar_config.TRIGGER_DEBOUNCE_SECONDS,
                 effective_window,
                 MAX_DEBOUNCE_SECONDS,
             )
         elif effective_window > 0:
-            logger.info("Forced-reload trigger routes are debounced with a {:g}s window.", effective_window)
+            logger.info(
+                "Forced-reload trigger routes are debounced with a {:g}s window.", effective_window
+            )
         else:
-            logger.warning("Forced-reload trigger debouncing is DISABLED (PDP_TRIGGER_DEBOUNCE_SECONDS=0).")
+            logger.warning(
+                "Forced-reload trigger debouncing is DISABLED (PDP_TRIGGER_DEBOUNCE_SECONDS=0)."
+            )
 
         # TODO: remove the two legacy aliases when clients update sdk version.
         @app.post(
@@ -764,7 +815,9 @@ class PermitPDP:
         async def legacy_trigger_data_update() -> TriggerResponse:
             logger.info("triggered policy data update from api (legacy route)")
             # Preserve the distinct legacy reason string - a test asserts it verbatim.
-            return TriggerResponse(triggered=await self._debounced_data_reload("request from sdk (legacy alias)"))
+            return TriggerResponse(
+                triggered=await self._debounced_data_reload("request from sdk (legacy alias)")
+            )
 
         # OpalClient mounted POST /policy-updater/trigger and POST /data-updater/trigger before
         # the PDP took over; their closures force a FULL reload on every call with no damping.
@@ -815,9 +868,17 @@ class PermitPDP:
             status_code=status.HTTP_200_OK,
             response_model=TriggerResponse,
             responses={
-                502: {"description": "The control plane rejected or failed the data-source config request"},
+                502: {
+                    "description": (
+                        "The control plane rejected or failed the data-source config request"
+                    )
+                },
                 503: {"description": "The data updater is disabled on this PDP"},
-                504: {"description": "The control plane did not answer the data-source config request in time"},
+                504: {
+                    "description": (
+                        "The control plane did not answer the data-source config request in time"
+                    )
+                },
             },
             tags=["Data Updater"],
             dependencies=[Depends(enforce_pdp_token)],
@@ -864,7 +925,10 @@ class PermitPDP:
         if policy_updater is None:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Policy Updater is currently disabled. Dynamic policy updates are not available.",
+                detail=(
+                    "Policy Updater is currently disabled. Dynamic policy updates are not "
+                    "available."
+                ),
             )
 
         async def _run() -> None:
@@ -888,7 +952,9 @@ class PermitPDP:
         if data_updater is None:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Data Updater is currently disabled. Dynamic data updates are not available.",
+                detail=(
+                    "Data Updater is currently disabled. Dynamic data updates are not available."
+                ),
             )
 
         async def _run() -> None:
@@ -899,12 +965,18 @@ class PermitPDP:
                 run=_run, window_seconds=sidecar_config.TRIGGER_DEBOUNCE_SECONDS
             )
         except TimeoutError as exc:
-            raise self._control_plane_unreachable(status.HTTP_504_GATEWAY_TIMEOUT, "timed out", exc) from exc
+            raise self._control_plane_unreachable(
+                status.HTTP_504_GATEWAY_TIMEOUT, "timed out", exc
+            ) from exc
         except aiohttp.ClientError as exc:
-            raise self._control_plane_unreachable(status.HTTP_502_BAD_GATEWAY, "failed", exc) from exc
+            raise self._control_plane_unreachable(
+                status.HTTP_502_BAD_GATEWAY, "failed", exc
+            ) from exc
 
     @staticmethod
-    def _control_plane_unreachable(status_code: int, verb: str, exc: BaseException) -> HTTPException:
+    def _control_plane_unreachable(
+        status_code: int, verb: str, exc: BaseException
+    ) -> HTTPException:
         """Translate a failed data-source config fetch into a gateway error with backoff advice.
 
         ``get_policy_data_config`` raises ``ClientError`` on any non-200 from the control plane,
@@ -949,9 +1021,15 @@ class PermitPDP:
             entry.key = entry.key or register.calc_hash(entry.url, entry.config)
 
             if register.get(entry.key):
-                raise RuntimeError(f"Callback with key '{entry.key}' already exists. Please specify a different key.")
+                msg = (
+                    f"Callback with key '{entry.key}' already exists. Please specify a "
+                    "different key."
+                )
+                raise RuntimeError(msg)
 
-            logger.info(f"Registering data update callback to url '{entry.url}' with key '{entry.key}'")
+            logger.info(
+                f"Registering data update callback to url '{entry.url}' with key '{entry.key}'"
+            )
             register.put(entry.url, entry.config, entry.key)
 
     def _remove_ignored_default_callbacks_urls(self) -> None:
@@ -965,4 +1043,6 @@ class PermitPDP:
             if callback.url in ignored_urls:
                 logger.info(f"Removing callback '{callback.url}' from the register")
                 register.remove(callback.key)  # ty: ignore[invalid-argument-type]  # all() builds each entry from its key
-        _report_unmatched_ignored_callback_urls(ignored_urls, [callback.url for callback in callbacks])
+        _report_unmatched_ignored_callback_urls(
+            ignored_urls, [callback.url for callback in callbacks]
+        )

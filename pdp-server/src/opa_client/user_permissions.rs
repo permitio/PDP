@@ -45,9 +45,8 @@ pub async fn query_user_permissions(
             }
 
             return Ok(result);
-        } else {
-            debug!("No 'permissions' field found in result");
         }
+        debug!("No 'permissions' field found in result");
     } else {
         debug!("Result is not an object");
     }

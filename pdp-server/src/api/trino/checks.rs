@@ -34,20 +34,17 @@ pub async fn check_trino_allowed(
         Some(TrinoResource::Function { function }) => {
             check_trino_function_allowed(state, query, function, cache_control).await
         }
-        // System resources
-        Some(TrinoResource::User { user: _ }) => {
-            check_trino_system_allowed(state, query, cache_control).await
-        }
-        Some(TrinoResource::SystemSessionProperty {
-            systemSessionProperty: _,
-        }) => check_trino_system_allowed(state, query, cache_control).await,
-        Some(TrinoResource::CatalogSessionProperty {
-            catalogSessionProperty: _,
-        }) => check_trino_system_allowed(state, query, cache_control).await,
-        None => {
-            // Trino System authz request does not have a resource
-            check_trino_system_allowed(state, query, cache_control).await
-        }
+        // System resources; a Trino System authz request has no resource (None)
+        Some(
+            TrinoResource::User { user: _ }
+            | TrinoResource::SystemSessionProperty {
+                systemSessionProperty: _,
+            }
+            | TrinoResource::CatalogSessionProperty {
+                catalogSessionProperty: _,
+            },
+        )
+        | None => check_trino_system_allowed(state, query, cache_control).await,
         _ => {
             log::warn!("Trino authz request is not supported, returning false");
             false

@@ -43,7 +43,9 @@ pdp:
   replicas: 1
   image:
     repository: permitio/pdp-v2
-    tag: latest
+    # Empty deploys the chart's appVersion (Chart.yaml), a fixed PDP release. Set a release tag
+    # to run another one, or `latest` for the old behaviour of following every new release.
+    tag: ""
     pullPolicy: Always
   logs_forwarder:
     enabled: false

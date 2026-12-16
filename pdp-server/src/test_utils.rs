@@ -16,7 +16,7 @@ use wiremock::ResponseTemplate;
 
 /// Test fixture for setting up a complete test environment with mocked services.
 ///
-/// The TestFixture provides a convenient way to test API endpoints with mock backends for
+/// The `TestFixture` provides a convenient way to test API endpoints with mock backends for
 /// external services like OPA and Horizon. It automatically sets up mock servers, configures
 /// the application, and provides helper methods for making requests.
 ///
@@ -94,7 +94,7 @@ impl TestFixture {
 
         // Create app state
         let state = AppState::for_testing(&config);
-        let app = create_app(state.clone()).await;
+        let app = create_app(state.clone());
 
         Self {
             app,
@@ -108,7 +108,7 @@ impl TestFixture {
     /// Sets the Trino authz config and recreates the app with the updated state.
     ///
     /// This is useful for testing row filter functionality.
-    pub async fn with_trino_authz_config(
+    pub fn with_trino_authz_config(
         mut self,
         trino_authz_config: crate::config::trino_authz::TrinoAuthzConfig,
     ) -> Self {
@@ -118,7 +118,7 @@ impl TestFixture {
         self.state.trino_authz_config = Some(Arc::new(trino_authz_config));
 
         // Recreate the app with the updated state
-        self.app = create_app(self.state.clone()).await;
+        self.app = create_app(self.state.clone());
 
         self
     }
@@ -134,7 +134,7 @@ impl TestFixture {
     ///
     /// # Returns
     ///
-    /// A TestFixture with the modified configuration
+    /// A `TestFixture` with the modified configuration
     ///
     /// # Examples
     ///
@@ -160,12 +160,12 @@ impl TestFixture {
         // Apply the config modifications
         config_modifier(&mut config);
 
-        Self::with_config(config, opa_mock, horizon_mock).await
+        Self::with_config(config, opa_mock, horizon_mock)
     }
 
     /// Creates a new test fixture with a provided configuration.
     ///
-    /// This method allows providing a fully configured PDPConfig object directly.
+    /// This method allows providing a fully configured `PDPConfig` object directly.
     ///
     /// # Parameters
     ///
@@ -173,7 +173,7 @@ impl TestFixture {
     ///
     /// # Returns
     ///
-    /// A TestFixture with the provided configuration
+    /// A `TestFixture` with the provided configuration
     ///
     /// # Examples
     ///
@@ -189,19 +189,15 @@ impl TestFixture {
     ///     config.use_new_authorized_users = true;
     ///
     ///     // Create fixture with the config
-    ///     let fixture = TestFixture::with_config(config, opa_mock, horizon_mock).await;
+    ///     let fixture = TestFixture::with_config(config, opa_mock, horizon_mock);
     ///
     ///     // The fixture now has the specific configuration
     /// }
     /// ```
-    pub async fn with_config(
-        config: PDPConfig,
-        opa_mock: MockServer,
-        horizon_mock: MockServer,
-    ) -> Self {
+    pub fn with_config(config: PDPConfig, opa_mock: MockServer, horizon_mock: MockServer) -> Self {
         // Create app state with the config
         let state = AppState::for_testing(&config);
-        let app = create_app(state.clone()).await;
+        let app = create_app(state.clone());
 
         Self {
             app,
@@ -215,7 +211,7 @@ impl TestFixture {
     /// Initializes the test logger with customized settings.
     ///
     /// This method can be called to configure custom log levels for tests.
-    /// Note that this is automatically called by TestFixture::new() with default settings.
+    /// Note that this is automatically called by `TestFixture::new()` with default settings.
     /// Only use this method if you need specific logger configuration.
     ///
     /// # Parameters
@@ -418,7 +414,7 @@ impl TestFixture {
         self.send(request).await
     }
 
-    /// Sends a request and returns a TestResponse.
+    /// Sends a request and returns a `TestResponse`.
     ///
     /// This is a lower-level method that is used by the convenience methods
     /// like `get()` and `post()`. Use this method when you need more control
@@ -483,7 +479,7 @@ impl TestFixture {
     ///
     /// # Parameters
     ///
-    /// - `method`: The HTTP method (e.g., Method::POST)
+    /// - `method`: The HTTP method (e.g., `Method::POST`)
     /// - `path`: The API path to mock (e.g., "/v1/data/permit/root")
     /// - `response_body`: The JSON response body to return
     /// - `status_code`: HTTP status code for the response
@@ -525,7 +521,7 @@ impl TestFixture {
 
 /// Response from a test request that provides convenient access to status and JSON body.
 ///
-/// TestResponse simplifies assertions on responses and accessing their content.
+/// `TestResponse` simplifies assertions on responses and accessing their content.
 pub struct TestResponse {
     /// HTTP status code
     pub status: StatusCode,
@@ -725,7 +721,7 @@ thread_local! {
     static CAPTURED_LOG_LINES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
 }
 
-/// The logger [`TestFixture::setup_logger`] installs: env_logger, which prints through the test
+/// The logger [`TestFixture::setup_logger`] installs: `env_logger`, which prints through the test
 /// harness's output capture, plus the per-thread collection behind [`LogCapture`].
 struct TestLogger {
     inner: env_logger::Logger,
@@ -759,7 +755,7 @@ pub struct LogCapture;
 
 impl LogCapture {
     /// Starts collecting at every level, whatever level the logger was installed with. That level
-    /// still filters what env_logger prints, so other tests' output does not change.
+    /// still filters what `env_logger` prints, so other tests' output does not change.
     pub fn start() -> Self {
         TestFixture::setup_logger(LevelFilter::Debug);
         log::set_max_level(LevelFilter::Trace);
@@ -768,6 +764,10 @@ impl LogCapture {
     }
 
     /// Each line collected so far, as "LEVEL message".
+    #[expect(
+        clippy::unused_self,
+        reason = "read through the guard, so lines are only read while a capture is active"
+    )]
     pub fn lines(&self) -> Vec<String> {
         CAPTURED_LOG_LINES.with_borrow(|lines| lines.clone().unwrap_or_default())
     }

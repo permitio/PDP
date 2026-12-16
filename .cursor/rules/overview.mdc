@@ -26,8 +26,8 @@ Permit.io’s **Policy Decision Point (PDP)** is a self‑hosted micro‑servi
 | **Policy enforcement**   | Evaluate `allow/deny`, filtered lists, and bulk checks through OPA + ReBAC plugin.            |
 | **Live synchronisation** | Subscribe to Permit’s OPAL server, pull policy & data diffs, and apply them to OPA instantly. |
 | **Performance**          | Optional in‑memory or Redis decision cache; Rust rewrite of hot paths.                        |
-| **Resilience**           | Watchdog restarts crashed components and performs internal health checks.                     |
-| **Extensibility**        | Custom data sources, new endpoints, and pluggable policy‑engine adapters are supported.       |
+| **Resilience**           | Watchdog restarts Horizon when it exits or stops answering its health check.                  |
+| **Extensibility**        | Custom data sources and new endpoints are supported.                                          |
 
 ---
 
@@ -42,7 +42,7 @@ A single **PDP container** bundles several cooperative services:
 * **Embedded policy engine** – **OPA** (Rego) running as a local daemon (default port 8181) with Permit’s **ReBAC** plugin.
 * **OPAL client** – Embedded in Horizon; maintains a WebSocket subscription to Permit’s OPAL server, streams diffs, and writes updates into OPA in real time.
 * **Decision cache (optional)** – In‑memory or Redis store consulted by the Rust server to avoid re‑evaluating frequent queries (`PDP_CACHE_STORE`).
-* **Watchdog supervisor** – Lightweight monitor that launches each component, performs health checks, and restarts them automatically on failure.
+* **Watchdog supervisor** – Lightweight monitor in the Rust server that starts Horizon, checks its `/healthy` endpoint, and restarts it when it exits or fails consecutive health checks. OPA runs inside Horizon and is not supervised separately.
 
 ### End‑to‑end flow
 
@@ -91,12 +91,12 @@ to the Rust API server.
 
 5. **Cache Layer**
 
-   * `PDP_CACHE_STORE=[none|memory|redis]`.
+   * `PDP_CACHE_STORE=[none|in-memory|redis]`.
    * Caches results for a configurable TTL. In v0.9, caching is implemented for `/user‑permissions`.
 
 6. **Watchdog**
 
-   * Supervises subprocesses; periodically pings each component and automatically restarts any that become unresponsive.
+   * Supervises one subprocess, Horizon; periodically requests its `/healthy` endpoint and restarts it when it exits or fails consecutive checks. Horizon starts OPA, so a Horizon restart restarts OPA.
 
 ---
 
@@ -127,14 +127,7 @@ to the Rust API server.
 
 ## 5  Repository Layout
 
-| Path                                                                  | Purpose                                                             |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| [`/pdp-server`](https://github.com/permitio/PDP/tree/main/pdp-server) | Rust crate – HTTP API, cache, Horizon proxy                         |
-| [`/horizon`](https://github.com/permitio/PDP/tree/main/horizon)       | Python FastAPI app, OPAL client                                     |
-| [`/watchdog`](https://github.com/permitio/PDP/tree/main/watchdog)     | Process supervisor & health checks                                  |
-| [`charts/pdp`](https://github.com/permitio/PDP/tree/main/charts/pdp)  | Helm chart for Kubernetes deployment                                |
-| `Dockerfile`                                                          | Multi‑stage build – compiles Rust, installs Python deps, embeds OPA |
-| `scripts/*.sh`                                                        | Helpers for local builds & releases                                 |
+The layout table is in `AGENTS.md`.
 
 ---
 
@@ -143,7 +136,7 @@ to the Rust API server.
 * **Rust performance core** – ∼10× lower p99 latencies.
 * **Automatic Horizon fallback** – zero feature loss during migration.
 * **Decision cache** – optional memory/Redis cache (early‑access).
-* **Watchdog** – improves resilience by recovering from component crashes.
+* **Watchdog** – improves resilience by restarting Horizon after a crash or failed health checks.
 
 ---
 
@@ -159,11 +152,12 @@ PDP_PORT=7000               # external API
 PDP_HORIZON_PORT=7001       # internal Horizon API
 
 # caching (optional)
-PDP_CACHE_STORE=memory|redis|none
+PDP_CACHE_STORE=in-memory|redis|none
 PDP_CACHE_TTL=60            # seconds
 PDP_CACHE_REDIS_URL=redis://host:6379/0
 
-# inline OPA process\NOPAL_INLINE_OPA_ENABLED=true
+# inline OPA process
+OPAL_INLINE_OPA_ENABLED=true
 
 # debugging
 PDP_DEBUG=false
@@ -184,25 +178,10 @@ PDP_DEBUG=false
 
 ## 9  Extending & Contributing
 
-1. **Clone the repository**:
-
-   ```bash
-   git clone https://github.com/permitio/PDP.git
-   ```
-2. **Rust API** – add/modify endpoints in `pdp-server/src/handlers`.
-
-   ```bash
-   cd PDP/pdp-server
-   cargo test
-   ```
-3. **Python Horizon** – extend FastAPI routes in `horizon/routes`.
-
-   ```bash
-   cd ../horizon
-   uvicorn horizon.main:app --reload
-   ```
-4. **Policy‑engine adapters** – implement the `Engine` trait (Rust) or `PolicyEngine` ABC (Python) for new back‑ends.
-5. **Pull requests** – follow `CONTRIBUTING.md`; include unit tests and docs updates.
+1. **Rust API** – add/modify endpoints under `pdp-server/src/api/` (one module per area: `authz`, `authzen`, `trino`, `health`).
+2. **Python Horizon** – extend the FastAPI routers in `horizon/<area>/api.py` (for example `horizon/enforcer/api.py`) or `horizon/facts/router.py`.
+3. **Commands and rules** – the setup, build, test and lint commands and the repository's rules are in `AGENTS.md`.
+4. **Pull requests** – follow `CONTRIBUTING.md`; include unit tests and docs updates.
 
 ---
 

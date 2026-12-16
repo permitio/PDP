@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import Depends, HTTPException, Request
 from loguru import logger
@@ -10,7 +10,8 @@ from horizon.facts.update_subscriber import DataUpdateSubscriber
 
 
 def get_opal_client(request: Request) -> OpalClient:
-    return request.app.state.opal_client
+    # Starlette's State holds untyped attributes; horizon/pdp.py sets this one at startup.
+    return cast("OpalClient", request.app.state.opal_client)
 
 
 OpalClientDependency = Annotated[OpalClient, Depends(get_opal_client)]
@@ -36,7 +37,9 @@ def get_data_update_subscriber(
     return _data_update_subscriber
 
 
-DataUpdateSubscriberDependency = Annotated[DataUpdateSubscriber | None, Depends(get_data_update_subscriber)]
+DataUpdateSubscriberDependency = Annotated[
+    DataUpdateSubscriber | None, Depends(get_data_update_subscriber)
+]
 
 
 def get_wait_timeout(request: Request) -> float | None:
@@ -64,12 +67,15 @@ def get_timeout_policy(request: Request) -> TimeoutPolicy:
     try:
         return TimeoutPolicy(policy_str.lower())
     except ValueError as e:
-        logger.error(f"Invalid X-Timeout-Policy header, expected one of {list(TimeoutPolicy)}, got {policy_str!r}")
+        logger.error(
+            f"Invalid X-Timeout-Policy header, expected one of {list(TimeoutPolicy)}, "
+            f"got {policy_str!r}"
+        )
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Invalid X-Timeout-Policy header, expected one of {[p.value for p in TimeoutPolicy]}, "
-                f"got {policy_str!r}"
+                "Invalid X-Timeout-Policy header, expected one of "
+                f"{[p.value for p in TimeoutPolicy]}, got {policy_str!r}"
             ),
         ) from e
 

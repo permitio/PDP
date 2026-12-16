@@ -3,29 +3,38 @@ name: PDP CI Tests
 on:
   pull_request:
   push:
-    branches: [ master, main, v* ]
+    branches: [main]
   workflow_call:
     secrets:
-      PDP_TESTER_API_KEY:
-        required: true
-      # The org-owned GitHub App `permitio-pdp-ci` (read-only Contents on permit-opa and
-      # pdp-tester only). Each job below mints its own 1-hour token from these, scoped to
-      # the one repository it clones. Both are secrets - the client id is not sensitive,
-      # but whether the `vars` context reaches Dependabot-triggered runs is undocumented,
-      # and these must work there too.
+      # Repository secrets, both keys of the Permit organization "PDP Repository Tests"
+      # (CONTRIBUTING.md, "Permit keys for CI"). The CI project's API key: pdp-tester and
+      # helm_test create a scratch environment in that project with it, run on that
+      # environment's own key, and delete it (.github/scripts/scratch_envs.py);
+      # pdp-tester-key-modes hands it to the tester, which does the same. On release.yml's call
+      # helm_test does not run. `required: false`, so a caller without it still starts the run,
+      # and the jobs that need it fail naming the secret instead.
+      PDP_TESTER_PROJECT_API_KEY:
+        required: false
+      # An organization-level key of the same organization, for pdp-tester-key-modes' org leg
+      # alone. `required: false` for the same reason as the key above.
+      PDP_TESTER_ORG_API_KEY:
+        required: false
+      # The org-owned GitHub App `permitio-pdp-ci` (read-only Contents on the OPA build repo
+      # and the end-to-end tester repo only). Each job below mints its own 1-hour token from
+      # these, scoped to the one repository it clones. Both are secrets - the client id is
+      # not sensitive, but whether the `vars` context reaches Dependabot-triggered runs is
+      # undocumented, and these must work there too.
       CLONE_APP_CLIENT_ID:
         required: true
       CLONE_APP_PRIVATE_KEY:
         required: true
-      # Consumed by the `notify-gate-failure` job at the bottom of this file, which hands
-      # it to ./.github/workflows/notify-slack.yml. `required: false` on purpose: if the
-      # secret is ever unset, the notifier is a green no-op that says so in a ::notice::
-      # rather than failing the caller. Declaring it is not cosmetic - on the
-      # workflow_call path an UNdeclared secret only arrives when the caller says
-      # `secrets: inherit`, so without this line a caller that passes secrets by name
-      # would silently stop alerting. It is also what keeps `secrets.SLACK_WEBHOOK_URL`
-      # out of actionlint's "not defined in object type" list.
-      SLACK_WEBHOOK_URL:
+      # The R&D channel's webhook, an organization secret, which the `notify-gate-failure` and
+      # `notify-ci-failure` jobs below post with (.github/scripts/gate-alert-slack.ts). Both
+      # run on pushes only, never on release.yml's call, which does not pass it.
+      # `required: false`, so a caller that has no use for it need not pass it. Declaring it
+      # keeps `secrets.PERMITIO_RND_SLACK_WEBHOOK_URL` out of actionlint's "not defined in
+      # object type" list.
+      PERMITIO_RND_SLACK_WEBHOOK_URL:
         required: false
       # No Docker Hub secret is declared: the docker-scout job logs in through OIDC, so a
       # caller must instead grant `id-token: write` to the job that calls this workflow - a
@@ -36,9 +45,26 @@ on:
 permissions:
   contents: read
 
+env:
+  IMAGE: permitio/pdp-v2
+  # The start of each scratch environment's key, `pdp-ci-<run id>-<run attempt>-<job suffix>`,
+  # which scratch-env-sweep.yml's sweep matches. Another repository's CI shares the project, so
+  # it is this repository's alone (.github/scripts/scratch_envs.py, ENV_PREFIX).
+  SCRATCH_ENV_PREFIX: pdp-ci
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+# This file is also a reusable workflow, so concurrency is set per job rather than for the
+# whole workflow. Pull requests cancel their superseded runs; pushes and release runs never do.
 jobs:
   pre-commit:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: tests-pre-commit-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,25 +73,91 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          # The interpreter the pytests job and the image use.
-          python-version: '3.13'
+          # The interpreter the pytests job and the image use (.python-version).
+          python-version-file: .python-version
       # prek runs the same .pre-commit-config.yaml as pre-commit, faster. The job keeps the
-      # name `pre-commit` because that is the required status check on main.
+      # name `pre-commit` because that is the required status check on main. prek is a dev
+      # dependency in uv.lock, so its version comes from the lock, not from this file.
+      # Not on a release: release.yml runs this file, and a cache another ref wrote must not
+      # decide a release gate. The same guard sits on every cache below.
       - name: Cache prek hook environments
+        if: github.event_name != 'release'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/prek
-          key: prek-0.5.4|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml') }}
+          key: prek|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml', 'uv.lock') }}
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version: '0.12.19'
           enable-cache: false
+      - name: Install the locked dependencies
+        run: uv sync --locked
+      # actionlint and zizmor are local hooks only: the Workflow Hardening job already runs both
+      # on every pull request and push, zizmor with its online audits too, and alerts on main.
       - name: Run prek
-        run: uvx --from prek==0.5.4 prek run --show-diff-on-failure --color=always --all-files
+        run: >-
+          uv run --locked prek run --skip actionlint --skip zizmor
+          --show-diff-on-failure --color=always --all-files
+
+  # Scans the commits this run adds for secrets, with .gitleaks.toml: gitleaks' default rules
+  # plus a Permit API key rule, which GitHub's push protection does not have. Only the new
+  # commits are read, so history already on main never blocks an unrelated pull request.
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: tests-gitleaks-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history, so the base commit of the range is present.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The release binary, checked against the sha256 GitHub records for the asset, rather than
+      # gitleaks-action, which needs a paid license on an organization's repositories.
+      - name: Install gitleaks
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          releases=https://github.com/gitleaks/gitleaks/releases/download
+          curl -fsSL -o gitleaks.tgz "${releases}/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "${SHA256}  gitleaks.tgz" | sha256sum -c -
+          tar -xzf gitleaks.tgz gitleaks
+          ./gitleaks version
+
+      # A pull request scans base..head. A push scans before..sha; a push that creates the branch,
+      # and the workflow_call run release.yml makes, have no earlier commit, so they scan the head
+      # commit alone. A range end missing from the checkout fails the job: gitleaks would read
+      # nothing there and report no leaks. Findings print with the secret redacted.
+      - name: Scan the new commits for secrets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: bash .github/scripts/scan_new_commits.sh
+
   pytests:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: tests-pytests-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Python setup
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
@@ -75,15 +167,11 @@ jobs:
           # regression that only reproduces there could not fail CI. The patch version floats
           # here while the Dockerfile pins it; the minor is what must match. Bump both
           # together. See PER-15358, PER-17853.
-          python-version: '3.13'
-
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+          python-version-file: .python-version
 
       # No uv cache: this workflow also runs on releases, and a restored cache is not worth a
-      # cache-poisoning surface there. `uv sync --frozen` installs exactly uv.lock.
+      # cache-poisoning surface there. `uv sync --locked` fails if uv.lock and pyproject.toml
+      # disagree, and otherwise installs exactly uv.lock.
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
@@ -91,7 +179,7 @@ jobs:
           enable-cache: false
 
       - name: Install the locked dependencies
-        run: uv sync --frozen
+        run: uv sync --locked
 
       # uv ignores dependencies' Requires-Python UPPER bounds when it locks (that is how
       # opal-common 0.9.9, which declares <3.13, got through a uv check once). pip enforces
@@ -107,20 +195,29 @@ jobs:
 
       # For horizon/tests/test_helm_chart.py, which renders and lints charts/pdp. Pinned so a
       # Helm release cannot change the result on its own; the tests fail, not skip, when CI is set
-      # and helm is missing.
+      # and helm is missing. Same version as helm_test below.
       - name: Install Helm
         uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
         with:
-          version: v4.3.0
+          version: v4.3.2
 
       - name: Run Pytests
-        run: uv run --frozen pytest -s --cache-clear horizon/tests/
+        run: uv run --locked pytest -s --cache-clear --junitxml="$RUNNER_TEMP/pytest.xml" horizon/tests/
+
+      # pytest exits 0 when it skipped tests, or all of them. This fails when no test ran, or when
+      # one skipped without an entry naming its ticket in the script's ALLOWED_SKIPS.
+      - name: Check that every test ran
+        run: python3 .github/scripts/check_junit.py --report "$RUNNER_TEMP/pytest.xml"
 
   build-pdp-image:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency:
+      group: tests-build-pdp-image-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       # build-push-action v6+ uploads a build-record artifact (logs, provenance) by
-      # default. This public repo's build compiles the private permit-opa, so keep the
+      # default. This public repo's build compiles a private repo's source, so keep the
       # build record out of the run's downloadable artifacts, as v5 did.
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
       # buildx writes provenance into the build's metadata file too, separately from the
@@ -145,17 +242,17 @@ jobs:
       # reads is decided by the actor that TRIGGERED it, not by who opened the PR, so a
       # condition on the PR author misfires both ways. A Dependabot-triggered run reads only
       # the Dependabot store, every other run the Actions store, and a fork PR neither.
-      - name: Check the permit-opa clone credentials are available
+      - name: Check the OPA build repo clone credentials are available
         env:
           HAS_CLIENT_ID: ${{ secrets.CLONE_APP_CLIENT_ID != '' }}
           HAS_PRIVATE_KEY: ${{ secrets.CLONE_APP_PRIVATE_KEY != '' }}
         run: |
           if [ "$HAS_CLIENT_ID" != "true" ] || [ "$HAS_PRIVATE_KEY" != "true" ]; then
             echo "::error::CLONE_APP_CLIENT_ID and CLONE_APP_PRIVATE_KEY must both be set," \
-                 "or this run cannot clone permit-opa. They are missing from the Actions" \
+                 "or this run cannot clone the OPA build repo. They are missing from the Actions" \
                  "secret store, or - on a Dependabot-triggered run - from the Dependabot" \
-                 "secret store (Settings > Secrets and variables > Dependabot;" \
-                 "PDP_TESTER_API_KEY belongs there too). Fork PRs get neither store."
+                 "secret store (Settings > Secrets and variables > Dependabot)." \
+                 "Fork PRs get neither store."
             exit 1
           fi
 
@@ -163,7 +260,7 @@ jobs:
       # token: it expires in an hour, is revoked when the job ends, belongs to no person,
       # and is narrowed here to READ on the ONE repository this job clones - even though the
       # App itself is installed on two.
-      - name: Mint a read-only token for permitio/permit-opa
+      - name: Mint a read-only token for the OPA build repo
         id: permit-opa-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
@@ -173,57 +270,51 @@ jobs:
           repositories: permit-opa
           permission-contents: read
 
-      # permit-opa is compiled into /app/bin/opa from THIS commit, not from its main:
-      # a permit-opa merge changes the shipped binary only through a PDP PR that moves
-      # this pin, which this job then builds. To bump it: pick a permit-opa commit on
+      # The OPA build repo is compiled into /app/bin/opa from THIS commit, not from its main:
+      # a merge there changes the shipped binary only through a PDP PR that moves
+      # this pin, which this job then builds. To bump it: pick a commit on that repo's
       # main (e.g. `git ls-remote https://github.com/permitio/permit-opa refs/heads/main`),
       # put its full SHA here AND in release.yml (the Pre build step below fails if the
-      # two differ), and say in the PR what permit-opa changes it brings in. Check
+      # two differ), and say in the PR what changes it brings in. Check
       # .docker/scout/pdp-v2.vex.json's removal gates when you do.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: permitio/permit-opa
-          ref: 4bc515eb87f154d335f1b4cad8a4532d6c404e1d  # permit-opa main at permitio/permit-opa#73: containerd/containerd/v2 2.2.10 (CVE-2026-95839)
+          ref: 287b0f7e7e4505d2bbe591574df9f2e4307954f9  # OPA build repo main with golang.org/x/net 0.65.0 (GO-2026-7051, GO-2026-7052)
           path: './permit-opa'
           token: ${{ steps.permit-opa-token.outputs.token }}
           # Nothing after the clone needs the token; don't leave it in .git/config.
           persist-credentials: false
 
+      # Both cache by default (the binfmt image, which runs privileged, and the buildx binary).
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          # Pinned by digest: the action defaults to the floating `latest` tag, and this image
+          # runs privileged.
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          cache-image: ${{ github.event_name != 'release' }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: ${{ github.event_name != 'release' }}
 
       - name: Pre build PDP tests
-        # bash, so the tar pipeline below runs with pipefail (the default `run:` shell
-        # is `bash -e` without it, which would hide a failing find).
-        shell: bash
-        run: |
-          # The permit-opa pin must be the same full SHA in both workflows. Select the step
-          # by repository, not by line shape, so another SHA-pinned checkout can't match.
-          pin() { yq '.jobs[].steps[] | select(.with.repository == "permitio/permit-opa") | .with.ref' "$1"; }
-          t=$(pin .github/workflows/tests.yml); r=$(pin .github/workflows/release.yml)
-          [[ $t =~ ^[0-9a-f]{40}$ && $t == "$r" ]] || {
-            echo "::error::permit-opa must be pinned to the same full SHA in tests.yml ($t) and release.yml ($r)"; exit 1; }
-          echo "next" > permit_pdp_version
-          rm -rf custom
-          mkdir custom
-          build_root="$PWD"
-          cd ./permit-opa
-          # shellcheck disable=SC2035 # find * is intentional: top-level entries have no '-' prefix
-          find * \( -name '*go*' -o -name 'LICENSE.md' \) -print0 | xargs -0 tar -czf "$build_root"/custom/custom_opa.tar.gz --exclude '.*'
+        run: bash .github/scripts/prepare_pdp_build.sh
 
       # The only stage cached across runs. rust_chef reads nothing from the build
       # context (base image, `apk add`, `cargo install`, `rustup`), so it is safe to
       # export whole, and it is worth it: a cold rust_chef costs about 4 minutes. It
       # has its own scope because the gha backend keeps one index per scope. The image
-      # builds below and in release.yml read this scope and export nothing: every layer
+      # build below reads this scope and exports nothing: every layer
       # of the final image comes from `main`, which `no-cache-filters: main` never
       # serves from cache, and the other stages see build inputs that must not be
       # cached for every ref to restore (opa_build's `COPY custom* /custom`, and the
       # Rust stages' `COPY . .`). Keep rust_chef free of COPY/ADD (see the Dockerfile).
+      # Skipped on a release, which builds rust_chef cold, as release.yml does.
       - name: Cache the rust_chef stage
+        if: github.event_name != 'release'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           outputs: type=cacheonly
@@ -255,10 +346,11 @@ jobs:
           load: true
           context: .
           platforms: linux/amd64
-          tags: permitio/pdp-v2:next
+          tags: ${{ env.IMAGE }}:next
           provenance: false
-          # rust_chef only, from the step above; no cache-to (that step says why).
-          cache-from: type=gha,scope=rust-chef
+          # rust_chef only, from the step above; no cache-to (that step says why). None on a
+          # release.
+          cache-from: ${{ github.event_name != 'release' && 'type=gha,scope=rust-chef' || '' }}
           # Must match release.yml. Without it the image that pdp-tester exercises and
           # that docker-scout/Trivy gate is built from a possibly-stale cached `main`
           # stage, while the released image re-runs `apk upgrade` against the live Alpine
@@ -270,11 +362,11 @@ jobs:
           # Plural input on purpose - `no-cache-filter` is the buildx CLI flag, the action
           # input is `no-cache-filters`, and an undeclared input is dropped (with an
           # `Unexpected input(s)` warning annotation, which is easy to miss in a green run).
-          # See PER-15358 and the long note in release.yml.
+          # See PER-15358 and the note on the `apk upgrade` layer in the Dockerfile.
           no-cache-filters: main
 
       - name: Save Docker image as artifact
-        run: docker save permitio/pdp-v2:next -o pdp-image.tar
+        run: docker save "${IMAGE}:next" -o pdp-image.tar
 
       - name: Upload Docker image artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -286,21 +378,122 @@ jobs:
   pdp-tester:
     runs-on: ubuntu-24.04
     needs: build-pdp-image
-    # One run at a time across the repository - PRs, pushes and releases, which reach this
-    # job through release.yml - because every run writes to the same staging environment and
-    # overlapping runs failed each other's sync cases (PER-16929). `queue: max` lets up to 100
-    # runs wait their turn. The default queue holds one, and a newer run cancels the one already
-    # waiting, which would leave another PR with a cancelled required check. GitHub rejects
-    # `queue: max` together with cancel-in-progress, so a running test always finishes.
-    concurrency:
-      group: pdp-tester-staging
-      queue: max
-    # Cap the run so a hung tester fails fast instead of holding the runner
-    # until GitHub's 360-minute default. The old k3d path was bounded by
-    # `kubectl wait --timeout=600s`; the tester's own max_running_time only
-    # applies in interval mode, not the run-once mode CI uses.
-    timeout-minutes: 15
+    # Pushes to main and releases only, for now: it stays off pull requests until PER-20486 turns
+    # it on there. On a pull request this check reports as skipped, and check_needed_jobs.sh
+    # expects that there.
+    if: github.event_name != 'pull_request'
+    # Each run tests against its own scratch environment in production, which it creates first
+    # and deletes last, so runs no longer queue for a shared one and need no concurrency group.
+    # The tester step has its own 15-minute cap, so a hung tester fails fast and still leaves the
+    # delete step its time; this covers the steps around it as well. The tester's own
+    # max_running_time only applies in interval mode, not the run-once mode CI uses.
+    timeout-minutes: 30
     steps:
+      # For scratch_envs.py, check_pdp_tester.py and the tester's locked dependencies
+      # (.github/pdp-tester/requirements.txt). First, because a checkout empties a workspace
+      # that is not yet a repository.
+      - name: Checkout the CI scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            .github/pdp-tester
+
+      # The project PDP_TESTER_PROJECT_API_KEY belongs to, which the API gives
+      # (.github/scripts/scratch_envs.py). A key of any other kind, or none, fails the step with
+      # the secret's name. The script masks the project's id in this public log, and its output
+      # `id` is for the next two steps. These three steps run before the tester and its
+      # dependencies are installed. The script needs only the standard library: -S leaves
+      # site-packages out of the interpreter that holds the key.
+      - name: Find the CI project
+        id: project
+        timeout-minutes: 2
+        env:
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
+        run: >-
+          python3 -I -S .github/scripts/scratch_envs.py project
+          --github-output "${GITHUB_OUTPUT}"
+
+      # Values reach the shell through env:, never ${{ }} in the script, which zizmor flags as
+      # template injection. The key goes to $GITHUB_ENV before the POST, so the delete step can
+      # find what the POST made whatever happens after it. curl reads the Authorization header
+      # from stdin (-H @-), and printf is a bash builtin, so the project key is on no process's
+      # command line. The answer goes to a file: with --retry, curl starts a retried answer over
+      # in a regular file, but appends it to stdout. An error answer carries an id of its own, the
+      # error's, so the id counts only from a 2xx answer that names this key.
+      - name: Create the scratch environment
+        env:
+          PROJECT_ID: ${{ steps.project.outputs.id }}
+          RUN_ID: ${{ github.run_id }}
+          # A rerun gets its own key: the previous attempt's environment may still be in deletion,
+          # and reusing its key races with that delete.
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          # Keeps this job's key apart from helm_test's.
+          ENV_SUFFIX: tester
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
+        run: |
+          ENV_KEY="${SCRATCH_ENV_PREFIX}-${RUN_ID}-${RUN_ATTEMPT}-${ENV_SUFFIX}"
+          echo "ENV_KEY=${ENV_KEY}" >> "$GITHUB_ENV"
+          body=$(mktemp "${RUNNER_TEMP}/scratch-env.XXXXXX")
+          curl_exit=0
+          status=$(printf 'Authorization: Bearer %s\n' "${PROJECT_API_KEY}" |
+            curl -sS --max-time 30 --retry 2 -o "${body}" -w '%{http_code}' -X POST \
+              "https://api.permit.io/v2/projects/${PROJECT_ID}/envs" \
+              -H @- \
+              -H 'Content-Type: application/json' \
+              -d "{\"key\": \"${ENV_KEY}\", \"name\": \"${ENV_KEY}\"}") || curl_exit=$?
+          ENV_ID=""
+          if [[ "${status}" == 2?? ]]; then
+            ENV_ID=$(jq -r --arg key "${ENV_KEY}" 'select(.key == $key) | .id // empty' \
+              "${body}" 2>/dev/null) || ENV_ID=""
+          fi
+          rm -f "${body}"
+          if [ -z "${ENV_ID}" ]; then
+            echo "::error title=Env creation failed::Creating ${ENV_KEY} got HTTP" \
+              "${status:-none} (curl_exit=${curl_exit})."
+            exit 1
+          fi
+          echo "ENV_ID=${ENV_ID}" >> "$GITHUB_ENV"
+          echo "Created scratch environment ${ENV_KEY}."
+
+      # The header comes from stdin, and the answer goes to a file (mktemp makes it 0600), as in
+      # the step above. On stdout, a retried answer would follow the first one, and the second
+      # line of .secret it gives would print unmasked below. The key is masked before it becomes
+      # this step's output `key`, so it never shows in the log, and a key of more than one line,
+      # which the mask would not cover, fails the step. Only the tester step reads the output:
+      # in $GITHUB_ENV, every later step would get the key.
+      - name: Fetch the scratch environment's API key
+        id: env-api-key
+        env:
+          PROJECT_ID: ${{ steps.project.outputs.id }}
+          ENV_ID: ${{ env.ENV_ID }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
+        run: |
+          body=$(mktemp "${RUNNER_TEMP}/scratch-env.XXXXXX")
+          curl_exit=0
+          status=$(printf 'Authorization: Bearer %s\n' "${PROJECT_API_KEY}" |
+            curl -sS --max-time 30 --retry 2 -o "${body}" -w '%{http_code}' -X GET \
+              "https://api.permit.io/v2/api-key/${PROJECT_ID}/${ENV_ID}" \
+              -H @-) || curl_exit=$?
+          ENV_API_KEY=""
+          if [ "${status}" = 200 ]; then
+            ENV_API_KEY=$(jq -r '.secret // empty' "${body}" 2>/dev/null) || ENV_API_KEY=""
+          fi
+          rm -f "${body}"
+          if [ -z "${ENV_API_KEY}" ]; then
+            echo "::error title=API key fetch failed::Reading the scratch environment's key got" \
+              "HTTP ${status:-none} (curl_exit=${curl_exit})."
+            exit 1
+          fi
+          if [[ "${ENV_API_KEY}" == *[$'\r\n']* ]]; then
+            echo "::error title=API key fetch failed::The scratch environment's key is not" \
+              "one line."
+            exit 1
+          fi
+          echo "::add-mask::${ENV_API_KEY}"
+          echo "key=${ENV_API_KEY}" >> "$GITHUB_OUTPUT"
+
       - name: Download Docker image artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         env:
@@ -313,9 +506,9 @@ jobs:
       - name: Load Docker image
         run: docker load -i pdp-image.tar
 
-      # Same App as the permit-opa clone in build-pdp-image, narrowed to the one
+      # Same App as the OPA build repo clone in build-pdp-image, narrowed to the one
       # repository this job reads.
-      - name: Mint a read-only token for permitio/pdp-tester
+      - name: Mint a read-only token for the end-to-end tester repo
         id: pdp-tester-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
@@ -325,21 +518,27 @@ jobs:
           repositories: pdp-tester
           permission-contents: read
 
-      - name: Checkout pdp-tester repository
+      # This job holds the CI project's key and its scratch environment's key, so it runs a
+      # pinned commit of the end-to-end tester, not whatever main is. To bump it: pick a commit on
+      # the tester repo's main, put its full SHA here, regenerate
+      # .github/pdp-tester/requirements.txt for it as its header says, and read the EXCLUDE_TESTS
+      # and MIN_PDP_TESTER_CASES notes below against that commit's cases.
+      - name: Checkout the end-to-end tester repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: "permitio/pdp-tester"
+          ref: 9c8e9506ea51c82127fcd660891f7876f5839ae9  # end-to-end tester main, 2026-12-16
           token: ${{ steps.pdp-tester-token.outputs.token }}
           path: './pdp-tester'
           # Nothing after the clone needs the token; don't leave it in .git/config.
           persist-credentials: false
 
       - name: Set up Python
+        id: python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
 
-      # pdp-tester has no lockfile, so this resolves its pyproject.toml fresh, as pip did.
       # No uv cache: this workflow also runs on releases.
       - name: Install uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
@@ -347,65 +546,274 @@ jobs:
           version: '0.12.19'
           enable-cache: false
 
-      # Docker runtime backend: launch the PDP as a local container via aiodocker
-      # (no k3d/Helm/kubectl). This is the runtime the pdp-tester maintainers
-      # recommend for CI and sidesteps the AbsaOSS/k3d-action download breakage
-      # (its default k3d v5.4.6 has no checksums.txt, so install.sh now 404s).
-      - name: Install pdp-tester (docker extra)
-        working-directory: ./pdp-tester
-        run: uv pip install --system --editable ".[docker]"
+      # The tester has no lockfile, so .github/pdp-tester/requirements.txt locks what the pinned
+      # commit's pyproject.toml resolves to, docker extra included, with hashes; --require-hashes
+      # refuses any package or file it does not name. They go into a virtual environment of
+      # their own, not the python3 the scratch environment steps run, and the tester itself is
+      # neither built nor installed (its build would pull unpinned build dependencies): the next
+      # step runs it from its checkout. --no-config keeps this repository's uv settings out.
+      # The docker extra is the runtime that launches the PDP as a local container via aiodocker
+      # (no k3d/Helm/kubectl): the one the tester's maintainers recommend for CI, and it sidesteps
+      # the AbsaOSS/k3d-action download breakage (its default k3d v5.4.6 has no checksums.txt, so
+      # install.sh now 404s).
+      - name: Install the end-to-end tester's locked dependencies (docker extra)
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv venv --no-config --python "${PYTHON}" "${RUNNER_TEMP}/pdp-tester-venv"
+          uv pip install --no-config --python "${RUNNER_TEMP}/pdp-tester-venv/bin/python" \
+            --require-hashes --requirement .github/pdp-tester/requirements.txt
 
+      # The scratch environment starts empty, so the tester builds the schema its cases need
+      # first (no --skip-generate): the resources, roles, relations and condition sets its README
+      # lists under "Environment Generation". TOKEN is also the spawned PDP's PDP_API_KEY.
+      # Capped below the job's limit, so the delete step still runs after a hung tester. `-m`
+      # from ./pdp-tester puts the checkout first on the import path, so pdp_tester is the
+      # pinned commit's source.
       - name: Run PDP tester against the local Docker PDP image
         working-directory: ./pdp-tester
+        timeout-minutes: 15
         env:
-          TOKEN: ${{ secrets.PDP_TESTER_API_KEY }}
-          API_URL: https://permitio.api.stg.permit.io
+          TOKEN: ${{ steps.env-api-key.outputs.key }}
+          API_URL: https://api.permit.io
           # Test the locally built image (loaded above) instead of pulling from
           # Docker Hub. LOCAL_IMAGE forces the runtime's local-only tag path, so
           # only permitio/pdp-v2:next is launched.
-          LOCAL_IMAGE: permitio/pdp-v2
+          LOCAL_IMAGE: ${{ env.IMAGE }}
           # Preserve the previous Helm startTimeout, and keep crashed containers
           # around so the post-mortem step below can read their logs.
           START_TIMEOUT: "180"
           AUTO_REMOVE: "false"
-          # pdp-tester's policy.* cases write policy SCHEMA -- roles, resource
-          # types and relations on the stock File/Folder types -- into the shared
-          # staging environment on every run, rather than only facts. This job
-          # checks pdp-tester out at main with no pinned ref and otherwise runs
-          # every case it discovers, so without this it would opt into that churn
-          # silently the moment those cases landed. See permitio/pdp-tester#152.
+          # The tester's policy.* cases write policy schema (roles, resource types and relations
+          # on the stock File/Folder types), which now lands in this run's own environment. They
+          # stay excluded until a run proves them on the container PDP; this job runs every other
+          # case the pinned tester commit discovers.
           EXCLUDE_TESTS: '["policy.*"]'
+          # The fewest cases a run may execute, from the tester's own summary line. A green run of
+          # the pinned commit with the EXCLUDE_TESTS above executes 28 of its 34 cases. A bump or
+          # an exclusion that removes cases on purpose lowers this in the same change.
+          MIN_PDP_TESTER_CASES: '28'
+        # The tester's exit status is captured, not left to `-e`, so check_pdp_tester.py reads the
+        # log either way and names what went wrong: failed or unrun cases, a non-zero exit, no
+        # summary line, or fewer cases than the floor.
         run: |
-          set -o pipefail
-          # The default GitHub Actions shell runs with `-e`, so capture the
-          # tester's exit status explicitly (via `|| status=$?`) instead of
-          # letting a non-zero exit abort the step before the log is parsed.
           status=0
-          python -m pdp_tester --docker --local --tag next --skip-generate 2>&1 | tee /tmp/tester.log || status=$?
-          if grep -q "test cases failed" /tmp/tester.log; then
-            echo "::error::Some test cases failed!"
-            exit 1
+          "$RUNNER_TEMP/pdp-tester-venv/bin/python" -m pdp_tester \
+            --docker --local --tag next 2>&1 | tee "$RUNNER_TEMP/pdp-tester.log" || status=$?
+          python3 "$GITHUB_WORKSPACE/.github/scripts/check_pdp_tester.py" \
+            --log "$RUNNER_TEMP/pdp-tester.log" --exit-status "$status" \
+            --min-cases "$MIN_PDP_TESTER_CASES"
+
+      - name: Capture PDP container state and logs
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/capture_pdp_containers.sh
+
+      # Last, whatever happened before it, the run cancelled included. scratch_envs.py finds the
+      # project from the key, deletes the environment by the id the create step recorded, or by
+      # the key it records before its POST when the id finds none, and checks that a GET by each
+      # answers 404. It sends a request again on no answer, 408, 429, 500, 502, 503 or 504, for up
+      # to three minutes. A leak is a warning, a line in the job summary and a failed step; the
+      # job goes on (continue-on-error), as a leak says nothing about the PDP, and
+      # scratch-env-sweep.yml lists or deletes what is left. The key reaches the script in its
+      # environment, not on its command line. -I ignores PYTHON* variables a step may have
+      # written to $GITHUB_ENV, and -S leaves out site-packages; the tester's packages are in
+      # their own virtual environment anyway.
+      - name: Delete the scratch environment
+        if: always()
+        continue-on-error: true
+        # The script gives up after half a minute to find the project and three minutes to delete
+        # the environment.
+        timeout-minutes: 5
+        env:
+          ENV_ID: ${{ env.ENV_ID }}
+          ENV_KEY: ${{ env.ENV_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
+        run: >-
+          python3 -I -S .github/scripts/scratch_envs.py delete
+          --id "${ENV_ID}" --key "${ENV_KEY}" --summary "${GITHUB_STEP_SUMMARY}"
+
+  # pdp-tester above runs the PDP on an environment key. This runs the same image and cases with
+  # the PDP on a project key (PDP_PROJECT_API_KEY and PDP_ACTIVE_ENV) or an organization key
+  # (PDP_ORG_API_KEY, PDP_ACTIVE_PROJECT and PDP_ACTIVE_ENV), so the PDP derives the
+  # environment's key from the control plane itself. The tester sets the PDP up for each mode
+  # (PDP_AUTH_MODE), which it supports only on an environment it creates itself (TEMP_ENV): with
+  # PDP_TESTER_PROJECT_API_KEY it creates `pdp-ci-<run id>-<attempt>-<mode>-<8 chars>` in the
+  # CI project, runs on it and deletes it, and the last step deletes whatever a killed run left.
+  # The legs share no environment, with each other or with pdp-tester. Off pull requests, like
+  # pdp-tester, and check_needed_jobs.sh expects that.
+  pdp-tester-key-modes:
+    name: pdp-tester-key-modes (${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+    needs: build-pdp-image
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [project, org]
+    # As pdp-tester: the tester step's own cap leaves the cleanup step its time.
+    timeout-minutes: 30
+    env:
+      API_URL: https://api.permit.io
+      # The tester's key for its environment is <TEMP_ENV_PREFIX><TEMP_ENV_RUN_ID>-<8 chars>.
+      # The prefix is SCRATCH_ENV_PREFIX and a dash (a job's env: cannot read the env context),
+      # so scratch-env-sweep.yml's sweep matches these keys too. The run id is per leg, so one
+      # leg's cleanup cannot delete the other leg's environment.
+      TEMP_ENV_PREFIX: pdp-ci-
+      TEMP_ENV_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.mode }}
+    steps:
+      # As in pdp-tester, before any other step runs.
+      - name: Checkout the CI scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            .github/pdp-tester
+
+      # Fails the leg, naming the secret, when a key it needs is missing, instead of letting the
+      # tester fail on it later. Only the org leg needs PDP_TESTER_ORG_API_KEY, a repository
+      # secret: an organization-level key of the organization the CI project belongs to, which
+      # the tester checks before it creates anything.
+      - name: Check the keys this leg needs
+        env:
+          MODE: ${{ matrix.mode }}
+          HAS_PROJECT_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY != '' }}
+          HAS_ORG_KEY: ${{ secrets.PDP_TESTER_ORG_API_KEY != '' }}
+        run: |
+          missing=()
+          if [ "${HAS_PROJECT_KEY}" != true ]; then
+            missing+=(PDP_TESTER_PROJECT_API_KEY)
           fi
-          if [ "$status" -ne 0 ]; then
-            echo "::error::pdp-tester exited with a non-zero status (${status})"
+          if [ "${MODE}" = org ] && [ "${HAS_ORG_KEY}" != true ]; then
+            missing+=(PDP_TESTER_ORG_API_KEY)
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Missing secret::The ${MODE}-key leg needs ${missing[*]}," \
+              "which this run does not have."
             exit 1
           fi
 
-      - name: Capture PDP container state and logs
-        if: always()
+      # As in pdp-tester. The tester logs the CI project's id when it creates its environment,
+      # and the run log is public: this step masks the ids of the project and its organization
+      # for the rest of the job, before the tester runs.
+      - name: Find the CI project
+        timeout-minutes: 2
+        env:
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
+        run: >-
+          python3 -I -S .github/scripts/scratch_envs.py project
+          --github-output "${GITHUB_OUTPUT}"
+
+      - name: Download Docker image artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        env:
+          # As in pdp-tester (actions/download-artifact#484).
+          NODE_OPTIONS: --disable-warning=DEP0005
+        with:
+          name: pdp-image
+
+      - name: Load Docker image
+        run: docker load -i pdp-image.tar
+
+      # As in pdp-tester.
+      - name: Mint a read-only token for the end-to-end tester repo
+        id: pdp-tester-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.CLONE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CLONE_APP_PRIVATE_KEY }}
+          owner: permitio
+          repositories: pdp-tester
+          permission-contents: read
+
+      # The same pinned commit as pdp-tester's checkout, for the same reason: this leg hands the
+      # tester the project key, and the org leg the organization key. Bump both together.
+      - name: Checkout the end-to-end tester repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: "permitio/pdp-tester"
+          ref: 9c8e9506ea51c82127fcd660891f7876f5839ae9  # end-to-end tester main, 2026-12-16
+          token: ${{ steps.pdp-tester-token.outputs.token }}
+          path: './pdp-tester'
+          persist-credentials: false
+
+      - name: Set up Python
+        id: python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: '0.12.19'
+          enable-cache: false
+
+      # As in pdp-tester: hash-locked, in a virtual environment of its own.
+      - name: Install the end-to-end tester's locked dependencies (docker extra)
+        id: install
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
         run: |
-          filter="label=pdp-tester.permit.io/managed-by=pdp-tester"
-          echo "=== PDP containers (all states) ==="
-          docker ps -a --filter "$filter" --format '{{.Names}}\t{{.Status}}' || true
-          echo ""
-          echo "=== PDP container logs ==="
-          for name in $(docker ps -a --filter "$filter" --format '{{.Names}}'); do
-            echo "--- ${name} ---"
-            docker logs --tail 200 "$name" 2>&1 || true
-          done
+          uv venv --no-config --python "${PYTHON}" "${RUNNER_TEMP}/pdp-tester-venv"
+          uv pip install --no-config --python "${RUNNER_TEMP}/pdp-tester-venv/bin/python" \
+            --require-hashes --requirement .github/pdp-tester/requirements.txt
+
+      # With TEMP_ENV the tester creates its environment, reads that environment's key, builds
+      # the schema, starts the PDP in this leg's mode (PDP_API_KEY empty, the mode's key and
+      # PDP_ACTIVE_* set), runs the cases and deletes the environment, however the run ends. It
+      # registers every key it reads or derives with `::add-mask::` on stdout, so awk passes
+      # every line on to the runner but keeps those lines out of the log file the check reads.
+      - name: Run PDP tester with the PDP on a ${{ matrix.mode }} key
+        working-directory: ./pdp-tester
+        timeout-minutes: 15
+        env:
+          TEMP_ENV: "true"
+          PDP_AUTH_MODE: ${{ matrix.mode }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
+          # Only the org leg is handed the organization key.
+          ORG_API_KEY: ${{ matrix.mode == 'org' && secrets.PDP_TESTER_ORG_API_KEY || '' }}
+          LOCAL_IMAGE: ${{ env.IMAGE }}
+          START_TIMEOUT: "180"
+          AUTO_REMOVE: "false"
+          # The cases and the floor are pdp-tester's; see its notes.
+          EXCLUDE_TESTS: '["policy.*"]'
+          MIN_PDP_TESTER_CASES: '28'
+        run: |
+          status=0
+          "$RUNNER_TEMP/pdp-tester-venv/bin/python" -m pdp_tester \
+            --docker --local --tag next 2>&1 |
+            awk -v out="$RUNNER_TEMP/pdp-tester.log" \
+              '{ print; fflush() } !/^::add-mask::/ { print > out }' || status=$?
+          python3 "$GITHUB_WORKSPACE/.github/scripts/check_pdp_tester.py" \
+            --log "$RUNNER_TEMP/pdp-tester.log" --exit-status "$status" \
+            --min-cases "$MIN_PDP_TESTER_CASES"
+
+      - name: Capture PDP container state and logs
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/capture_pdp_containers.sh
+
+      # The tester deletes its environment however its run ends, unless it is killed outright: a
+      # cancel or the step's timeout during its delete, or a lost runner. This deletes what such a
+      # run left, by this leg's run id, whatever its age. As in pdp-tester, a failure here does
+      # not fail the job, and scratch-env-sweep.yml lists or deletes what is left.
+      - name: Delete this leg's leftover temporary environment
+        if: always() && steps.install.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        working-directory: ./pdp-tester
+        env:
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
+        run: >-
+          "$RUNNER_TEMP/pdp-tester-venv/bin/python" -m pdp_tester.sweep_temp_envs
+          --run-id "${TEMP_ENV_RUN_ID}" --older-than 0s
 
   docker-scout:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: tests-docker-scout-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     needs: build-pdp-image
     # Deliberately NOT gated on `github.event_name == 'pull_request'` any more. release.yml
     # reaches this workflow through `workflow_call`, where github.event_name is the caller's
@@ -435,6 +843,8 @@ jobs:
       high: ${{ steps.report.outputs.high }}
       total: ${{ steps.report.outputs.total }}
       parse_ok: ${{ steps.report.outputs.parse_ok }}
+      # So the alert can tell a file the image must not ship from a CVE finding.
+      image_contents: ${{ steps.image-contents.outcome }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -482,7 +892,7 @@ jobs:
         uses: docker/scout-action@221e7f4860634eeb1579e3bd7ca232e577bd1864 # v1.25.0
         with:
           command: cves
-          image: local://permitio/pdp-v2:next
+          image: local://${{ env.IMAGE }}:next
           exit-code: false
           # All severities, NO VEX filtering, on purpose: this SARIF is what gets uploaded
           # to code scanning, where a waived CVE should still be visible as a tracked,
@@ -508,7 +918,7 @@ jobs:
         uses: docker/scout-action@221e7f4860634eeb1579e3bd7ca232e577bd1864 # v1.25.0
         with:
           command: cves
-          image: local://permitio/pdp-v2:next
+          image: local://${{ env.IMAGE }}:next
           only-severities: critical,high
           exit-code: true
           # THE file the unified PR comment and its fail step read. It has to be this one
@@ -569,7 +979,7 @@ jobs:
       # Scout gate passed - the first CI run of this job reported "Docker Scout CVE gate:
       # failure / Trivy CVE gate: skipped" and the second opinion was never collected. A
       # run where Scout fails is exactly the run where it is most worth having. `!cancelled()`
-      # rather than `always()` so a cancelled workflow still stops promptly. The job still
+      # so a cancelled workflow still stops promptly. The job still
       # fails if either gate fails; both now report on every run. Guard any third scanner
       # the same way. The Trivy leg is now four steps (scan, format, comment, fail) and
       # every one of them carries the guard - dropping it from any single step puts the
@@ -578,7 +988,9 @@ jobs:
         if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: permitio/pdp-v2:next
+          image-ref: ${{ env.IMAGE }}:next
+          # The action's default is Trivy 0.70.0, which predates the 0.74.0 floor for this scan.
+          version: v0.76.2
           scanners: vuln
           severity: CRITICAL,HIGH
           # NOT `pkg-types`. The trivy CLI flag is `--pkg-types`, but the action's input
@@ -607,6 +1019,9 @@ jobs:
           # CVE is the case that needs a human decision (bump, drop, or waive with a
           # documented reachability argument), so it must not be silently dropped.
           ignore-unfixed: false
+          # The action caches the Trivy binary and DB by default. Off on a release, where a
+          # restored copy would decide the gate.
+          cache: ${{ github.event_name != 'release' }}
 
       # ONE comment per PR, covering BOTH scanners, keyed by the `<!-- pdp-image-scan -->`
       # marker the formatter emits as the body's first line.
@@ -621,25 +1036,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           SCOUT_GATE_OUTCOME: ${{ steps.scout-gate.outcome }}
-        run: |
-          set -euo pipefail
-          # An absent scout-gate.sarif normally means Scout never produced a verdict, and
-          # the formatter is right to call that "unavailable" and set parse_ok=false so the
-          # fail step blocks. The one exception is a gate step that SUCCEEDED and wrote
-          # nothing, which can only mean it found nothing: Scout has already asserted the
-          # image is clean of unwaived critical/high, so an empty SARIF is the honest
-          # stand-in. Every other outcome - failure, skipped, cancelled - leaves the file
-          # absent and the build fails closed.
-          if [ ! -s scout-gate.sarif ] && [ "${SCOUT_GATE_OUTCOME}" = "success" ]; then
-            echo '{"version":"2.1.0","runs":[]}' > scout-gate.sarif
-            echo "::notice title=Docker Scout wrote no SARIF::The Scout gate passed without producing scout-gate.sarif; reporting it as zero findings."
-          fi
-          python3 .github/scripts/format_scan_report.py \
-            --trivy trivy-pr.json \
-            --scout-sarif scout-gate.sarif \
-            --image permitio/pdp-v2:next \
-            --out scan-comment.md \
-            --github-output "$GITHUB_OUTPUT" > /dev/null
+        run: bash .github/scripts/format_image_report.sh
 
       # Update-or-create against the marker, so a PR collects one comment that is rewritten
       # on every push rather than a wall of them.
@@ -719,145 +1116,297 @@ jobs:
           TOTAL: ${{ steps.report.outputs.total }}
           PARSE_OK: ${{ steps.report.outputs.parse_ok }}
           REPORT_OUTCOME: ${{ steps.report.outcome }}
-        run: |
-          set -uo pipefail
-
-          # FAIL CLOSED. A scanner that crashed, or a report the formatter could not
-          # parse, must never read as clean - a zero-byte report silently classified as
-          # CLEAN is the exact bug this replaces.
-          if [ "${REPORT_OUTCOME}" != "success" ] || [ "${PARSE_OK:-}" != "true" ]; then
-            {
-              echo "## PDP image vulnerability report - the scan did not complete"
-              echo ""
-              echo "Report step outcome: \`${REPORT_OUTCOME}\`. parse_ok: \`${PARSE_OK:-unset}\`."
-              echo ""
-              echo "Failing closed. Check the Trivy scan and Docker Scout steps above:"
-              echo "a missing or unparseable report is not a clean image."
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error title=Image scan did not complete::The vulnerability report could not be produced or parsed (outcome=${REPORT_OUTCOME}, parse_ok=${PARSE_OK:-unset}). Failing closed - a scan that did not run is not a clean scan."
-            exit 1
-          fi
-
-          # Same markdown as the PR comment. The formatter already escapes every
-          # scanner-supplied cell, so this is safe to append verbatim.
-          cat scan-comment.md >> "$GITHUB_STEP_SUMMARY"
-
-          # The log copy is not: a CVE title containing `::error::` or `::endgroup::`
-          # would hijack the workflow-command stream and could forge a passing
-          # annotation next to the real failure. ::stop-commands:: with a per-run token
-          # disarms the whole block.
-          STOP_TOKEN="pdp-image-scan-${GITHUB_RUN_ID}-${RANDOM}"
-          echo "::group::PDP image vulnerability report"
-          echo "::stop-commands::${STOP_TOKEN}"
-          cat scan-comment.md
-          echo "::${STOP_TOKEN}::"
-          echo "::endgroup::"
-
-          if [ "${CRITICAL:-0}" -eq 0 ] && [ "${HIGH:-0}" -eq 0 ]; then
-            echo "No unwaived CRITICAL or HIGH findings (${TOTAL:-0} finding(s) reported in total)."
-            exit 0
-          fi
-
-          # One annotation per finding, from both scanners. GitHub caps the annotations
-          # panel near 10, which is why the full table went to the job summary above -
-          # but on a fork PR these annotations and that summary are the ONLY surface.
-          #
-          # `%`, CR and LF are the workflow-command escapes; `,` and `:` are structural
-          # inside a `title=` property, so they get encoded there too. Titles are cut at
-          # 200 characters to stay legible in the checks UI.
-          ESCAPES='
-            def escmsg: tostring | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
-            def escprop: escmsg | gsub(","; "%2C") | gsub(":"; "%3A");
-          '
-          if ! jq -r "${ESCAPES}"'
-            .Results[]? | .Vulnerabilities[]?
-            | select((.Severity // "") | ascii_upcase | . == "CRITICAL" or . == "HIGH")
-            | "::error title=Trivy \((.Severity // "?") | escprop) - \((.PkgName // "?") | escprop)::\((.VulnerabilityID // "?") | escmsg) in \((.PkgName // "?") | escmsg) \((.InstalledVersion // "?") | escmsg) - fixed in \((.FixedVersion // "") | if . == "" then "no fix available" else . end | escmsg) - \((.Title // "") | .[0:200] | escmsg)"
-          ' trivy-pr.json; then
-            echo "::warning title=Trivy annotations unavailable::Could not render per-finding annotations from trivy-pr.json. The full table is in the job summary."
-          fi
-          if [ -s scout-gate.sarif ] && ! jq -r "${ESCAPES}"'
-            .runs[]?.results[]?
-            | "::error title=Docker Scout - \((.ruleId // "?") | escprop)::\((.message.text // "see the report in the job summary") | .[0:200] | escmsg)"
-          ' scout-gate.sarif; then
-            echo "::warning title=Docker Scout annotations unavailable::Could not render per-finding annotations from scout-gate.sarif. The full table is in the job summary."
-          fi
-
-          echo "::error title=Image vulnerability gate::${CRITICAL} CRITICAL and ${HIGH} HIGH unwaived finding(s) in permitio/pdp-v2:next. Fix by upgrading the package, or - only with a written reachability argument - waive the CVE in BOTH .trivyignore.yaml and .docker/scout/pdp-v2.vex.json. See docs/image-vulnerability-management.md."
-          exit 1
+        run: bash .github/scripts/fail_on_image_findings.sh
 
       - name: Upload SARIF report
-        if: always()
+        if: ${{ !cancelled() }}
         uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
         with:
           sarif_file: scout-results.sarif
 
-  # Immediate Slack alert when the image gate itself goes red - the PR comment and the
-  # weekly digest are not enough on their own.
+      # The final stage copies named paths, and .dockerignore keeps tests, fixtures, keys and
+      # env files out of the build context. This checks what the image holds under /app and
+      # /config against an allowlist, so an edit to either fails here instead of shipping;
+      # release.yml checks each platform it publishes the same way. Last, and under
+      # `!cancelled()`, so a failure here never skips a scanner above, and a failed scanner
+      # never skips this. `docker create` only creates the container: nothing in it runs.
+      - name: Check the image contents
+        id: image-contents
+        if: ${{ !cancelled() }}
+        run: |
+          container="$(docker create --platform linux/amd64 "${IMAGE}:next")"
+          trap 'docker rm "$container" > /dev/null' EXIT
+          docker export "$container" | tar -t | python3 .github/scripts/check_image_contents.py
+
+  # Posts to R&D when the image gate goes red on a push to main (gate-alert-slack.ts,
+  # GATE_ALERT image-gate): the unwaived CRITICAL and HIGH findings, or that the scan did not
+  # complete, and whether the image contents check failed.
   #
   # NOT on pull_request, deliberately. A PR-gate failure is already in front of the one
   # person who can fix it: a red required check plus the `<!-- pdp-image-scan -->` sticky
   # comment on their own PR. Paging a channel for it trains everyone to mute the channel,
-  # which is how the real alerts get lost. A failure on a push to main or on the
-  # workflow_call path release.yml uses means something very different: the finding is
-  # already merged, or is about to be published to Docker Hub. That is the one nobody is
-  # looking at yet, so that is the one worth a message.
-  #
-  # A separate job rather than a step, because ./.github/workflows/notify-slack.yml is a
-  # reusable workflow and `uses:` at job level is the only way to call one. That is also
-  # why there is no `env:` or `continue-on-error:` here - neither is permitted on a
-  # `uses:` job, and the notifier already handles both internally: it no-ops green when
-  # SLACK_WEBHOOK_URL is unset, and its own send step carries continue-on-error so a
-  # Slack outage cannot mask the gate result.
+  # which is how the real alerts get lost. A failure on a push to main means the finding is
+  # already merged. That is the one nobody is looking at yet, so that is the one worth a
+  # message. On a release, release.yml's notify job reports the failed release tests, so
+  # posting here too would alert twice for one failure.
   notify-gate-failure:
     needs: docker-scout
-    # `needs.docker-scout.result == 'failure'`, NOT `failure()`. A job-level `failure()`
-    # is true when ANY ancestor failed, and `build-pdp-image` is an ancestor of
-    # docker-scout - so `failure()` would fire on a plain Dockerfile or build break and
-    # announce "this is NOT a clean image" about an image that was never scanned. That
-    # misdescribes a build break as a security finding, which is the fastest way to teach
-    # people to ignore this channel. A build break leaves docker-scout `skipped` and is
-    # already a red run on main; it does not need a security alert.
-    #
-    # Not on pull_request: a PR-gate failure is already in front of its author as a red
-    # check and the sticky comment. A failure on main or on a release means it got IN,
-    # which is the thing worth interrupting someone for.
-    #
-    # `always()` is REQUIRED. A job-level `if:` without a status function gets an
-    # implicit `success()`, which is false exactly when docker-scout failed - so without
-    # it this job would be skipped on the one outcome it exists for.
-    if: ${{ always() && needs.docker-scout.result == 'failure' && github.event_name != 'pull_request' }}
-    # `permissions` IS allowed on a `uses:` job even though `env` and `continue-on-error`
-    # are not. It matches this file's workflow-level default today, and is spelled out so
-    # the notifier's grant does not follow that default if it ever widens.
-    # `contents: read` exactly mirrors what notify-slack.yml declares for itself - a called
-    # workflow's permissions cannot exceed the caller's, so narrowing further than the
-    # callee asks for would fail the run rather than tighten anything.
+    # `needs.docker-scout.result`, NOT `failure()`. A job-level `failure()` is true when ANY
+    # ancestor failed, and `build-pdp-image` is an ancestor of docker-scout - so it would
+    # fire on a plain Dockerfile or build break and announce a security finding about an
+    # image that was never scanned. A build break leaves docker-scout `skipped`, and
+    # notify-ci-failure names it. always() first, so a cancelled run still posts. A
+    # timed-out docker-scout job is `cancelled`, not `failure`, so it counts as well.
+    if: >-
+      ${{ always() && github.event_name == 'push'
+      && (needs.docker-scout.result == 'failure' || needs.docker-scout.result == 'cancelled') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
-    # `./`, not the `$/` zizmor's self-repository audit suggests: actionlint 1.7.12 rejects
-    # `$/` in a job-level `uses:`, and only with `./` does it check `secrets:` against the
-    # callee. A `./` call resolves from the caller's own commit, so nothing can drift.
-    uses: ./.github/workflows/notify-slack.yml  # zizmor: ignore[self-repository]
-    with:
-      subject: image vulnerability gate on ${{ github.ref_name }}
-      status: fail
-      # `parse_ok != 'true'` covers both an unparseable report and a docker-scout job that
-      # never reached the report step, where every output is the empty string. Announcing
-      # "0 CRITICAL / 0 HIGH" for either of those is the one message that would talk
-      # someone out of opening the run.
-      summary: |-
-        ${{ needs.docker-scout.outputs.parse_ok == 'true' && format('{0} CRITICAL / {1} HIGH unwaived finding(s) in permitio/pdp-v2:next ({2} reported in total).', needs.docker-scout.outputs.critical, needs.docker-scout.outputs.high, needs.docker-scout.outputs.total) || 'The image scan did not complete - the report could not be produced or parsed. Failing closed: this is NOT a clean image.' }}
-        Commit `${{ github.sha }}` on `${{ github.ref_name }}` (event: ${{ github.event_name }}).
-        Fix by upgrading the package, or - only with a written reachability argument - waive the CVE in BOTH `.trivyignore.yaml` and `.docker/scout/pdp-v2.vex.json`. See docs/image-vulnerability-management.md.
-    secrets:
-      # Named rather than `secrets: inherit`, matching release.yml's call of the same
-      # notifier. This workflow holds CLONE_APP_PRIVATE_KEY and PDP_TESTER_API_KEY; a
-      # workflow whose only job is to POST to an external webhook has no business being
-      # handed either, and `inherit` hands over both.
-      # If the secret is ever unset it resolves to the empty string and the notifier
-      # becomes a green no-op that says so in a ::notice::.
-      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+    steps:
+      - name: Checkout code
+        if: ${{ always() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        if: ${{ always() }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # A post Slack rejects fails the job, and so does a missing
+      # PERMITIO_RND_SLACK_WEBHOOK_URL, an organization secret, on permitio/PDP.
+      # `parse_ok` travels with the counts: "0 CRITICAL / 0 HIGH" from a scan that never
+      # parsed is the one message that would talk someone out of opening the run.
+      - name: Post the image gate's alert to Slack
+        id: post
+        if: ${{ always() }}
+        env:
+          GATE_ALERT: image-gate
+          GATES: ${{ toJSON(needs) }}
+          SCOUT_PARSE_OK: ${{ needs.docker-scout.outputs.parse_ok }}
+          SCOUT_CRITICAL: ${{ needs.docker-scout.outputs.critical }}
+          SCOUT_HIGH: ${{ needs.docker-scout.outputs.high }}
+          SCOUT_TOTAL: ${{ needs.docker-scout.outputs.total }}
+          IMAGE_CONTENTS: ${{ needs.docker-scout.outputs.image_contents }}
+          PERMITIO_RND_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+        run: node .github/scripts/gate-alert-slack.ts
+
+      # The post above did not succeed: the checkout or Node failed, the script could not
+      # build or post the alert, or the run was cancelled. This posts that the run failed,
+      # with its link, from this step alone, so it needs nothing the checkout brings. Its bash
+      # is the same as the last step of every other Slack notify job
+      # (horizon/tests/test_slack_workflows.py checks that, and runs it, and
+      # run-failed-step.test.ts checks what it posts with validatePayload). It sets no
+      # RESULT_OF: the job runs only when docker-scout failed or was cancelled, as DETAIL says.
+      - name: Post that the run failed
+        if: ${{ always() && steps.post.outcome != 'success' }}
+        env:
+          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          SECRET_NAME: PERMITIO_RND_SLACK_WEBHOOK_URL
+          TITLE: ":rotating_light: Image gate alert: the image gate failed or was cancelled"
+          DETAIL: >-
+            The image gate, docker-scout, failed or was cancelled on ${{ github.ref_name }},
+            and its alert could not be posted.
+        run: |
+          set -euo pipefail
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          webhook=""
+          read -r webhook <<<"${WEBHOOK}" || true
+          not_set="${SECRET_NAME} is not set, so Slack was not told that this run failed."
+          if [[ -z ${webhook} ]]; then
+            if [[ ${GITHUB_REPOSITORY} == "permitio/PDP" && ${GITHUB_EVENT_NAME} != pull_request* ]]; then
+              echo "::error title=Slack not configured::${not_set}"
+              exit 1
+            fi
+            echo "::notice title=Slack not configured::${not_set}"
+            exit 0
+          fi
+          if [[ ! ${webhook} =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
+            echo "::error title=Slack post failed::${SECRET_NAME} is not an https://hooks.slack.com/services/ URL."
+            exit 1
+          fi
+          payload="${RUNNER_TEMP}/slack-run-failed.json"
+          detail=${DETAIL}
+          # RESULT_OF names a job whose result, RESULT, the message gives in words.
+          if [[ -n ${RESULT_OF:-} ]]; then
+            case ${RESULT:-} in
+              success) ended="passed" ;;
+              failure) ended="failed" ;;
+              cancelled) ended="was cancelled" ;;
+              skipped) ended="did not run" ;;
+              *) ended="has no result" ;;
+            esac
+            detail="${detail} ${RESULT_OF} ${ended}."
+          fi
+          # DETAIL can hold a tag or a branch name. As escapeMrkdwn in slack.ts does, it is
+          # kept on one line, and can neither ping, link nor format itself. It is cut after
+          # escaping, to 1400 characters, so it fits in Slack's 3000 even when each
+          # character is an emoji, which counts as two.
+          jq -n --arg title "${TITLE}" --arg detail "${detail}" --arg run "${run_url}" '
+            def inert:
+              gsub("[\t\n\r\u000b\u000c]+"; " ") | gsub("[[:cntrl:]]|\\p{Cf}"; "")
+              | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
+              | gsub("@(?<m>channel|here|everyone)"; "@" + ([8203] | implode) + .m; "i")
+              | gsub("`"; [8217] | implode) | gsub("\\*"; [8727] | implode)
+              | gsub("_"; [65343] | implode) | gsub("~"; [65374] | implode);
+            def fit:
+              if length > 1400 then (.[:1399] | sub("&[a-z]*$"; "")) + ([8230] | implode)
+              else . end;
+            {
+              text: $title,
+              blocks: [
+                {type: "header", text: {type: "plain_text", text: $title, emoji: true}},
+                {type: "section", text: {type: "mrkdwn", text: ($detail | inert | fit)}},
+                {type: "context", elements: [{type: "mrkdwn", text: "<\($run)|View the run>"}]}
+              ],
+              unfurl_links: false,
+              unfurl_media: false
+            }' >"${payload}"
+          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
+            --header 'Content-Type: application/json' --data-binary "@${payload}" \
+            "${webhook}" >/dev/null; then
+            echo "::error title=Slack post failed::Slack did not take the message that this run failed. Check the ${SECRET_NAME} secret."
+            exit 1
+          fi
+          echo "Posted that the run failed to Slack."
+
+  # Posts to R&D when any gate CI needs but docker-scout fails or is cancelled on a push to
+  # main (gate-alert-slack.ts, GATE_ALERT ci), naming each one and how it ended: a gate that
+  # should have held did not. docker-scout is left to notify-gate-failure, whose alert
+  # carries the CVE counts. On a release, release.yml's notify job covers the same failure,
+  # so this job does not run there. always() first, so a cancelled run still posts. A
+  # timed-out job is `cancelled`, not `failure`, so it counts as well.
+  notify-ci-failure:
+    needs:
+      - changes
+      - pre-commit
+      - gitleaks
+      - pytests
+      - build-pdp-image
+      - pdp-tester
+      - pdp-tester-key-modes
+      - dependency-review
+      - python-audit
+      - rust-ci
+      - cargo-audit
+      - cargo-deny
+      - slack-scripts-test
+      - helm_test
+    if: >-
+      ${{ always() && github.event_name == 'push'
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        if: ${{ always() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        if: ${{ always() }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # A post Slack rejects fails the job, and so does a missing
+      # PERMITIO_RND_SLACK_WEBHOOK_URL, an organization secret, on permitio/PDP.
+      - name: Post the CI alert to Slack
+        id: post
+        if: ${{ always() }}
+        env:
+          GATE_ALERT: ci
+          GATES: ${{ toJSON(needs) }}
+          PERMITIO_RND_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+        run: node .github/scripts/gate-alert-slack.ts
+
+      # The post above did not succeed: the checkout or Node failed, the script could not
+      # build or post the alert, or the run was cancelled. This posts that the run failed,
+      # with its link, from this step alone, so it needs nothing the checkout brings. Its bash
+      # is the same as the last step of every other Slack notify job
+      # (horizon/tests/test_slack_workflows.py checks that, and runs it, and
+      # run-failed-step.test.ts checks what it posts with validatePayload). It sets no
+      # RESULT_OF: the job runs only when a gate failed or was cancelled, as DETAIL says.
+      - name: Post that the run failed
+        if: ${{ always() && steps.post.outcome != 'success' }}
+        env:
+          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          SECRET_NAME: PERMITIO_RND_SLACK_WEBHOOK_URL
+          TITLE: ":rotating_light: CI alert: a gate failed or was cancelled"
+          DETAIL: >-
+            A gate failed or was cancelled on ${{ github.ref_name }}, and the alert that
+            names it could not be posted.
+        run: |
+          set -euo pipefail
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          webhook=""
+          read -r webhook <<<"${WEBHOOK}" || true
+          not_set="${SECRET_NAME} is not set, so Slack was not told that this run failed."
+          if [[ -z ${webhook} ]]; then
+            if [[ ${GITHUB_REPOSITORY} == "permitio/PDP" && ${GITHUB_EVENT_NAME} != pull_request* ]]; then
+              echo "::error title=Slack not configured::${not_set}"
+              exit 1
+            fi
+            echo "::notice title=Slack not configured::${not_set}"
+            exit 0
+          fi
+          if [[ ! ${webhook} =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
+            echo "::error title=Slack post failed::${SECRET_NAME} is not an https://hooks.slack.com/services/ URL."
+            exit 1
+          fi
+          payload="${RUNNER_TEMP}/slack-run-failed.json"
+          detail=${DETAIL}
+          # RESULT_OF names a job whose result, RESULT, the message gives in words.
+          if [[ -n ${RESULT_OF:-} ]]; then
+            case ${RESULT:-} in
+              success) ended="passed" ;;
+              failure) ended="failed" ;;
+              cancelled) ended="was cancelled" ;;
+              skipped) ended="did not run" ;;
+              *) ended="has no result" ;;
+            esac
+            detail="${detail} ${RESULT_OF} ${ended}."
+          fi
+          # DETAIL can hold a tag or a branch name. As escapeMrkdwn in slack.ts does, it is
+          # kept on one line, and can neither ping, link nor format itself. It is cut after
+          # escaping, to 1400 characters, so it fits in Slack's 3000 even when each
+          # character is an emoji, which counts as two.
+          jq -n --arg title "${TITLE}" --arg detail "${detail}" --arg run "${run_url}" '
+            def inert:
+              gsub("[\t\n\r\u000b\u000c]+"; " ") | gsub("[[:cntrl:]]|\\p{Cf}"; "")
+              | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
+              | gsub("@(?<m>channel|here|everyone)"; "@" + ([8203] | implode) + .m; "i")
+              | gsub("`"; [8217] | implode) | gsub("\\*"; [8727] | implode)
+              | gsub("_"; [65343] | implode) | gsub("~"; [65374] | implode);
+            def fit:
+              if length > 1400 then (.[:1399] | sub("&[a-z]*$"; "")) + ([8230] | implode)
+              else . end;
+            {
+              text: $title,
+              blocks: [
+                {type: "header", text: {type: "plain_text", text: $title, emoji: true}},
+                {type: "section", text: {type: "mrkdwn", text: ($detail | inert | fit)}},
+                {type: "context", elements: [{type: "mrkdwn", text: "<\($run)|View the run>"}]}
+              ],
+              unfurl_links: false,
+              unfurl_media: false
+            }' >"${payload}"
+          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
+            --header 'Content-Type: application/json' --data-binary "@${payload}" \
+            "${webhook}" >/dev/null; then
+            echo "::error title=Slack post failed::Slack did not take the message that this run failed. Check the ${SECRET_NAME} secret."
+            exit 1
+          fi
+          echo "Posted that the run failed to Slack."
 
   dependency-review:
     # The third scanner, and the only one that looks at the dependency DIFF rather than at
@@ -871,6 +1420,10 @@ jobs:
     # chaining the image build behind it would only serialise CI.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: tests-dependency-review-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     # A job-level permissions block REPLACES the workflow-level default instead of merging
     # with it, so this job restates `contents: read` alongside the write it adds.
     permissions:
@@ -891,8 +1444,11 @@ jobs:
           show-patched-versions: true
           # No allow-ghsas: nothing is waived in .trivyignore.yaml or
           # .docker/scout/pdp-v2.vex.json since PER-16197. This action reads neither file,
-          # so a waiver added there needs its GHSA id here too (`allow-ghsas:`), or a PR
-          # that touches the package fails here on a CVE every other gate treats as waived.
+          # so a waiver added there needs its GHSA id here too (`allow-ghsas:`, comma-separated),
+          # or a PR that touches the package fails here on a CVE every other gate treats as
+          # waived. The waiver-parity hook holds the two together: each allowed GHSA needs a
+          # .trivyignore.yaml entry naming it (as `id:` or `ghsa:`) with a statement and an
+          # unexpired expired_at, and each entry that names a GHSA needs it allowed here.
           # This action posts its own sticky comment under its own marker, so it needs
           # none of the github-script plumbing the image report above does. `on-failure`
           # keeps a clean PR silent. `never` on fork and Dependabot PRs, where
@@ -900,22 +1456,101 @@ jobs:
           # carries the result there.
           comment-summary-in-pr: ${{ (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') && 'on-failure' || 'never' }}
 
-  rust-ci:
-    name: Rust CI
+  # Audits every package uv.lock pins, the dev group included, and the Python requirements files,
+  # on every run. dependency-review sees only what a pull request changes, and the image gates
+  # only what the image installs. Cargo.lock is left to cargo audit and cargo deny, whose waivers
+  # live in .cargo/audit.toml and deny.toml. Waivers here are .trivyignore.yaml's, as for the image.
+  python-audit:
+    name: python audit
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: tests-python-audit-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      # exit-code '0': the fail step below decides, from the rendered report, as in docker-scout.
+      # No cache: this workflow also runs on releases, where a restored cache is not worth the
+      # poisoning surface; the binary and database download in seconds.
+      - name: Trivy filesystem scan (JSON report)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Trivy leaves out the packages uv.lock marks as dev dependencies unless told otherwise.
+          TRIVY_INCLUDE_DEV_DEPS: 'true'
         with:
-          toolchain: stable
-          components: rustfmt, clippy
+          version: v0.76.2
+          cache: 'false'
+          scan-type: fs
+          scan-ref: .
+          skip-files: Cargo.lock
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          trivyignores: .trivyignore.yaml
+          ignore-unfixed: false
+          # Every package goes into the report, so the fail step can check the dev group is there.
+          list-all-pkgs: 'true'
+          format: json
+          output: trivy-fs.json
+          exit-code: '0'
 
+      # The image-scan formatter: it reads a filesystem report the same way, and sets parse_ok=false
+      # for a missing, empty or malformed one, or one with no lockfile result (lang-pkgs). Always
+      # exits 0; the fail step decides.
+      - name: Render the audit report
+        id: report
+        if: ${{ !cancelled() }}
+        run: |
+          python3 .github/scripts/format_scan_report.py \
+            --trivy trivy-fs.json \
+            --require-class lang-pkgs \
+            --image "uv.lock and requirements files (Trivy fs, dev dependencies included)" \
+            --out python-audit.md \
+            --github-output "$GITHUB_OUTPUT" > /dev/null
+
+      # Exit 2 when the scan did not complete, 1 on an unwaived HIGH or CRITICAL advisory.
+      - name: Fail on a HIGH or CRITICAL advisory or an incomplete scan
+        if: ${{ !cancelled() }}
+        env:
+          CRITICAL: ${{ steps.report.outputs.critical }}
+          HIGH: ${{ steps.report.outputs.high }}
+          PARSE_OK: ${{ steps.report.outputs.parse_ok }}
+          REPORT_OUTCOME: ${{ steps.report.outcome }}
+        run: bash .github/scripts/fail_on_python_audit.sh
+
+  rust-ci:
+    name: Rust CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: tests-rust-ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # rust-toolchain.toml is the only version source: rustup, which the runner ships with, reads
+      # it, and installs its channel with the rustfmt and clippy components on first use.
+      - name: Select the Rust toolchain from rust-toolchain.toml
+        run: |
+          set -euo pipefail
+          test -f rust-toolchain.toml || {
+            echo "::error::rust-toolchain.toml is missing; refusing to fall back to the runner's stable"
+            exit 1
+          }
+          rustup show
+
+      # Not on a release: release.yml runs this file, and its build must not start from a
+      # target directory another ref wrote.
       - name: Rust cache
+        if: github.event_name != 'release'
         uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: "rust-cache"
@@ -927,10 +1562,36 @@ jobs:
         run: cargo check --all --locked --verbose
 
       - name: Run clippy
-        run: cargo clippy --all --locked -- -D warnings
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
+      # The two Redis tests in pdp-server (pdp-server/src/cache/redis.rs) are #[ignore]d and
+      # start redis-server from PATH on a free port; --include-ignored below runs them. The binary
+      # is copied out of the official image, pinned by digest; `docker create` runs nothing. Keep
+      # a -bookworm tag: its glibc is older than the runner's, so the binary loads. Nothing bumps
+      # this pin automatically.
+      - name: Install redis-server for the ignored Redis tests
+        env:
+          REDIS_IMAGE: redis:7.2.17-bookworm@sha256:8ee762cfc4d740ebe5f1371b108487a129cf5fd68b40156d183fc17f0ae512dc
+        run: |
+          container="$(docker create "$REDIS_IMAGE")"
+          trap 'docker rm "$container" > /dev/null' EXIT
+          mkdir -p "$RUNNER_TEMP/redis-bin"
+          docker cp -L "$container:/usr/local/bin/redis-server" "$RUNNER_TEMP/redis-bin/redis-server"
+          echo "$RUNNER_TEMP/redis-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/redis-bin/redis-server" --version
+
+      # check_cargo_test.py fails the step when the `test result:` lines sum to fewer passed tests
+      # than MIN_RUST_TESTS: tests that stop being built or run leave the run without failing it.
       - name: Run tests
-        run: cargo test --all --locked --verbose
+        env:
+          # Every test in the workspace, the two Redis ones included: 284 at the last count. A
+          # change that removes tests on purpose lowers this to the new count.
+          MIN_RUST_TESTS: '284'
+        run: |
+          cargo test --all --locked --verbose -- --include-ignored 2>&1 \
+            | tee "$RUNNER_TEMP/cargo-test.log"
+          python3 .github/scripts/check_cargo_test.py --log "$RUNNER_TEMP/cargo-test.log" \
+            --min-passed "$MIN_RUST_TESTS"
 
   # The third dependency scanner beside Trivy and Docker Scout (docker-scout above): those
   # read the BUILT image, and neither reliably sees the crates compiled into the Rust
@@ -938,11 +1599,14 @@ jobs:
   # vulnerable crate fails the job, which also blocks a release (release.yml needs this
   # whole workflow); unmaintained and yanked crates are warnings and do not. On a PR the
   # result is kept in one sticky comment, marker `<!-- pdp-cargo-audit -->`, the way
-  # permitio/agent-security reports its audits.
+  # Permit's other security reports present their audits.
   cargo-audit:
     name: cargo audit
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    concurrency:
+      group: tests-cargo-audit-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
       # required to create or update the sticky PR comment
@@ -954,9 +1618,11 @@ jobs:
           persist-credentials: false
 
       # Built from crates.io with --locked rather than fetched by a third-party installer
-      # action; the binary is cached per version, so only a version bump compiles it.
+      # action; the binary is cached per version, so only a version bump compiles it. A
+      # release installs it fresh: a restored binary must not decide the release gate.
       - name: Cache cargo-audit
         id: cargo-audit-cache
+        if: github.event_name != 'release'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-audit
@@ -1028,19 +1694,334 @@ jobs:
               });
             }
 
+      # Exit 2 when the audit did not complete, 1 on a vulnerable crate.
       - name: Fail on a vulnerable crate or an unreadable report
         if: ${{ !cancelled() }}
         env:
           PARSE_OK: ${{ steps.report.outputs.parse_ok }}
           VULNERABLE: ${{ steps.report.outputs.vulnerable }}
+        run: bash .github/scripts/fail_on_cargo_audit.sh
+
+  # Checks Cargo.lock against deny.toml: RustSec advisories (unsound and yanked crates and
+  # unmaintained direct dependencies fail here, where cargo audit only warns), a license
+  # allow-list, bans, and crates.io as the only source.
+  cargo-deny:
+    name: cargo deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: tests-cargo-deny-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Built from crates.io with --locked, as cargo-audit is, and cached per version, except on
+      # a release.
+      - name: Cache cargo-deny
+        id: cargo-deny-cache
+        if: github.event_name != 'release'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: cargo-deny-0.22.2-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-deny
+        if: steps.cargo-deny-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-deny@0.22.2
+
+      - name: Check advisories, licenses, bans and sources
+        run: cargo deny --locked check
+
+  # The Slack scripts' type check and tests (.github/scripts/*-slack.ts, slack.ts and the
+  # previews in testdata/slack-previews), which every Slack post in the workflows goes
+  # through. `node --test ./*.test.ts` runs every test file there, so a new script's tests
+  # run without an edit here. TypeScript and the Node types come from
+  # .github/scripts/pnpm-lock.yaml, installed with no install scripts
+  # (.github/scripts/pnpm-workspace.yaml).
+  slack-scripts-test:
+    name: Slack Script Tests
+    runs-on: ubuntu-24.04
+    # Under a minute.
+    timeout-minutes: 10
+    concurrency:
+      group: tests-slack-scripts-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: .github/scripts
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # corepack runs the pnpm package.json pins, checked against its hash.
+      - name: Install the type check's packages
+        run: |
+          corepack enable pnpm
+          pnpm install --frozen-lockfile
+
+      - name: Type-check
+        run: pnpm exec tsc -p .
+
+      - name: Run the tests
+        run: node --test ./*.test.ts
+
+  # Decides whether this pull request changes the chart. helm_test runs only when it does, so
+  # the chart gate costs nothing on PRs that leave charts/pdp alone. A failed fetch or diff
+  # fails this job, and CI with it, rather than skipping helm_test.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      charts: ${{ steps.paths.outputs.charts }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check whether charts/pdp changed
+        id: paths
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash .github/scripts/check_charts_changed.sh
+
+  # Installs the chart into a kind cluster with the image this PR built, so the chart is tested
+  # against the code in the PR rather than the published `latest` image. The PDP runs on a scratch
+  # environment of the CI project that this job creates and deletes, as pdp-tester does.
+  helm_test:
+    name: helm_test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: [changes, build-pdp-image]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.charts == 'true'
+    concurrency:
+      group: tests-helm-test-${{ github.ref }}
+      cancel-in-progress: true
+    # A run GitHub starts for Dependabot gets Dependabot's secrets, not the repository's, so
+    # PDP_TESTER_PROJECT_API_KEY is empty and no scratch environment can be made. Dependabot
+    # updates charts/pdp, so on its pull requests the scratch environment steps skip, and a step
+    # installs the chart with its placeholder key, does not wait for the PDP, and says so in the
+    # job summary. The condition names Dependabot twice: github.actor alone is whoever acted
+    # last, and a pull request someone else opened must still run with a key. A fork's pull
+    # request has no secrets either; it fails in the "Find the CI project" step, which names the
+    # missing secret.
+    env:
+      WITH_SCRATCH_ENV: >-
+        ${{ !(github.actor == 'dependabot[bot]'
+        && github.event.pull_request.user.login == 'dependabot[bot]') }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # As in pdp-tester, before any other step runs.
+      - name: Find the CI project
+        if: env.WITH_SCRATCH_ENV == 'true'
+        id: project
+        timeout-minutes: 2
+        env:
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
+        run: >-
+          python3 -I -S .github/scripts/scratch_envs.py project
+          --github-output "${GITHUB_OUTPUT}"
+
+      # As in pdp-tester.
+      - name: Create the scratch environment
+        if: env.WITH_SCRATCH_ENV == 'true'
+        env:
+          PROJECT_ID: ${{ steps.project.outputs.id }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          # Keeps this job's key apart from pdp-tester's.
+          ENV_SUFFIX: helm
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
+        run: |
+          ENV_KEY="${SCRATCH_ENV_PREFIX}-${RUN_ID}-${RUN_ATTEMPT}-${ENV_SUFFIX}"
+          echo "ENV_KEY=${ENV_KEY}" >> "$GITHUB_ENV"
+          body=$(mktemp "${RUNNER_TEMP}/scratch-env.XXXXXX")
+          curl_exit=0
+          status=$(printf 'Authorization: Bearer %s\n' "${PROJECT_API_KEY}" |
+            curl -sS --max-time 30 --retry 2 -o "${body}" -w '%{http_code}' -X POST \
+              "https://api.permit.io/v2/projects/${PROJECT_ID}/envs" \
+              -H @- \
+              -H 'Content-Type: application/json' \
+              -d "{\"key\": \"${ENV_KEY}\", \"name\": \"${ENV_KEY}\"}") || curl_exit=$?
+          ENV_ID=""
+          if [[ "${status}" == 2?? ]]; then
+            ENV_ID=$(jq -r --arg key "${ENV_KEY}" 'select(.key == $key) | .id // empty' \
+              "${body}" 2>/dev/null) || ENV_ID=""
+          fi
+          rm -f "${body}"
+          if [ -z "${ENV_ID}" ]; then
+            echo "::error title=Env creation failed::Creating ${ENV_KEY} got HTTP" \
+              "${status:-none} (curl_exit=${curl_exit})."
+            exit 1
+          fi
+          echo "ENV_ID=${ENV_ID}" >> "$GITHUB_ENV"
+          echo "Created scratch environment ${ENV_KEY}."
+
+      # As in pdp-tester. Only the chart install reads the output.
+      - name: Fetch the scratch environment's API key
+        if: env.WITH_SCRATCH_ENV == 'true'
+        id: env-api-key
+        env:
+          PROJECT_ID: ${{ steps.project.outputs.id }}
+          ENV_ID: ${{ env.ENV_ID }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
+        run: |
+          body=$(mktemp "${RUNNER_TEMP}/scratch-env.XXXXXX")
+          curl_exit=0
+          status=$(printf 'Authorization: Bearer %s\n' "${PROJECT_API_KEY}" |
+            curl -sS --max-time 30 --retry 2 -o "${body}" -w '%{http_code}' -X GET \
+              "https://api.permit.io/v2/api-key/${PROJECT_ID}/${ENV_ID}" \
+              -H @-) || curl_exit=$?
+          ENV_API_KEY=""
+          if [ "${status}" = 200 ]; then
+            ENV_API_KEY=$(jq -r '.secret // empty' "${body}" 2>/dev/null) || ENV_API_KEY=""
+          fi
+          rm -f "${body}"
+          if [ -z "${ENV_API_KEY}" ]; then
+            echo "::error title=API key fetch failed::Reading the scratch environment's key got" \
+              "HTTP ${status:-none} (curl_exit=${curl_exit})."
+            exit 1
+          fi
+          if [[ "${ENV_API_KEY}" == *[$'\r\n']* ]]; then
+            echo "::error title=API key fetch failed::The scratch environment's key is not" \
+              "one line."
+            exit 1
+          fi
+          echo "::add-mask::${ENV_API_KEY}"
+          echo "key=${ENV_API_KEY}" >> "$GITHUB_OUTPUT"
+
+      - name: Download Docker image artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        env:
+          # v8.0.1 bundles an unzip library that still calls the deprecated Buffer() constructor,
+          # so every download warns DEP0005 (actions/download-artifact#484). Drop when fixed.
+          NODE_OPTIONS: --disable-warning=DEP0005
+        with:
+          name: pdp-image
+
+      - name: Install Helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v4.3.2
+
+      - name: Create k8s Kind Cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.33.0
+          cluster_name: chart-testing
+
+      - name: Load the PR image into the cluster
+        run: kind load image-archive pdp-image.tar --name chart-testing
+
+      - name: Deploy Helm Chart in Kind Cluster
+        if: env.WITH_SCRATCH_ENV == 'true'
+        working-directory: ./charts/pdp
+        # The scratch environment's key goes to helm on stdin (`-f -`), never on its command line,
+        # where any user on the runner could read it from the process list.
+        env:
+          PDP_API_KEY: ${{ steps.env-api-key.outputs.key }}
         run: |
           set -euo pipefail
-          if [ "${PARSE_OK:-}" != "true" ]; then
-            echo "::error::cargo audit produced no readable report, so Cargo.lock is UNVERIFIED. See the audit step's log."
-            exit 1
-          fi
-          if [ "${VULNERABLE:-0}" -gt 0 ]; then
-            echo "::error::cargo audit found ${VULNERABLE} vulnerable crate(s) in Cargo.lock. See the job summary. Upgrade the crate (cargo update -p NAME), or - only with a written reachability argument - ignore the advisory in .cargo/audit.toml."
-            exit 1
-          fi
-          echo "cargo audit: no vulnerable crates in Cargo.lock."
+          printf 'pdp:\n  ApiKey: "%s"\n' "$PDP_API_KEY" | helm install pdp . -f - \
+            --set pdp.image.tag=next --set pdp.image.pullPolicy=Never \
+            --create-namespace --namespace pdp --wait
+
+      # On a Dependabot pull request, in place of the step above (see WITH_SCRATCH_ENV). Kubernetes
+      # still accepts or refuses every object the chart renders; the PDP cannot start on the
+      # chart's placeholder key, so nothing waits for it.
+      - name: Install the chart without a key (Dependabot pull request)
+        if: env.WITH_SCRATCH_ENV != 'true'
+        working-directory: ./charts/pdp
+        run: |
+          {
+            echo "**PDP not started:** a Dependabot pull request gets Dependabot's secrets, so"
+            echo "PDP_TESTER_PROJECT_API_KEY is empty and no scratch environment was made."
+            echo "The chart was installed with its placeholder key, and nothing waited for the PDP."
+          } >> "$GITHUB_STEP_SUMMARY"
+          helm install pdp . --set pdp.image.tag=next --set pdp.image.pullPolicy=Never \
+            --create-namespace --namespace pdp
+
+      - name: Show PDP logs in case of failure
+        if: failure()
+        run: kubectl logs svc/permitio-pdp -n pdp
+
+      - name: Show PDP pod status
+        if: ${{ !cancelled() }}
+        run: kubectl get pods -n pdp
+
+      # As in pdp-tester: last, whatever happened before it. On a Dependabot pull request
+      # PROJECT_API_KEY is empty and the script sends nothing.
+      - name: Delete the scratch environment
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          ENV_ID: ${{ env.ENV_ID }}
+          ENV_KEY: ${{ env.ENV_KEY }}
+          PROJECT_API_KEY: ${{ secrets.PDP_TESTER_PROJECT_API_KEY }}
+        run: >-
+          python3 -I -S .github/scripts/scratch_envs.py delete
+          --id "${ENV_ID}" --key "${ENV_KEY}" --summary "${GITHUB_STEP_SUMMARY}"
+
+  # One check for every PR gate, for branch rules to require in place of the separate ones. It
+  # fails when a gate failed, was cancelled, or was skipped although it should have run.
+  # dependency-review runs on pull requests only, and helm_test only on pull requests that
+  # change charts/pdp, so their skips are expected elsewhere. Like the Slack alerts, it runs
+  # even when the run is cancelled: a cancelled run must report CI as failed, never leave it
+  # skipped (a skipped required check passes).
+  CI:
+    name: CI
+    if: always()
+    permissions:
+      contents: read # the check script, .github/scripts/check_needed_jobs.sh
+    needs:
+      - changes
+      - pre-commit
+      - gitleaks
+      - pytests
+      - build-pdp-image
+      - pdp-tester
+      - pdp-tester-key-modes
+      - docker-scout
+      - dependency-review
+      - python-audit
+      - rust-ci
+      - cargo-audit
+      - cargo-deny
+      - slack-scripts-test
+      - helm_test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout the CI scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Check the needed jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT_NAME: ${{ github.event_name }}
+          CHARTS_CHANGED: ${{ needs.changes.outputs.charts }}
+        run: bash .github/scripts/check_needed_jobs.sh

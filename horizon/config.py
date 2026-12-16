@@ -14,12 +14,13 @@ from horizon.debounce import DEFAULT_DEBOUNCE_SECONDS
 
 MOCK_API_KEY = "MUST BE DEFINED"
 
-# A plugin setting is tried as StrictBool, int, float, then str, in that order (union_mode). pydantic 1
-# tried `int | bool | str` in order and its int accepted a JSON bool, so `"enabled": false` reached OPA
-# as `enabled: 0` and OPA exited at startup. StrictBool first keeps JSON bools bools; int before str
-# keeps "5" -> 5 as before; pydantic 2's default smart mode would leave "5" a string. float keeps a
-# fractional number (pydantic 1 truncated 0.5 to 0; without it pydantic 2 would refuse to start). The
-# strings "true"/"false" stay strings, as in #402: OPA reads the value unquoted, as YAML. PER-16197.
+# A plugin setting is tried as StrictBool, int, float, then str, in that order (union_mode).
+# pydantic 1 tried `int | bool | str` in order and its int accepted a JSON bool, so `"enabled":
+# false` reached OPA as `enabled: 0` and OPA exited at startup. StrictBool first keeps JSON bools
+# bools; int before str keeps "5" -> 5 as before; pydantic 2's default smart mode would leave "5" a
+# string. float keeps a fractional number (pydantic 1 truncated 0.5 to 0; without it pydantic 2
+# would refuse to start). The strings "true"/"false" stay strings, as in #402: OPA reads the value
+# unquoted, as YAML. PER-16197.
 OpaPluginSetting = Annotated[StrictBool | int | float | str, Field(union_mode="left_to_right")]
 OpaPlugins = dict[str, dict[str, OpaPluginSetting]]
 _OPA_PLUGINS = TypeAdapter(OpaPlugins)
@@ -53,7 +54,10 @@ def _json_syntax_reason(raw: str, error: json.JSONDecodeError) -> str:
     """Explain why JSON-shaped text did not parse, naming the usual mistakes."""
     reason = f"it starts like JSON but is not valid JSON ({error.msg} at character {error.pos})"
     if "'" in raw and '"' not in raw:
-        return f"{reason}: JSON needs double quotes around each URL; single quotes (a Python-style list) are not JSON"
+        return (
+            f"{reason}: JSON needs double quotes around each URL; single quotes (a "
+            "Python-style list) are not JSON"
+        )
     if re.search(r",\s*[\]}]", raw):
         return f"{reason}: remove the trailing comma before the closing bracket"
     if re.search(r"\[\s*[^\s\"\[\]{}]", raw):
@@ -68,12 +72,12 @@ class ApiKeyLevel(StrEnum):
 
 
 class SidecarConfig(Confi):
-    # Declared, not assigned: __new__ below sets it on first construction (hasattr is False until then).
+    # Declared, not assigned: __new__ below sets it on first construction (hasattr is False until
+    # then).
     instance: ClassVar["SidecarConfig"]
 
     def __new__(cls, *, prefix=None, is_model=True):  # noqa: ARG004
-        """creates a singleton object, if it is not created,
-        or else returns the previous singleton object"""
+        """Creates a singleton object if it is not created, or else returns the previous one."""
         if not hasattr(cls, "instance"):
             cls.instance = super().__new__(cls)
         return cls.instance
@@ -87,7 +91,10 @@ class SidecarConfig(Confi):
     CONTROL_PLANE = confi.str(
         "CONTROL_PLANE",
         "http://localhost:8000",
-        description="URL to the control plane that manages this PDP, typically Permit.io cloud (api.permit.io)",
+        description=(
+            "URL to the control plane that manages this PDP, typically Permit.io cloud "
+            "(api.permit.io)"
+        ),
     )
 
     CONTROL_PLANE_TIMEOUT = confi.float(
@@ -127,31 +134,43 @@ class SidecarConfig(Confi):
     API_KEY = confi.str(
         "API_KEY",
         MOCK_API_KEY,
-        description="set this to your environment's API key if you prefer to use the environment level API key.",
+        description=(
+            "set this to your environment's API key if you prefer to use the environment "
+            "level API key."
+        ),
     )
 
     # access token to your organization
     ORG_API_KEY = confi.str(
         "ORG_API_KEY",
         None,
-        description="set this to your organization's API key if you prefer to use the organization level API key; "
-        "it needs PDP_ACTIVE_PROJECT and PDP_ACTIVE_ENV. Ignored when PDP_API_KEY or PDP_PROJECT_API_KEY is set",
+        description=(
+            "set this to your organization's API key if you prefer to use the organization "
+            "level API key; it needs PDP_ACTIVE_PROJECT and PDP_ACTIVE_ENV. Ignored when "
+            "PDP_API_KEY or PDP_PROJECT_API_KEY is set"
+        ),
     )
 
     # access token to your project
     PROJECT_API_KEY = confi.str(
         "PROJECT_API_KEY",
         None,
-        description="set this to your project's API key if you prefer to use the project level API key; "
-        "it needs PDP_ACTIVE_ENV, and the project comes from the key's own scope. Ignored when PDP_API_KEY is set",
+        description=(
+            "set this to your project's API key if you prefer to use the project level API "
+            "key; it needs PDP_ACTIVE_ENV, and the project comes from the key's own scope. "
+            "Ignored when PDP_API_KEY is set"
+        ),
     )
 
     # chosen project id/key, used with an organization API key
     ACTIVE_PROJECT = confi.str(
         "ACTIVE_PROJECT",
         None,
-        description="the project id/key to use with PDP_ORG_API_KEY; ignored with PDP_PROJECT_API_KEY, "
-        "whose scope names the project, and with PDP_API_KEY, which is already an environment's key",
+        description=(
+            "the project id/key to use with PDP_ORG_API_KEY; ignored with "
+            "PDP_PROJECT_API_KEY, whose scope names the project, and with PDP_API_KEY, "
+            "which is already an environment's key"
+        ),
     )
 
     # chosen environment id/key to use for the PDP
@@ -166,8 +185,11 @@ class SidecarConfig(Confi):
     API_KEY_HANDOFF_FILE = confi.str(
         "API_KEY_HANDOFF_FILE",
         None,
-        description="set internally by the PDP front server; do not set it yourself. When set, the PDP writes "
-        "the environment API key it derived (from PDP_PROJECT_API_KEY or PDP_ORG_API_KEY) to this file at startup",
+        description=(
+            "set internally by the PDP front server; do not set it yourself. When set, the "
+            "PDP writes the environment API key it derived (from PDP_PROJECT_API_KEY or "
+            "PDP_ORG_API_KEY) to this file at startup"
+        ),
     )
 
     # access token to perform system control operations
@@ -185,8 +207,10 @@ class SidecarConfig(Confi):
     ENABLE_OFFLINE_MODE = confi.bool(
         "ENABLE_OFFLINE_MODE",
         False,
-        description="When true, sidecar will use a file backup to restore configuration and policy data when "
-        "cloud services are unavailable",
+        description=(
+            "When true, sidecar will use a file backup to restore configuration and policy "
+            "data when cloud services are unavailable"
+        ),
     )
 
     OFFLINE_MODE_BACKUP_DIR = confi.str(
@@ -208,14 +232,19 @@ class SidecarConfig(Confi):
     CONTROL_PLANE_CONNECTIVITY_DISABLED = confi.bool(
         "CONTROL_PLANE_CONNECTIVITY_DISABLED",
         False,
-        description="When true (and ENABLE_OFFLINE_MODE is true), the PDP starts disconnected from the control plane "
-        "and serves from a local backup. Can be toggled at runtime via the /control-plane/connectivity endpoints.",
+        description=(
+            "When true (and ENABLE_OFFLINE_MODE is true), the PDP starts disconnected from "
+            "the control plane and serves from a local backup. Can be toggled at runtime "
+            "via the /control-plane/connectivity endpoints."
+        ),
     )
 
     CONFIG_FETCH_MAX_RETRIES = confi.int(
         "CONFIG_FETCH_MAX_RETRIES",
         6,
-        description="Number of times to retry fetching the sidecar configuration from control plane",
+        description=(
+            "Number of times to retry fetching the sidecar configuration from control plane"
+        ),
     )
 
     # centralized logging
@@ -232,12 +261,16 @@ class SidecarConfig(Confi):
     OPA_CLIENT_QUERY_TIMEOUT = confi.float(
         "OPA_CLIENT_QUERY_TIMEOUT",
         1,  # aiohttp's default timeout is 5m, we want to be more aggressive
-        description="the timeout for querying OPA for an allow decision, in seconds. 0 means no timeout",
+        description=(
+            "the timeout for querying OPA for an allow decision, in seconds. 0 means no timeout"
+        ),
     )
     OPA_CLIENT_FAILURE_THRESHOLD_PERCENTAGE = confi.float(
         "OPA_CLIENT_FAILURE_THRESHOLD",
         0.1,
-        description="the percentage of failed requests to OPA that will trigger a failure threshold",
+        description=(
+            "the percentage of failed requests to OPA that will trigger a failure threshold"
+        ),
     )
     OPA_CLIENT_FAILURE_THRESHOLD_INTERVAL = confi.float(
         "OPA_CLIENT_FAILURE_THRESHOLD_INTERVAL",
@@ -259,7 +292,9 @@ class SidecarConfig(Confi):
     OPA_BEARER_TOKEN_REQUIRED = confi.bool(
         "OPA_BEARER_TOKEN_REQUIRED",
         True,
-        description="if true, all API calls to OPA must provide a bearer token (the value of CLIENT_TOKEN)",
+        description=(
+            "if true, all API calls to OPA must provide a bearer token (the value of CLIENT_TOKEN)"
+        ),
     )
     OPA_DECISION_LOG_ENABLED = confi.bool(
         "OPA_DECISION_LOG_ENABLED",
@@ -297,7 +332,10 @@ class SidecarConfig(Confi):
     OPA_DECISION_LOG_UPLOAD_SIZE_LIMIT = confi.int(
         "OPA_DECISION_LOG_UPLOAD_SIZE_LIMIT",
         65536,  # This is twice as much the default OPA value (32768)
-        description="log upload size limit in bytes. OPA will chunk uploads to cap message body to this limit",
+        description=(
+            "log upload size limit in bytes. OPA will chunk uploads to cap message body to "
+            "this limit"
+        ),
     )
 
     @staticmethod
@@ -327,20 +365,28 @@ class SidecarConfig(Confi):
     # temp log format (until cloud config is received)
     TEMP_LOG_FORMAT = confi.str(
         "TEMP_LOG_FORMAT",
-        "<green>{time}</green> | {process} | <blue>{name: <40}</blue>|<level>{level:^6} | {message}</level>",
+        (
+            "<green>{time}</green> | {process} | <blue>{name: "
+            "<40}</blue>|<level>{level:^6} | {message}</level>"
+        ),
     )
 
-    IS_DEBUG_MODE = confi.bool("DEBUG", None)
+    # None when DEBUG is unset; confi.bool() is typed as returning bool regardless.
+    IS_DEBUG_MODE: bool | None = confi.bool("DEBUG", None)
 
-    # enables the Kong integration endpoint. This shouldn't be enabled unless needed, as it's unauthenticated
+    # enables the Kong integration endpoint. This shouldn't be enabled unless needed, as it's
+    # unauthenticated
     KONG_INTEGRATION = confi.bool("KONG_INTEGRATION", False)
-    # enables debug ouptut for the Kong integration endpoint
+    # enables debug output for the Kong integration endpoint
     KONG_INTEGRATION_DEBUG = confi.bool("KONG_INTEGRATION_DEBUG", False)
 
     LOCAL_FACTS_WAIT_TIMEOUT = confi.float(
         "LOCAL_FACTS_WAIT_TIMEOUT",
         10,
-        description="The amount of time in seconds to wait for the local facts to be synced before timing out",
+        description=(
+            "The amount of time in seconds to wait for the local facts to be synced before "
+            "timing out"
+        ),
     )
     LOCAL_FACTS_TIMEOUT_POLICY = confi.str(
         "LOCAL_FACTS_TIMEOUT_POLICY",
@@ -357,9 +403,9 @@ class SidecarConfig(Confi):
         "HORIZON_NICENESS",
         10,
         description=(
-            "The niceness value for the PDP Horizon process (Python process). "
-            "Niceness values range from -20 (highest priority) to 19 (lowest priority) with 0 is neutral. "
-            "Adjusting this can help manage CPU resource allocation. "
+            "The niceness value for the PDP Horizon process (Python process). Niceness "
+            "values range from -20 (highest priority) to 19 (lowest priority) with 0 "
+            "is neutral. Adjusting this can help manage CPU resource allocation. "
         ),
     )
 
@@ -367,21 +413,26 @@ class SidecarConfig(Confi):
         "TRIGGER_DEBOUNCE_SECONDS",
         DEFAULT_DEBOUNCE_SECONDS,
         description=(
-            "Debounce window, in seconds, for forced full reloads triggered via the API trigger routes "
-            "(/policy-updater/trigger, /data-updater/trigger and their legacy /update_policy* aliases). "
-            "A trigger arriving within this many seconds of the last one - or while a forced reload is "
-            "already in flight - is coalesced instead of amplifying load onto the control plane, so data "
-            "served by this PDP may lag a forced trigger by up to this many seconds. A coalesced trigger "
-            "is never dropped: the PDP arms a background trailing reload that runs once the window "
-            "expires, so staleness is bounded by this value rather than by whenever a client happens to "
-            "trigger again. Under a sustained hammer that converges to one reload per window. Set to 0 to "
-            "disable the time window; concurrent triggers are still collapsed into a single in-flight "
-            "reload. Clamped to at most 300s. Values that cannot be interpreted as a non-negative number "
-            "(null, a typo, a non-finite) FAIL SAFE to the default rather than disabling the mitigation - "
-            "only an explicit, parseable 0 disables it. The effective value is logged at startup whenever "
-            "it differs from what was configured. Remote-config overridable fleet-wide, so ops can raise "
-            "it (e.g. to 30-60s under a degraded control plane) without shipping a release - but the "
-            "remote config is fetched once during startup, so a change needs a PDP restart to take effect."
+            "Debounce window, in seconds, for forced full reloads triggered via the "
+            "API trigger routes (/policy-updater/trigger, /data-updater/trigger and "
+            "their legacy /update_policy* aliases). A trigger arriving within this "
+            "many seconds of the last one - or while a forced reload is already in "
+            "flight - is coalesced instead of amplifying load onto the control plane, "
+            "so data served by this PDP may lag a forced trigger by up to this many "
+            "seconds. A coalesced trigger is never dropped: the PDP arms a background "
+            "trailing reload that runs once the window expires, so staleness is "
+            "bounded by this value rather than by whenever a client happens to trigger "
+            "again. Under a sustained hammer that converges to one reload per window. "
+            "Set to 0 to disable the time window; concurrent triggers are still "
+            "collapsed into a single in-flight reload. Clamped to at most 300s. Values "
+            "that cannot be interpreted as a non-negative number (null, a typo, a "
+            "non-finite) FAIL SAFE to the default rather than disabling the mitigation "
+            "- only an explicit, parseable 0 disables it. The effective value is "
+            "logged at startup whenever it differs from what was configured. "
+            "Remote-config overridable fleet-wide, so ops can raise it (e.g. to 30-60s "
+            "under a degraded control plane) without shipping a release - but the "
+            "remote config is fetched once during startup, so a change needs a PDP "
+            "restart to take effect."
         ),
     )
 
@@ -421,7 +472,9 @@ class SidecarConfig(Confi):
         parsed = value
         if isinstance(value, str):
             if not value.lstrip().startswith(("[", "{")):
-                return [url.strip("\"'") for url in value.replace(",", " ").split() if url.strip("\"'")]
+                return [
+                    url.strip("\"'") for url in value.replace(",", " ").split() if url.strip("\"'")
+                ]
             try:
                 parsed = json.loads(value)
             except json.JSONDecodeError as e:
@@ -432,7 +485,11 @@ class SidecarConfig(Confi):
         for index, item in enumerate(parsed):
             if not isinstance(item, str):
                 raise _invalid_ignored_callback_urls(
-                    value, f"item {index} is {json.dumps(item, default=str)}, which is not a URL in double quotes"
+                    value,
+                    (
+                        f"item {index} is {json.dumps(item, default=str)}, which is not a "
+                        "URL in double quotes"
+                    ),
                 )
         return [url.strip() for url in parsed if url.strip()]
 
@@ -440,8 +497,9 @@ class SidecarConfig(Confi):
         "IGNORE_DEFAULT_DATA_UPDATE_CALLBACKS_URLS",
         [],
         description=(
-            "Callback URLs to drop from the defaults, even if the control plane registers them: a JSON list, "
-            "or URLs separated by commas. Each URL must equal a registered callback URL exactly. Empty drops none."
+            "Callback URLs to drop from the defaults, even if the control plane "
+            "registers them: a JSON list, or URLs separated by commas. Each URL must "
+            "equal a registered callback URL exactly. Empty drops none."
         ),
         cast=parse_url_list,
         cast_from_json=parse_url_list,
@@ -453,28 +511,37 @@ class SidecarConfig(Confi):
     OPENAPI_TAGS_METADATA = [  # noqa: RUF012
         {
             "name": "Authorization API",
-            "description": "Authorization queries to OPA. These queries are answered locally by OPA "
-            "and do not require the cloud service. Latency should be very low (< 20ms per query)",
+            "description": (
+                "Authorization queries to OPA. These queries are answered locally by OPA "
+                "and do not require the cloud service. Latency should be very low (< 20ms "
+                "per query)"
+            ),
         },
         {
             "name": "Local Queries",
-            "description": "These queries are done locally against the sidecar and do not "
-            "involve a network round-trip to Permit.io cloud API. Therefore they are safe "
-            "to use with reasonable performance (i.e: with negligible latency) in the context of a user request.",
+            "description": (
+                "These queries are done locally against the sidecar and do not involve a "
+                "network round-trip to Permit.io cloud API. Therefore they are safe to use "
+                "with reasonable performance (i.e: with negligible latency) in the context "
+                "of a user request."
+            ),
         },
         {
             "name": "Policy Updater",
-            "description": "API to manually trigger and control the local policy caching and refetching.",
+            "description": (
+                "API to manually trigger and control the local policy caching and refetching."
+            ),
         },
         {
             "name": "Cloud API Proxy",
             "description": (
-                "These endpoints proxy the Permit.io cloud api, and therefore **incur high-latency**. "
-                "You should not use the cloud API in the standard request flow of users, i.e in places "
-                "where the incurred added latency will affect your entire api. "
-                "A good place to call the cloud API will be in one-time user events such as user registration "
-                "(i.e: calling sync user, assigning initial user roles, etc.). "
-                "The sidecar will proxy to the cloud every request prefixed with '/sdk'."
+                "These endpoints proxy the Permit.io cloud api, and therefore **incur "
+                "high-latency**. You should not use the cloud API in the standard "
+                "request flow of users, i.e in places where the incurred added latency "
+                "will affect your entire api. A good place to call the cloud API will "
+                "be in one-time user events such as user registration (i.e: calling "
+                "sync user, assigning initial user roles, etc.). The sidecar will "
+                "proxy to the cloud every request prefixed with '/sdk'."
             ),
             "externalDocs": {
                 "description": "The cloud api complete docs are located here:",

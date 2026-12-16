@@ -1,0 +1,37 @@
+{
+  "message": "deploy",
+  "case": "failed",
+  "channel": "rnd",
+  "when": "The production ECS redeploy of a published and verified stable release failed.",
+  "payload": {
+    "text": ":x: The production redeploy of `permitio/pdp-v2:0.9.17` failed.",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": ":x: Production redeploy failed: permitio/pdp-v2:0.9.17",
+          "emoji": true
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*The production redeploy of `permitio/pdp-v2:0.9.17` failed*. The image is on Docker Hub, `latest` points to it and its attestations verified, but ECS may not have started a new deployment of the PDP fleet's service. Read the run, then re-run update-pdp-api-ecs-service."
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Branch `main` · Commit <https://github.com/permitio/PDP/commit/0123456789abcdef0123456789abcdef01234567|0123456> · <https://github.com/permitio/PDP/actions/runs/42|View the run>"
+          }
+        ]
+      }
+    ],
+    "unfurl_links": false,
+    "unfurl_media": false
+  }
+}

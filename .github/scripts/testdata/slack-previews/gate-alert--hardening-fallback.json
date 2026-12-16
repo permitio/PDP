@@ -1,0 +1,37 @@
+{
+  "message": "gate-alert",
+  "case": "hardening-fallback",
+  "channel": "rnd",
+  "when": "The Workflow Hardening alert was not posted, here because Node could not be set up, so the job's last step posts this with bash, jq and curl.",
+  "payload": {
+    "text": ":rotating_light: Workflow Hardening alert: the check failed or was cancelled",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": ":rotating_light: Workflow Hardening alert: the check failed or was cancelled",
+          "emoji": true
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "Workflow Hardening failed or was cancelled on main, and the alert that says so could not be posted."
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "<https://github.com/permitio/PDP/actions/runs/42|View the run>"
+          }
+        ]
+      }
+    ],
+    "unfurl_links": false,
+    "unfurl_media": false
+  }
+}

@@ -14,7 +14,9 @@ if TYPE_CHECKING:
     from loguru import Record
 
 
-def _make_request(headers: dict[str, str] | None = None, query_string: bytes = b"") -> FastApiRequest:
+def _make_request(
+    headers: dict[str, str] | None = None, query_string: bytes = b""
+) -> FastApiRequest:
     scope = {
         "type": "http",
         "method": "POST",
@@ -32,7 +34,10 @@ def _make_request(headers: dict[str, str] | None = None, query_string: bytes = b
 
 @pytest.mark.asyncio
 async def test_build_forward_request_adds_header_when_consistent_update():
-    """When is_consistent_update=True, request should carry the X-Permit-Consistent-Update header with value 'true'."""
+    """When is_consistent_update=True, request should carry the consistent-update header.
+
+    The header is X-Permit-Consistent-Update, with value 'true'.
+    """
     client = FactsClient()
 
     mock_remote_config = MagicMock()
@@ -42,8 +47,12 @@ async def test_build_forward_request_adds_header_when_consistent_update():
         patch("horizon.facts.client.get_remote_config", return_value=mock_remote_config),
         patch("horizon.facts.client.get_env_api_key", return_value="test_api_key"),
     ):
-        request = _make_request(headers={"authorization": "Bearer user_token", "content-type": "application/json"})
-        forward_request = await client.build_forward_request(request, "/users", is_consistent_update=True)
+        request = _make_request(
+            headers={"authorization": "Bearer user_token", "content-type": "application/json"}
+        )
+        forward_request = await client.build_forward_request(
+            request, "/users", is_consistent_update=True
+        )
 
         # Check the literal header name (not the constant) so a constant rename is caught by tests.
         assert "X-Permit-Consistent-Update" in forward_request.headers
@@ -52,7 +61,7 @@ async def test_build_forward_request_adds_header_when_consistent_update():
 
 @pytest.mark.asyncio
 async def test_build_forward_request_omits_header_by_default():
-    """By default (fallback proxy path), the request should NOT carry the consistent-update header."""
+    """By default (fallback proxy path), request should NOT carry the consistent-update header."""
     client = FactsClient()
 
     mock_remote_config = MagicMock()
@@ -62,7 +71,9 @@ async def test_build_forward_request_omits_header_by_default():
         patch("horizon.facts.client.get_remote_config", return_value=mock_remote_config),
         patch("horizon.facts.client.get_env_api_key", return_value="test_api_key"),
     ):
-        request = _make_request(headers={"authorization": "Bearer user_token", "content-type": "application/json"})
+        request = _make_request(
+            headers={"authorization": "Bearer user_token", "content-type": "application/json"}
+        )
         forward_request = await client.build_forward_request(request, "/anything")
 
         assert forward_request.headers.get(CONSISTENT_UPDATE_HEADER) is None
@@ -81,7 +92,9 @@ async def test_send_forward_request_propagates_consistent_update_kwarg():
         patch("horizon.facts.client.get_env_api_key", return_value="test_api_key"),
         patch.object(FactsClient, "send", new_callable=AsyncMock) as mock_send,
     ):
-        request = _make_request(headers={"authorization": "Bearer user_token", "content-type": "application/json"})
+        request = _make_request(
+            headers={"authorization": "Bearer user_token", "content-type": "application/json"}
+        )
         await client.send_forward_request(request, "/users", is_consistent_update=True)
 
         assert mock_send.await_count == 1
@@ -92,7 +105,10 @@ async def test_send_forward_request_propagates_consistent_update_kwarg():
 
 @pytest.fixture
 def facts_environment() -> Iterator[None]:
-    """The remote config and API key build_forward_request reads, as the PDP has them once started."""
+    """The remote config and API key build_forward_request reads.
+
+    They are set as the PDP has them once started.
+    """
     remote_config = MagicMock()
     remote_config.context = {"project_id": "proj1", "env_id": "env1"}
     with (
@@ -109,11 +125,16 @@ def _values_by_key(items: list[tuple[str, str]]) -> dict[str, list[str]]:
     return values
 
 
-async def _forwarded_query(query_string: bytes, query_params: dict[str, Any] | None = None) -> dict[str, list[str]]:
-    """Each query parameter of the request the PDP forwards for one with ``query_string``, with its decoded
-    values in order."""
+async def _forwarded_query(
+    query_string: bytes, query_params: dict[str, Any] | None = None
+) -> dict[str, list[str]]:
+    """Each query parameter of the request the PDP forwards for one with ``query_string``, with its
+    decoded values in order.
+    """
     request = _make_request(query_string=query_string)
-    forward_request = await FactsClient().build_forward_request(request, "/role_assignments", query_params=query_params)
+    forward_request = await FactsClient().build_forward_request(
+        request, "/role_assignments", query_params=query_params
+    )
     return _values_by_key(forward_request.url.params.multi_items())
 
 
@@ -128,10 +149,19 @@ async def _forwarded_query(query_string: bytes, query_params: dict[str, Any] | N
         b"user=u1&user=u1",
         b"search=a%20b&search=c%26d&search=e%3Df&search=&search=%C3%A9",
     ],
-    ids=["none", "single", "repeated", "interleaved-unsorted", "repeated-same-value", "encoded-values"],
+    ids=[
+        "none",
+        "single",
+        "repeated",
+        "interleaved-unsorted",
+        "repeated-same-value",
+        "encoded-values",
+    ],
 )
 @pytest.mark.asyncio
-async def test_build_forward_request_forwards_every_query_parameter_value_in_order(query_string: bytes):
+async def test_build_forward_request_forwards_every_query_parameter_value_in_order(
+    query_string: bytes,
+):
     incoming = _make_request(query_string=query_string).query_params.multi_items()
 
     assert await _forwarded_query(query_string) == _values_by_key(incoming)
@@ -140,8 +170,13 @@ async def test_build_forward_request_forwards_every_query_parameter_value_in_ord
 @pytest.mark.usefixtures("facts_environment")
 @pytest.mark.asyncio
 async def test_build_forward_request_keeps_each_repeated_value_and_its_order():
-    """The generic test above compares against the request's own parsing; pin the decoded values once."""
-    forwarded = await _forwarded_query(b"user=u2&role=r1&user=u1&search=c%26d&search=&search=%C3%A9")
+    """Pin the decoded values once.
+
+    The generic test above compares against the request's own parsing.
+    """
+    forwarded = await _forwarded_query(
+        b"user=u2&role=r1&user=u1&search=c%26d&search=&search=%C3%A9"
+    )
 
     assert forwarded == {"user": ["u2", "u1"], "role": ["r1"], "search": ["c&d", "", "\u00e9"]}
 
@@ -152,7 +187,10 @@ async def test_build_forward_request_keeps_each_repeated_value_and_its_order():
     [
         (b"", {"return_deleted": ["true"]}),
         (b"user=u1&user=u2", {"user": ["u1", "u2"], "return_deleted": ["true"]}),
-        (b"return_deleted=false&user=u1&return_deleted=0&user=u2", {"user": ["u1", "u2"], "return_deleted": ["true"]}),
+        (
+            b"return_deleted=false&user=u1&return_deleted=0&user=u2",
+            {"user": ["u1", "u2"], "return_deleted": ["true"]},
+        ),
     ],
     ids=["no-request-params", "request-without-the-key", "request-sets-the-key-twice"],
 )
@@ -160,7 +198,10 @@ async def test_build_forward_request_keeps_each_repeated_value_and_its_order():
 async def test_build_forward_request_query_params_replace_every_request_value_for_their_key(
     query_string: bytes, expected: dict[str, list[str]]
 ):
-    """The router's return_deleted=True must win over whatever the caller sent for return_deleted."""
+    """The router's return_deleted=True must win.
+
+    Whatever the caller sent for return_deleted is overridden.
+    """
     assert await _forwarded_query(query_string, query_params={"return_deleted": True}) == expected
 
 
@@ -182,8 +223,13 @@ def test_extract_body_returns_the_decoded_json():
     [b"not json", b'{"truncated": ', b'{"key": "\xff"}'],
     ids=["not-json", "truncated-json", "not-utf8"],
 )
-def test_extract_body_skips_the_wait_on_an_undecodable_body(content: bytes, logged_errors: list["Record"]):
-    """A 2xx body that does not decode as JSON leaves nothing to wait for: None, logged with its traceback."""
+def test_extract_body_skips_the_wait_on_an_undecodable_body(
+    content: bytes, logged_errors: list["Record"]
+):
+    """A 2xx body that does not decode as JSON leaves nothing to wait for.
+
+    The result is None, logged with its traceback.
+    """
     assert FactsClient.extract_body(HttpxResponse(200, content=content)) is None
     assert len(logged_errors) == 1
     assert logged_errors[0]["exception"] is not None
@@ -191,7 +237,8 @@ def test_extract_body_skips_the_wait_on_an_undecodable_body(content: bytes, logg
 
 def test_extract_body_raises_on_a_streamed_response_nobody_read():
     """Only an undecodable body is skipped. A streamed response that was never read is a caller bug,
-    so it must surface instead of silently skipping the wait for the update."""
+    so it must surface instead of silently skipping the wait for the update.
+    """
     response = HttpxResponse(200, stream=ByteStream(b"{}"))
 
     with pytest.raises(ResponseNotRead):
