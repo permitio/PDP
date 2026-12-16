@@ -48,6 +48,14 @@ cargo test --all --locked
   [Leftover scratch environments](#leftover-scratch-environments)). It does not run on pull
   requests until it has a record of passing runs on those environments (PER-20486); there its
   check reports as skipped.
+- The PDP is tested on each of the three kinds of key it accepts. `pdp-tester` runs it on an
+  environment key. `pdp-tester-key-modes` runs the same cases with the PDP on a project key
+  (`PDP_PROJECT_API_KEY` and `PDP_ACTIVE_ENV`) and on an organization key (`PDP_ORG_API_KEY`,
+  `PDP_ACTIVE_PROJECT` and `PDP_ACTIVE_ENV`), one matrix leg each, so the PDP derives the
+  environment's key itself. It runs where `pdp-tester` runs. The project-key leg uses
+  `PERMITIO_SDK_CI_PROJECT_API_KEY`; the organization-key leg also needs the repository secret
+  `PDP_TESTER_ORG_API_KEY`, an organization-level key of the organization the CI project belongs
+  to, and fails naming it when it is missing.
 - Add tests with every change in behavior.
 
 ## Lint and type-check
@@ -151,6 +159,13 @@ project's and the organization's ids in the job's log. The CI of other repositor
 project, so every key this repository makes starts with `pdp-ci-` (`SCRATCH_ENV_PREFIX` in
 `tests.yml`). A run GitHub starts for Dependabot gets no Actions secrets, so on Dependabot's pull
 requests `helm_test` makes no environment and installs the chart with its placeholder key.
+
+`pdp-tester-key-modes` does not make its environments itself: the end-to-end tester can set the
+PDP up on a project or organization key only on an environment it creates (its `TEMP_ENV`). Each
+leg's tester creates `pdp-ci-<run id>-<run attempt>-project-<8 characters>` or `...-org-...` with
+the same project key, and deletes it when its run ends. The leg's last step then runs the
+tester's own sweep for that leg's run id (`python -m pdp_tester.sweep_temp_envs`), which deletes
+what a killed run left, and the daily sweep below matches these keys too.
 
 The last step of each job runs whatever happened before it, and
 `.github/scripts/scratch_envs.py delete` deletes the environment by its id, or by its key when

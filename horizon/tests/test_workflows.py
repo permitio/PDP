@@ -64,6 +64,9 @@ ALWAYS = {
     ("tests.yml", "notify-ci-failure"): "a cancelled gate on main still alerts (NOTIF-3)",
     ("tests.yml", "pdp-tester"): "a cancelled run still deletes its scratch environment (QA-12)",
     ("tests.yml", "helm_test"): "a cancelled run still deletes its scratch environment (QA-12)",
+    ("tests.yml", "pdp-tester-key-modes"): (
+        "a cancelled run still deletes the tester's temporary environment (QA-12)"
+    ),
     ("workflow-hardening.yml", "notify-hardening-failure"): (
         "every notify job's if: calls always(); it reads the check's result itself (NOTIF-2)"
     ),

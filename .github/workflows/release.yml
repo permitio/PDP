@@ -70,8 +70,10 @@ jobs:
     # callee. A `./` call resolves from the caller's own commit, so nothing can drift.
     uses: ./.github/workflows/tests.yml  # zizmor: ignore[self-repository]
     secrets:
-      # The CI project's key, for pdp-tester's scratch environment.
+      # The CI project's key, for the scratch environments of pdp-tester and
+      # pdp-tester-key-modes, and the organization key for the latter's org leg.
       PERMITIO_SDK_CI_PROJECT_API_KEY: ${{ secrets.PERMITIO_SDK_CI_PROJECT_API_KEY }}
+      PDP_TESTER_ORG_API_KEY: ${{ secrets.PDP_TESTER_ORG_API_KEY }}
       CLONE_APP_CLIENT_ID: ${{ secrets.CLONE_APP_CLIENT_ID }}
       CLONE_APP_PRIVATE_KEY: ${{ secrets.CLONE_APP_PRIVATE_KEY }}
       # Not PERMITIO_RND_SLACK_WEBHOOK_URL: tests.yml's gate alerts post on pushes to main only,

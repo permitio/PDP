@@ -5,8 +5,9 @@
 # Inputs (environment): NEEDS (toJSON of the needs context), EVENT_NAME, CHARTS_CHANGED.
 set -euo pipefail
 
-gates=(changes pre-commit gitleaks pytests build-pdp-image pdp-tester docker-scout
-  dependency-review python-audit rust-ci cargo-audit cargo-deny slack-scripts-test helm_test)
+gates=(changes pre-commit gitleaks pytests build-pdp-image pdp-tester pdp-tester-key-modes
+  docker-scout dependency-review python-audit rust-ci cargo-audit cargo-deny slack-scripts-test
+  helm_test)
 unchecked=$(jq -r 'keys - $ARGS.positional | join(" ")' --args "${gates[@]}" <<<"$NEEDS")
 if [ -n "$unchecked" ]; then
   echo "::error::CI needs '$unchecked' but does not check it. Add it to gates."
@@ -35,7 +36,7 @@ for gate in "${gates[@]}"; do
   case "$gate" in
   dependency-review) expected=$dependency_review_expected ;;
   helm_test) expected=$helm_test_expected ;;
-  pdp-tester) expected=$pdp_tester_expected ;;
+  pdp-tester | pdp-tester-key-modes) expected=$pdp_tester_expected ;;
   esac
   if [ "$result" = success ]; then
     continue

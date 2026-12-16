@@ -1,6 +1,7 @@
 # The pdp-tester and helm_test jobs of tests.yml each create a scratch environment in the CI
 # project, named pdp-ci-<run id>-<run attempt>-tester or -helm, and delete it in their last
-# step. The CI project is the one PERMITIO_SDK_CI_PROJECT_API_KEY belongs to, which
+# step. pdp-tester-key-modes has the end-to-end tester create and delete
+# pdp-ci-<run id>-<run attempt>-project-<8 chars> and -org-<8 chars>. The CI project is the one PERMITIO_SDK_CI_PROJECT_API_KEY belongs to, which
 # .github/scripts/scratch_envs.py asks the API for; a key of any other kind fails the sweep.
 # A run that is killed before that step, or whose delete fails, leaves the environment
 # behind, with its API keys. This workflow lists the CI project's environments whose key has

@@ -2818,10 +2818,16 @@ def test_pytests_job_checks_the_report_it_writes() -> None:
     [
         pytest.param("rust-ci", "check_cargo_test.py", "MIN_RUST_TESTS", id="rust-ci"),
         pytest.param("pdp-tester", "check_pdp_tester.py", "MIN_PDP_TESTER_CASES", id="pdp-tester"),
+        pytest.param(
+            "pdp-tester-key-modes",
+            "check_pdp_tester.py",
+            "MIN_PDP_TESTER_CASES",
+            id="pdp-tester-key-modes",
+        ),
     ],
 )
 def test_test_jobs_hold_their_run_to_a_floor(job: str, script: str, floor: str) -> None:
-    """The rust-ci and pdp-tester jobs give their check a positive floor."""
+    """The rust-ci and both pdp-tester jobs give their check a positive floor."""
     [step] = [step for step in _job_steps(job) if script in step.get("run", "")]
     assert int(step["env"][floor]) > 0
     assert f'"${floor}"' in step["run"]

@@ -74,9 +74,12 @@ PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload --port=7000
   with `cargo test --all --locked -- --include-ignored`, as CI runs them.
 - The Helm chart tests in `horizon/tests/test_helm_chart.py` need `helm` on the path and skip
   without it.
-- The image build, `pdp-tester`, `helm_test` and the scans run only in CI. `pdp-tester` and
-  `helm_test` each create a scratch Permit environment with the organization secret
-  `PERMITIO_SDK_CI_PROJECT_API_KEY` and delete it when they end; `scratch-env-sweep.yml` lists,
+- The image build, `pdp-tester`, `pdp-tester-key-modes`, `helm_test` and the scans run only in
+  CI. `pdp-tester` and `helm_test` each create a scratch Permit environment with the organization
+  secret `PERMITIO_SDK_CI_PROJECT_API_KEY` and delete it when they end, and
+  `pdp-tester-key-modes` has the end-to-end tester do the same, once with the PDP on a project key
+  and once on an organization key (the repository secret `PDP_TESTER_ORG_API_KEY`);
+  `scratch-env-sweep.yml` lists,
   and once asked deletes, what a killed run leaves behind
   ([CONTRIBUTING.md](CONTRIBUTING.md#leftover-scratch-environments)).
 
