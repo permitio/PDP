@@ -1,9 +1,10 @@
 import logging
 import math
 import os
+import re
 import sys
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, override
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -29,6 +30,8 @@ from opal_common.fetcher.providers.http_fetch_provider import (
 from opal_common.logging_utils.formatter import Formatter
 from pydantic import BaseModel, ConfigDict, Field
 from scalar_fastapi import get_scalar_api_reference
+from tenacity import RetryCallState, stop_all
+from tenacity.stop import stop_base
 
 from horizon.authentication import enforce_pdp_token
 from horizon.config import IGNORED_CALLBACK_URLS_SETTING, sidecar_config
@@ -326,6 +329,58 @@ def _warn_if_opal_verifier_disabled(opal_client: OpalClient) -> None:
         )
 
 
+# OPAL's policy fetcher gives a bad status only in this ValueError's message
+# (opal_common.utils.throw_if_bad_status_code). Should OPAL reword it, no status matches, and every
+# bad status gets the attempt limit again.
+_BAD_BUNDLE_STATUS = re.compile(r"unexpected response code while fetching bundle: (\d{3})")
+_RETRIED_BUNDLE_STATUSES = frozenset({status.HTTP_409_CONFLICT, status.HTTP_429_TOO_MANY_REQUESTS})
+_SERVER_ERROR_STATUSES = range(500, 600)
+
+
+def _is_transient_bundle_fetch_failure(error: BaseException | None) -> bool:
+    """Whether a policy bundle fetch that failed with ``error`` may succeed when tried again.
+
+    True for a connection error or timeout, and for a 409 (the OPAL server cannot resolve the
+    scope's policy branch yet), a 429, or a 5xx other than 501 (the scope's policy source is not
+    supported). A 401, 403 or 404, a malformed bundle and anything else are not transient.
+    """
+    if isinstance(error, aiohttp.ClientConnectionError | TimeoutError):
+        return True
+    if not isinstance(error, ValueError):
+        return False
+    bad_status = _BAD_BUNDLE_STATUS.fullmatch(str(error))
+    if bad_status is None:
+        return False
+    status_code = int(bad_status[1])
+    if status_code in _RETRIED_BUNDLE_STATUSES:
+        return True
+    return status_code in _SERVER_ERROR_STATUSES and status_code != status.HTTP_501_NOT_IMPLEMENTED
+
+
+class _StopOnPermanentFailure(stop_base):
+    """A tenacity stop condition that holds when the last attempt's failure is not transient."""
+
+    @override
+    def __call__(self, retry_state: RetryCallState) -> bool:
+        outcome = retry_state.outcome
+        return outcome is None or not _is_transient_bundle_fetch_failure(outcome.exception())
+
+
+class PolicyFetchRetryOptions(ConnRetryOptions):
+    """OPAL's policy bundle fetch retry, without an attempt limit for a transient failure.
+
+    ``attempts`` bounds only a failure that is not transient: OPAL's fetcher stops when it has
+    made that many attempts and the last one failed for good.
+    """
+
+    @override
+    def toTenacityConfig(self) -> dict[str, Any]:
+        """OPAL's tenacity settings, with the attempt limit applied to permanent failures only."""
+        config = super().toTenacityConfig()
+        config["stop"] = stop_all(config["stop"], _StopOnPermanentFailure())
+        return config
+
+
 class PermitPDP:
     """Permit.io PDP (Policy Decision Point).
 
@@ -576,20 +631,21 @@ class PermitPDP:
         )
 
     def _configure_opal_policy_updater(self) -> None:
-        """Retry a failed policy bundle fetch until it succeeds.
+        """Retry a policy bundle fetch that fails for a transient reason until it succeeds.
 
         OPAL gives the fetch POLICY_UPDATER_CONN_RETRY's attempts (5 by default, at most 15 s)
         and then fetches nothing until the next policy update, reconnect or OPA restart. The OPAL
         server answers 409 while it cannot resolve the scope's policy branch, which for a new
         environment can last longer than that and left the PDP without a policy (PER-21372).
-        This keeps OPAL's own backoff for the fetch, random exponential with at most 10 s between
-        attempts, and drops the limit.
+        This keeps OPAL's defaults, random exponential backoff with at most 10 s between attempts
+        and 5 attempts, but the 5 bound only a failure that will not pass by itself (a 401, 403
+        or 404, say); a 409, 429, 5xx, connection error or timeout is retried until it succeeds.
         """
-        opal_client_config.POLICY_UPDATER_CONN_RETRY = ConnRetryOptions(
+        opal_client_config.POLICY_UPDATER_CONN_RETRY = PolicyFetchRetryOptions(
             wait_strategy="random_exponential",
             wait_time=1,
             max_wait=10,
-            attempts=sys.maxsize,
+            attempts=5,
         )
 
     def _configure_data_update_reports(self) -> None:
