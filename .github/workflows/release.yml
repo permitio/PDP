@@ -177,7 +177,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         repository: permitio/permit-opa
-        ref: 287b0f7e7e4505d2bbe591574df9f2e4307954f9  # OPA build repo main with golang.org/x/net 0.65.0 (GO-2026-7051, GO-2026-7052)
+        ref: 82659413e2203386d0d612d32deb048cecbbff20  # OPA build repo main: merge of its PR 81, OPA 1.23.3 (GHSA-3286-9922-cjp3 and seven more)
         path: './permit-opa'
         token: ${{ steps.permit-opa-token.outputs.token }}
         # Nothing after the clone needs the token; don't leave it in .git/config.
