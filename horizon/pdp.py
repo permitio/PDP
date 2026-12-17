@@ -577,17 +577,20 @@ class PermitPDP:
 
     @staticmethod
     def _configure_inline_opa_config():
-        """Pass OPAL the inline OPA config that decision logs, plugins and bearer auth need.
+        """Pass OPAL the inline OPA config that OPA's config file and bearer auth need.
 
-        OPA reads decision log (upload or console) and plugin settings only from its config file,
-        so the file is written whenever any of them is on. A different ``config_file`` already in
-        the inline config is replaced, with a warning. With none of them on and no bearer token
-        required, the inline config is left as it is.
+        OPA reads decision log (upload or console), plugin and Policy API settings only from its
+        config file, so the file is written whenever any of them is on. OPAL's healthcheck policy
+        needs the file because OPA 1.23.3 and later refuse it through the Policy API unless its
+        package is allowed there. A different ``config_file`` already in the inline config is
+        replaced, with a warning. With none of them on and no bearer token required, the inline
+        config is left as it is.
         """
         config_file_needed = (
             sidecar_config.OPA_DECISION_LOG_ENABLED
             or sidecar_config.OPA_DECISION_LOG_CONSOLE
             or bool(sidecar_config.OPA_PLUGINS)
+            or opal_client_config.OPA_HEALTH_CHECK_POLICY_ENABLED
         )
         if not (config_file_needed or sidecar_config.OPA_BEARER_TOKEN_REQUIRED):
             return
