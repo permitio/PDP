@@ -5,7 +5,7 @@
 #   - cargo audit and cargo deny over main's Cargo.lock;
 #   - Dependabot's alerts, and its queue of open pull requests;
 #   - gitleaks and TruffleHog over the whole git history;
-#   - GitHub's own code scanning and secret scanning alerts;
+#   - GitHub's own code scanning alerts;
 #   - zizmor over the workflows, with its online audits;
 #   - the waivers (check_waiver_parity.py): accepted, expiring within 30 days, or broken.
 #
@@ -33,7 +33,9 @@
 # how each tool waives: .trivyignore.yaml keys on CVE id, so it applies to any tag, while
 # .docker/scout/pdp-v2.vex.json binds every waiver to a product PURL and therefore only to
 # the names it lists. `latest` is a fixed string a static VEX doc can name; release tags
-# rotate with every release and cannot be.
+# rotate with every release and cannot be. Trivy's code scanning categories are named by
+# role (`published-image-latest`, `published-image-release`), not by tag, so a superseded
+# release's alerts close as fixed when the next release's report replaces them (PER-21375).
 #
 # CARGO AUDIT AND DEPENDABOT
 # The `cargo-audit` job checks the crates compiled into the Rust binaries, which the image
@@ -187,11 +189,11 @@ jobs:
           skip-setup-trivy: true
 
       - name: Upload SARIF report
-        if: ${{ !cancelled() }}
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: ${{ !cancelled() && matrix.category != '' }}
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: trivy-${{ matrix.tag }}.sarif
-          category: published-image-${{ matrix.tag }}
+          category: ${{ matrix.category }}
 
       # Writes the REBUILD/SOURCE triage to this job's summary. Exits 2 when the report is
       # missing, empty or unparseable, or has no os-pkgs result (the scan read no OS
@@ -317,11 +319,12 @@ jobs:
         # upload-sarif a missing path fails the step, which would paint this job red for
         # the wrong reason and bury whatever actually went wrong underneath it.
         if: ${{ !cancelled() && hashFiles('scout-latest-report.sarif') != '' }}
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: scout-latest-report.sarif
-          # Distinct from the Trivy categories (`published-image-<tag>`), so the two
-          # scanners' alerts coexist in code scanning instead of overwriting each other.
+          # Distinct from the Trivy categories (`published-image-latest`,
+          # `published-image-release`), so the two scanners' alerts coexist in code
+          # scanning instead of overwriting each other.
           category: published-image-scout-latest
 
       - name: Confirm the scan produced a readable report
@@ -416,7 +419,7 @@ jobs:
       # hook uses, so this watcher and the blocking PR check cannot disagree about how
       # .trivyignore.yaml parses.
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.19'
           enable-cache: false
@@ -481,7 +484,7 @@ jobs:
 
       - name: Install uv
         if: ${{ !cancelled() }}
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.19'
           enable-cache: false
@@ -670,7 +673,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.19'
           enable-cache: false
@@ -704,10 +707,9 @@ jobs:
 
   # ONE message for the whole run, to PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL, with a part
   # per scanner (.github/scripts/security-slack.ts). Each scanner hands over its report as an
-  # artifact; the GitHub code scanning and secret scanning alerts are read here, into
-  # RUNNER_TEMP, because this repository's artifacts and logs are public. Every step runs
-  # whatever ended before it, and the last one posts that the run failed when the message did
-  # not go out.
+  # artifact; the GitHub code scanning alerts are read here, into RUNNER_TEMP, because this
+  # repository's artifacts and logs are public. Every step runs whatever ended before it, and
+  # the last one posts that the run failed when the message did not go out.
   notify:
     name: Notify Slack
     needs:
@@ -742,7 +744,7 @@ jobs:
       - name: Install uv
         if: ${{ always() }}
         continue-on-error: true
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.19'
           enable-cache: false
@@ -800,28 +802,6 @@ jobs:
           REPO: ${{ github.repository }}
         run: bash .github/scripts/fetch_code_scanning_alerts.sh "${RUNNER_TEMP}/code-scanning.json"
 
-      # GITHUB_TOKEN cannot read secret scanning alerts whatever this workflow grants, so a
-      # GitHub App with "Secret scanning alerts: read" on this repository mints the token.
-      # Without its secrets the step fails, and the message says the part was not read.
-      - name: Mint a token that reads secret scanning alerts
-        id: secret-scanning-token
-        if: ${{ always() }}
-        continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.SECURITY_READER_APP_CLIENT_ID }}
-          private-key: ${{ secrets.SECURITY_READER_APP_PRIVATE_KEY }}
-          permission-secret-scanning-alerts: read
-
-      - name: Read the open secret scanning alerts
-        id: secret-scanning
-        if: ${{ always() && steps.secret-scanning-token.outcome == 'success' }}
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ steps.secret-scanning-token.outputs.token }}
-          REPO: ${{ github.repository }}
-        run: bash .github/scripts/fetch_secret_scanning_alerts.sh "${RUNNER_TEMP}/secret-scanning.json"
-
       # How many Dependabot pull requests wait for review, and the oldest one's age. A
       # failure leaves the counts empty and the message says they were not counted.
       - name: Count the Dependabot queue
@@ -862,8 +842,6 @@ jobs:
           ZIZMOR_FILE: reports/zizmor.json
           CODE_SCANNING_OUTCOME: ${{ steps.code-scanning.outcome }}
           CODE_SCANNING_FILE: ${{ runner.temp }}/code-scanning.json
-          SECRET_SCANNING_OUTCOME: ${{ steps.secret-scanning.outcome }}
-          SECRET_SCANNING_FILE: ${{ runner.temp }}/secret-scanning.json
           DEPENDABOT_OPEN: ${{ steps.queue.outputs.open }}
           DEPENDABOT_OLDEST_DAYS: ${{ steps.queue.outputs.oldest_days }}
           PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL:

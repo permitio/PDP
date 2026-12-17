@@ -87,7 +87,7 @@ jobs:
           path: ~/.cache/prek
           key: prek|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml', 'uv.lock') }}
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.19'
           enable-cache: false
@@ -173,7 +173,7 @@ jobs:
       # cache-poisoning surface there. `uv sync --locked` fails if uv.lock and pyproject.toml
       # disagree, and otherwise installs exactly uv.lock.
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.19'
           enable-cache: false
@@ -550,7 +550,7 @@ jobs:
 
       # No uv cache: this workflow also runs on releases.
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.19'
           enable-cache: false
@@ -753,7 +753,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.19'
           enable-cache: false
@@ -1129,7 +1129,7 @@ jobs:
 
       - name: Upload SARIF report
         if: ${{ !cancelled() }}
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: scout-results.sarif
 
@@ -1593,9 +1593,9 @@ jobs:
       # than MIN_RUST_TESTS: tests that stop being built or run leave the run without failing it.
       - name: Run tests
         env:
-          # Every test in the workspace, the two Redis ones included: 284 at the last count. A
-          # change that removes tests on purpose lowers this to the new count.
-          MIN_RUST_TESTS: '284'
+          # Every test in the workspace, the Redis ones and the watchdog doctests included: 354 at
+          # the last count. A change that removes tests on purpose lowers this to the new count.
+          MIN_RUST_TESTS: '354'
         run: |
           cargo test --all --locked --verbose -- --include-ignored 2>&1 \
             | tee "$RUNNER_TEMP/cargo-test.log"

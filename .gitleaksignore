@@ -1,0 +1,42 @@
+# Historical findings of the full-history gitleaks scan (scheduled-security-scan.yml), triaged on
+# 2026-12-16: revoked Permit API keys, test fixtures and false positives. Each line is a
+# fingerprint, commit:file:rule:line, so gitleaks skips only that finding; the same value in
+# any other commit, file or line is still reported. Add a line only for a triaged finding, under
+# the heading that says why it needs no action.
+
+# Permit API keys committed in the past and since revoked: each returned 401 on 2026-12-16.
+231426052776e667d725525254e2386ac9f3513e:helm/values-prod.yaml:permit-api-key:10
+48e22c7e8596e15943c31e034eebfd32b018444f:.github/workflows/test_release.yml:permit-api-key:25
+af8ae759ea03070cd11cf3691fbbb5fa2f0703f7:.github/workflows/test_release.yml:permit-api-key:25
+deede8feebb55849c60e437faa6478239b945e21:.github/workflows/test_release.yml:permit-api-key:24
+e444fa6894da44fa8fd7731c4b3af2fb24d7c8dc:.github/workflows/test_release.yml:permit-api-key:24
+
+# Test fixtures: made-up keys the tests use.
+22b63810cb2d215e619d8c97b50f07b4b4d9c125:horizon/tests/test_config_redaction.py:permit-api-key:31
+22b63810cb2d215e619d8c97b50f07b4b4d9c125:horizon/tests/test_config_redaction.py:permit-api-key:34
+22b63810cb2d215e619d8c97b50f07b4b4d9c125:horizon/tests/test_config_redaction.py:permit-api-key:35
+22b63810cb2d215e619d8c97b50f07b4b4d9c125:horizon/tests/test_facts_opal_redaction.py:permit-api-key:47
+f45ffb0cf0f65ea99d29110e27d7777add6b8c07:horizon/tests/test_api_keys.py:generic-api-key:266
+
+# False positives: the key-derivation salt of an encrypted backup fixture (a salt is not
+# secret, and the fixture was written with a made-up key), and the example pagination token of
+# the OpenID AuthZEN spec, copied into .cursor/rules.
+509fe8eaf992f15374bf2fc2c226792b10b37181:horizon/tests/fixtures/remote_config_backup_pydantic1.json:generic-api-key:1
+40e86b94a0e26c922ece05ce90d42f0f56b17e7d:.cursor/rules/authzen.mdc:generic-api-key:951
+40e86b94a0e26c922ece05ce90d42f0f56b17e7d:.cursor/rules/authzen.mdc:generic-api-key:971
+40e86b94a0e26c922ece05ce90d42f0f56b17e7d:.cursor/rules/authzen.mdc:generic-api-key:1054
+40e86b94a0e26c922ece05ce90d42f0f56b17e7d:.cursor/rules/authzen.mdc:generic-api-key:1071
+40e86b94a0e26c922ece05ce90d42f0f56b17e7d:.cursor/rules/authzen.mdc:generic-api-key:1147
+40e86b94a0e26c922ece05ce90d42f0f56b17e7d:.cursor/rules/authzen.mdc:generic-api-key:1166
+40e86b94a0e26c922ece05ce90d42f0f56b17e7d:.cursor/rules/authzen.mdc:generic-api-key:1408
+40e86b94a0e26c922ece05ce90d42f0f56b17e7d:.cursor/rules/authzen.mdc:generic-api-key:1456
+40e86b94a0e26c922ece05ce90d42f0f56b17e7d:.cursor/rules/authzen.mdc:generic-api-key:1503
+94ef71be917027c8249e402ccce5a2544ba10ef4:.cursor/rules/authzen.mdc:generic-api-key:951
+94ef71be917027c8249e402ccce5a2544ba10ef4:.cursor/rules/authzen.mdc:generic-api-key:971
+94ef71be917027c8249e402ccce5a2544ba10ef4:.cursor/rules/authzen.mdc:generic-api-key:1054
+94ef71be917027c8249e402ccce5a2544ba10ef4:.cursor/rules/authzen.mdc:generic-api-key:1071
+94ef71be917027c8249e402ccce5a2544ba10ef4:.cursor/rules/authzen.mdc:generic-api-key:1147
+94ef71be917027c8249e402ccce5a2544ba10ef4:.cursor/rules/authzen.mdc:generic-api-key:1166
+94ef71be917027c8249e402ccce5a2544ba10ef4:.cursor/rules/authzen.mdc:generic-api-key:1408
+94ef71be917027c8249e402ccce5a2544ba10ef4:.cursor/rules/authzen.mdc:generic-api-key:1456
+94ef71be917027c8249e402ccce5a2544ba10ef4:.cursor/rules/authzen.mdc:generic-api-key:1503

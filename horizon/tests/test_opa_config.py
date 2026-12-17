@@ -3,9 +3,14 @@
 OPA reads decision log and plugin settings only from its config file. The file used to be written
 only with decision logs on, so a PDP with them off never loaded its plugins (permit_graph among
 them) and its ReBAC user permissions came back empty.
+
+OPA 1.23.3 and later refuse Policy API access to package `system` and below. With OPAL's
+healthcheck policy on, the file allows its package, and only that one.
 """
 
+import importlib.util
 import itertools
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +24,10 @@ from opal_client.engine.options import OpaServerOptions
 
 from horizon.config import sidecar_config
 from horizon.enforcer.opa import config_maker
-from horizon.enforcer.opa.config_maker import get_opa_config_file_path
+from horizon.enforcer.opa.config_maker import (
+    OPAL_HEALTHCHECK_POLICY_PACKAGE,
+    get_opa_config_file_path,
+)
 from horizon.pdp import OPA_LOGGER_MODULE, PermitPDP
 
 API_KEY = "test-pdp-api-key"
@@ -35,6 +43,7 @@ class OpaSettings(NamedTuple):
     plugins: dict[str, dict[str, int | bool | str]]
     bearer_required: bool
     console: bool = False
+    opal_healthcheck: bool = False
 
     @property
     def id(self) -> str:
@@ -44,20 +53,21 @@ class OpaSettings(NamedTuple):
                 "plugins" if self.plugins else "no-plugins",
                 "bearer-required" if self.bearer_required else "bearer-optional",
                 "console" if self.console else "no-console",
+                "opal-healthcheck" if self.opal_healthcheck else "no-opal-healthcheck",
             ]
         )
 
 
 ALL_SETTINGS = [
-    OpaSettings(decision_logs, plugins, bearer_required, console)
-    for decision_logs, plugins, bearer_required, console in itertools.product(
-        [True, False], [PLUGINS, {}], [True, False], [True, False]
+    OpaSettings(*combination)
+    for combination in itertools.product(
+        [True, False], [PLUGINS, {}], [True, False], [True, False], [True, False]
     )
 ]
 CONFIG_FILE_SETTINGS = [
     settings
     for settings in ALL_SETTINGS
-    if settings.decision_logs or settings.plugins or settings.console
+    if settings.decision_logs or settings.plugins or settings.console or settings.opal_healthcheck
 ]
 
 
@@ -112,6 +122,9 @@ def _configure(monkeypatch, settings: OpaSettings) -> None:
     monkeypatch.setattr(sidecar_config, "OPA_PLUGINS", settings.plugins)
     monkeypatch.setattr(sidecar_config, "OPA_BEARER_TOKEN_REQUIRED", settings.bearer_required)
     monkeypatch.setattr(sidecar_config, "OPA_DECISION_LOG_CONSOLE", settings.console)
+    monkeypatch.setattr(
+        opal_client_config, "OPA_HEALTH_CHECK_POLICY_ENABLED", settings.opal_healthcheck
+    )
 
 
 def _expected_config(settings: OpaSettings) -> dict[str, Any]:
@@ -140,6 +153,8 @@ def _expected_config(settings: OpaSettings) -> dict[str, Any]:
             plugin_id: plugin_config or None
             for plugin_id, plugin_config in settings.plugins.items()
         }
+    if settings.opal_healthcheck:
+        expected["server"] = {"apis": {"policy": {"allowed_packages": ["system.opal"]}}}
     return expected
 
 
@@ -166,7 +181,7 @@ def test_the_config_file_holds_what_is_enabled(monkeypatch, opa_files, settings:
 
 @pytest.mark.usefixtures("inline_opa_config")
 @pytest.mark.parametrize("settings", CONFIG_FILE_SETTINGS, ids=lambda settings: settings.id)
-def test_opa_gets_the_config_file_when_decision_logs_console_or_plugins_are_on(
+def test_opa_gets_the_config_file_when_decision_logs_console_plugins_or_opal_healthcheck_are_on(
     monkeypatch, opa_files, settings: OpaSettings
 ):
     _configure(monkeypatch, settings)
@@ -246,3 +261,16 @@ def test_the_pdp_config_file_already_in_the_inline_config_is_kept_without_a_warn
 
     assert configured.config_file == str(opa_files.config)
     assert logged_warnings == []
+
+
+def test_the_allowed_package_is_the_one_opal_client_loads_its_healthcheck_policy_into():
+    # opal-client ships the policy and PUTs it through the Policy API; a package renamed upstream
+    # would be refused again while the config still allowed the old one.
+    spec = importlib.util.find_spec("opal_client")
+    assert spec is not None
+    assert spec.origin is not None
+    policy = Path(spec.origin).parent / opal_client_config.OPA_HEALTH_CHECK_POLICY_PATH
+    package = re.search(r"^package\s+(\S+)", policy.read_text(), re.MULTILINE)
+
+    assert package is not None
+    assert package.group(1) == OPAL_HEALTHCHECK_POLICY_PACKAGE

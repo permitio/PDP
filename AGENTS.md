@@ -27,9 +27,9 @@ container runs three processes:
 | `watchdog/` | Rust library crate |
 | `charts/pdp/` | The Helm chart |
 | `Dockerfile`, `Makefile`, `build_opal_bundle.sh` | The image build and the local run targets |
-| `.github/workflows/` | `tests.yml` (CI, also called by the release), `release.yml`, `helm_release.yml`, `workflow-hardening.yml`, the scheduled security scan and the daily sweep of leftover scratch environments (`scratch-env-sweep.yml`) |
+| `.github/workflows/` | `tests.yml` (CI, also called by the release), `release.yml`, `helm_release.yml`, `api_reference.yml` (the API reference on `gh-pages`), `workflow-hardening.yml`, the scheduled security scan and the daily sweep of leftover scratch environments (`scratch-env-sweep.yml`) |
 | `.github/scripts/` | The scripts the workflows call, tested from `horizon/tests/`. The Slack messages are TypeScript (`slack.ts`, `*-slack.ts`), which Node 24 runs as they are, with their tests and golden previews beside them |
-| `docs/` | `releasing.md` and `image-vulnerability-management.md` |
+| `docs/` | `releasing.md`, `image-vulnerability-management.md` and the API reference's Redoc page (`api-reference/redoc/index.html`) |
 | `test_offline_mode/` | A docker-compose end-to-end test of offline mode |
 | `.cursor/rules/` | Cursor rules: `overview.mdc` (architecture), `authzen.mdc` (the AuthZEN spec) and style rules for Python, Horizon and Rust |
 | `.trivyignore.yaml`, `.docker/scout/pdp-v2.vex.json`, `.cargo/audit.toml`, `deny.toml` | Vulnerability waivers |
@@ -87,8 +87,9 @@ PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload --port=7000
 
 - **uv only.** No pip, poetry or hand-written requirements files. Python 3.13 only
   (`requires-python`, `.python-version` and the image's interpreter agree). The one requirements
-  file, `test_offline_mode/requirements.txt`, is generated with hashes by `uv pip compile` for the
-  offline-mode checker image; its header holds the command that regenerates it.
+  file, `test_offline_mode/requirements.txt`, is generated with hashes by `uv pip compile` from
+  `test_offline_mode/requirements.in` for the offline-mode checker image; its header holds the
+  command that regenerates it. Change a version in the `.in` file, never in the `.txt`.
 - **`uv lock` after editing `pyproject.toml`**, and commit both files. CI and the image install
   `uv.lock` as it is, and the `uv.lock matches pyproject.toml` hook fails on a stale lock.
 - **Every cargo command that resolves dependencies takes `--locked`** (`build`, `test`,

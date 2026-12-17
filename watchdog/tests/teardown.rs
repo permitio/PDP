@@ -249,6 +249,7 @@ async fn a_dropped_watchdog_ends_a_crash_loops_delay_at_once() {
             restart_interval: Duration::from_secs(5),
             termination_timeout: Duration::from_secs(5),
             output_handler: Some(handler.clone()),
+            ..Default::default()
         },
     );
     wait_for_starts(&marker, 1).await;
@@ -285,6 +286,7 @@ async fn a_dropped_watchdog_stops_retrying_a_command_that_cannot_spawn() {
             restart_interval: Duration::from_secs(5),
             termination_timeout: Duration::from_secs(5),
             output_handler: Some(handler.clone()),
+            ..Default::default()
         },
     );
     wait_for_starts(&marker, 1).await;

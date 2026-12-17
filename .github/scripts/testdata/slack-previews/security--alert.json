@@ -2,9 +2,9 @@
   "message": "security",
   "case": "alert",
   "channel": "security",
-  "when": "The scan finds HIGH or CRITICAL advisories, a cargo deny error, an open secret, a high CodeQL alert, a High zizmor finding and a broken waiver.",
+  "when": "The scan finds HIGH or CRITICAL advisories, a cargo deny error, a high CodeQL alert, a High zizmor finding and a broken waiver.",
   "payload": {
-    "text": ":rotating_light: Security alert: the security scan of permitio/PDP (main): 3 HIGH/CRITICAL findings; 1 cargo deny error; 3 open secret scanning alerts; 1 code scanning alert at critical, high or error; 1 High zizmor finding; 1 waiver problem; 1 finding below HIGH; 2 other code scanning alerts; 1 zizmor finding below High; 1 accepted waiver.",
+    "text": ":rotating_light: Security alert: the security scan of permitio/PDP (main): 3 HIGH/CRITICAL findings; 1 cargo deny error; 1 code scanning alert at critical, high or error; 1 High zizmor finding; 1 waiver problem; 1 finding below HIGH; 2 other code scanning alerts; 1 zizmor finding below High; 1 accepted waiver.",
     "blocks": [
       {
         "type": "header",
@@ -18,7 +18,7 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "*Security scan*: 3 HIGH/CRITICAL findings; 1 cargo deny error; 3 open secret scanning alerts; 1 code scanning alert at critical, high or error; 1 High zizmor finding; 1 waiver problem; 1 finding below HIGH; 2 other code scanning alerts; 1 zizmor finding below High; 1 accepted waiver."
+          "text": "*Security scan*: 3 HIGH/CRITICAL findings; 1 cargo deny error; 1 code scanning alert at critical, high or error; 1 High zizmor finding; 1 waiver problem; 1 finding below HIGH; 2 other code scanning alerts; 1 zizmor finding below High; 1 accepted waiver."
         }
       },
       {
@@ -90,10 +90,6 @@
           {
             "type": "mrkdwn",
             "text": ":white_check_mark: *TruffleHog* · verified secrets, whole history\nNo verified secret in the history."
-          },
-          {
-            "type": "mrkdwn",
-            "text": ":rotating_light: *GitHub secret scanning* · open alerts\n3 open alerts, 1 active: Slack Incoming Webhook URL and GitHub Personal Access Token.\n<https://github.com/permitio/PDP/security/secret-scanning|Secret scanning> lists each one."
           }
         ]
       },

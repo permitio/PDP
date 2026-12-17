@@ -99,16 +99,16 @@ jobs:
     needs: [check-release, pdp-tests]
     # A release builds only after the gate and the tests both SUCCEEDED; a cancelled, timed-out
     # or skipped gate never lets it through. A PR that touches this workflow or the Dockerfile
-    # builds alone. Fork PRs and Dependabot PRs are skipped: neither gets the secrets that mint
-    # the OPA build repo token.
+    # builds alone, Dependabot's included: its secret store holds the two clone App secrets that
+    # mint the OPA build repo token, the only secrets this job reads, and the scan logs in to
+    # Docker Hub through OIDC. Fork PRs are skipped: they get no secrets.
     if: >-
       ${{ !cancelled()
           && (github.event_name == 'release'
                 && needs.check-release.result == 'success'
                 && needs.pdp-tests.result == 'success'
               || github.event_name == 'pull_request'
-                && github.event.pull_request.head.repo.full_name == github.repository
-                && github.actor != 'dependabot[bot]') }}
+                && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
     # The 0.9.16 build-and-push took 36 minutes (arm64 under QEMU). Bounded so a hang
     # fails the release instead of holding a runner for GitHub's 360-minute default.
@@ -344,7 +344,7 @@ jobs:
       # existing alerts continue in place rather than being orphaned under a new one.
       - name: Upload SARIF report
         if: ${{ !cancelled() }}
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: trivy-release-${{ matrix.arch }}.sarif
           category: published-release-${{ matrix.arch }}
@@ -625,7 +625,7 @@ jobs:
       id-token: write
     steps:
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.PDP_CICD_AWS_ROLE }}
           aws-region: ${{ env.AWS_REGION }}

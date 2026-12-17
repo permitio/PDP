@@ -3,8 +3,8 @@
 # format_security_report.py, for security-slack.ts to word. Fails only when the formatter
 # does: a missing scanner report is an incomplete source in the summary, not an error here.
 #
-# Inputs (environment): MATRIX (the resolve-tags job's `{"tag": [...]}`, empty when that job
-# failed), SUMMARY_FILE (where to write the summary).
+# Inputs (environment): MATRIX (the resolve-tags job's `{"include": [{"tag": ...}]}`, empty
+# when that job failed), SUMMARY_FILE (where to write the summary).
 set -euo pipefail
 
 args=()
@@ -12,7 +12,7 @@ args=()
 # reads as incomplete instead of disappearing from the message.
 while IFS= read -r tag; do
   args+=(--trivy "${tag}=reports/trivy-${tag}.json")
-done < <(printf '%s' "${MATRIX:-}" | jq -r '.tag[]?')
+done < <(printf '%s' "${MATRIX:-}" | jq -r '.include[]?.tag')
 
 uv run --no-project --with pyyaml==6.0.3 \
   python "$(dirname "$0")/format_security_report.py" \

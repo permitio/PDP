@@ -4,7 +4,7 @@
   "channel": "security",
   "when": "No part of the scan produced a result, here because the run was cancelled and the alerts could not be read, so the alert says the run failed and links it.",
   "payload": {
-    "text": ":rotating_light: Security alert: the security scan of permitio/PDP (main) failed: a resolve-tags job that failed; a Docker Scout job that was cancelled; a Python audit job that was cancelled; a cargo audit job that was cancelled; a cargo deny job that was cancelled; a Dependabot alerts job that was cancelled; a Dependabot queue that was not counted; a gitleaks scan that did not complete; a TruffleHog scan that did not complete; a GitHub secret scanning report that could not be read; a GitHub code scanning report that could not be read; a zizmor job that was cancelled; a waiver report that could not be read.",
+    "text": ":rotating_light: Security alert: the security scan of permitio/PDP (main) failed: a resolve-tags job that failed; a Docker Scout job that was cancelled; a Python audit job that was cancelled; a cargo audit job that was cancelled; a cargo deny job that was cancelled; a Dependabot alerts job that was cancelled; a Dependabot queue that was not counted; a gitleaks scan that did not complete; a TruffleHog scan that did not complete; a GitHub code scanning report that could not be read; a zizmor job that was cancelled; a waiver report that could not be read.",
     "blocks": [
       {
         "type": "header",
@@ -18,7 +18,7 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "*<https://github.com/permitio/PDP/actions/runs/42|The run> failed: no scan produced a result*, so this run says nothing about the images, the dependencies, the secrets or the code: a resolve-tags job that failed; a Docker Scout job that was cancelled; a Python audit job that was cancelled; a cargo audit job that was cancelled; a cargo deny job that was cancelled; a Dependabot alerts job that was cancelled; a Dependabot queue that was not counted; a gitleaks scan that did not complete; a TruffleHog scan that did not complete; a GitHub secret scanning report that could not be read; a GitHub code scanning report that could not be read; a zizmor job that was cancelled; a waiver report that could not be read."
+          "text": "*<https://github.com/permitio/PDP/actions/runs/42|The run> failed: no scan produced a result*, so this run says nothing about the images, the dependencies, the secrets or the code: a resolve-tags job that failed; a Docker Scout job that was cancelled; a Python audit job that was cancelled; a cargo audit job that was cancelled; a cargo deny job that was cancelled; a Dependabot alerts job that was cancelled; a Dependabot queue that was not counted; a gitleaks scan that did not complete; a TruffleHog scan that did not complete; a GitHub code scanning report that could not be read; a zizmor job that was cancelled; a waiver report that could not be read."
         }
       },
       {
@@ -90,10 +90,6 @@
           {
             "type": "mrkdwn",
             "text": ":x: *TruffleHog* · verified secrets, whole history\nCancelled, so the history was not fully scanned. The run's log says why."
-          },
-          {
-            "type": "mrkdwn",
-            "text": ":x: *GitHub secret scanning* · open alerts\nThe report could not be read: the read of the open secret scanning alerts did not run."
           }
         ]
       },

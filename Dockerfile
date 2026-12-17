@@ -12,7 +12,7 @@ ARG OPA_BUILD=permit
 # Keep this stage free of COPY/ADD. CI caches every layer of it (tests.yml, "Cache
 # the rust_chef stage") in a cache that every ref, forks included, can restore, so
 # nothing from the build context may enter it.
-FROM --platform=$BUILDPLATFORM rust:1.100-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS rust_chef
+FROM --platform=$BUILDPLATFORM rust:1.100-alpine@sha256:b8769b1979dc43609b76fbdedeef1cf9eab05958d18dea18cf8a73e6f50a4ba8 AS rust_chef
 WORKDIR /app
 ENV PKGCONFIG_SYSROOTDIR=/
 RUN apk add --no-cache musl-dev openssl-dev zig pkgconf perl make
@@ -164,9 +164,9 @@ COPY custom* /custom
 #                       sums are https://openpolicyagent.org/downloads/v<version>/opa_linux_<arch>_static.sha256
 ARG OPA_BUILD
 ARG TARGETARCH
-ARG OPA_VERSION=1.20.2
-ARG OPA_SHA256_amd64=69da5179ee403d10fa11bab6cfb4ffb0d23dba5f9b682fa977db772a1da5670f
-ARG OPA_SHA256_arm64=431bed5a365578241ab06c7cc1c7d0cdff8c11dcbc6f12c3488590deb8b8d66d
+ARG OPA_VERSION=1.23.3
+ARG OPA_SHA256_amd64=eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c
+ARG OPA_SHA256_arm64=74ebcc877967025eefbf609436ae620470ddb6a504547d577b717c5610fc85c5
 
 # Fix for ARM64 compatibility issue (#289): Build fully static binary to avoid dynamic linking issues
 # Problem: Dynamic linking creates dependencies on system libc (glibc), but Alpine Linux uses musl libc
@@ -306,7 +306,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # uv installs the locked Python dependencies in the main stage below. It is mounted from this
 # stage for that one RUN, never copied, so it does not ship. Digest-pinned, and bumped by the
 # same Dependabot `docker` entry as the other base images.
-FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.16@sha256:492bbd8e3e2c99944a4c1d7b27710e89394d969552b744997797029223094c09 AS uv
 
 FROM python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2 AS main
 
@@ -393,12 +393,23 @@ COPY kong_routes.json /config/kong_routes.json
 # ddtrace<4 cap (PER-17853) - and `--no-deps` installs exactly that set. `--compile-bytecode`
 # precompiles .pyc as pip did: the runtime user cannot write to site-packages, so without it
 # every start would recompile. Nothing here resolves: a dependency only changes when uv.lock
-# does.
+# does. `--link-mode=copy`: the uv cache is a cache mount on another filesystem, where uv cannot
+# hardlink and would warn before copying anyway.
+#
+# pip and setuptools (locked for opal-client and opal-common, which never import it) are removed
+# after the install. The base image has no wheel to remove since Python 3.12.
 #
 # check_aiofiles_override.py and check_trust_store.py are bind-mounted, so they never ship,
-# and run last: the first fails the build if opal-client leaves the version it expects or the real
-# backup_store() stops working here, the second if certifi's bundle or the system trust store
-# (from the apk layer above) still trusts the compromised eMudhra roots (PER-17672).
+# and run after the install: the first fails the build if opal-client leaves the version it
+# expects or the real backup_store() stops working here, the second if certifi's bundle or the
+# system trust store (from the apk layer above) still trusts the compromised eMudhra roots
+# (PER-17672).
+#
+# uv leaves an empty /tmp/uv-<hash>.lock (its lock on the environment it installs into) that
+# would otherwise ship. ddtrace, which opal_client imports, touches an empty file named with 16
+# hex digits in the temp dir on import (ddtrace/internal/ipc.py), so the checks run with TMPDIR
+# set to a directory this step then removes. The last step fails the build if this layer leaves
+# anything in /tmp besides its own bind mounts (PER-17255).
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
     --mount=type=bind,source=pyproject.toml,target=/tmp/project/pyproject.toml \
@@ -408,14 +419,19 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     apk add --no-cache --virtual .build-deps build-base libffi-dev libressl-dev musl-dev zlib-dev && \
     uv export --project /tmp/project --frozen --no-dev --no-emit-project --no-header \
         --output-file /tmp/requirements.lock && \
-    uv pip install --system --require-hashes --no-deps --compile-bytecode \
+    uv pip install --system --require-hashes --no-deps --compile-bytecode --link-mode=copy \
         --requirements /tmp/requirements.lock && \
-    rm /tmp/requirements.lock && \
-    python -m pip uninstall -y pip setuptools wheel && \
+    rm /tmp/requirements.lock && rm -f /tmp/uv-*.lock && \
+    python -m pip uninstall -y --root-user-action=ignore pip setuptools && \
     rm -r "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"])')/ensurepip" && \
     apk del .build-deps && \
-    python /tmp/check_aiofiles_override.py && \
-    python /tmp/check_trust_store.py
+    checks_tmp="$(mktemp -d)" && \
+    TMPDIR="$checks_tmp" python /tmp/check_aiofiles_override.py && \
+    TMPDIR="$checks_tmp" python /tmp/check_trust_store.py && \
+    rm -r "$checks_tmp" && \
+    left="$(find /tmp -mindepth 1 -maxdepth 1 ! -name project \
+        ! -name check_aiofiles_override.py ! -name check_trust_store.py)" && \
+    { [ -z "$left" ] || { echo "the dependency layer left files in /tmp: $left" >&2; exit 1; }; }
 
 USER permit
 
@@ -448,7 +464,10 @@ ENV PDP_VERSION_FILE_PATH="/app/permit_pdp_version"
 # and it is here as a safety measure on purpose.
 ENV OPAL_AUTH_PUBLIC_KEY="ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDe2iQ+/E01P2W5/EZwD5NpRiSQ8/r/k18pFnym+vWCSNMWpd9UVpgOUWfA9CAX4oEo5G6RfVVId/epPH/qVSL87uh5PakkLZ3E+PWVnYtbzuFPs/lHZ9HhSqNtOQ3WcPDTcY/ST2jyib2z0sURYDMInSc1jnYKqPQ6YuREdoaNdPHwaTFN1tEKhQ1GyyhL5EDK97qU1ejvcYjpGm+EeE2sjauHYn2iVXa2UA9fC+FAKUwKqNcwRTf3VBLQTE6EHGWbxVzXv1Feo8lPZgL7Yu/UPgp7ivCZhZCROGDdagAfK9sveYjkKiWCLNUSpado/E5Vb+/1EVdAYj6fCzk45AdQzA9vwZefP0sVg7EuZ8VQvlz7cU9m+XYIeWqduN4Qodu87rtBYtSEAsru/8YDCXBDWlLJfuZb0p/klbte3TayKnQNSWD+tNYSJHrtA/3ZewP+tGDmtgLeB38NLy1xEsgd31v6ISOSCTHNS8ku9yWQXttv0/xRnuITr8a3TCLuqtUrNOhCx+nKLmYF2cyjYeQjOWWpn/Z6VkZvOa35jhG1ETI8IwE+t5zXqrf2s505mh18LwA1DhC8L/wHk8ZG7bnUe56QwxEo32myUBN8nHdu7XmPCVP8MWQNLh406QRAysishWhXVs/+0PbgfBJ/FxKP8BXW9zqzeIG+7b/yk8tRHQ=="
 
-# We ignore this callback because we are sunsetting this feature in favor of the new inline OPA data updater
+# Drop the control plane's ReBAC cache_rebuild callback: the permit_graph OPA plugin keeps OPA's
+# ReBAC cache current without it. horizon keeps the callback anyway when PDP_OPA_PLUGINS leaves
+# permit_graph off (not listed, or "enabled": false), because then nothing else fills that cache
+# and every ReBAC check is denied.
 ENV PDP_IGNORE_DEFAULT_DATA_UPDATE_CALLBACKS_URLS='["http://localhost:8181/v1/data/permit/rebac/cache_rebuild"]'
 # We need to set v0_compatible to true to make sure the PDP works with the OPA v0
 # syntax.

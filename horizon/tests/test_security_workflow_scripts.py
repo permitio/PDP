@@ -109,21 +109,28 @@ exit {gh_rc}""",
     return _run("resolve_scan_tags.sh", cwd=tmp_path, env=env), env
 
 
-def _matrix(env: dict[str, str]) -> list[str]:
+def _matrix(env: dict[str, str]) -> list[dict[str, str]]:
     matrix = json.loads(_outputs(env)["matrix"])
     assert isinstance(matrix, dict)
-    assert list(matrix) == ["tag"]
-    tags = matrix["tag"]
-    assert isinstance(tags, list)
-    assert all(isinstance(tag, str) for tag in tags)
-    return [str(tag) for tag in tags]
+    assert list(matrix) == ["include"]
+    entries = matrix["include"]
+    assert isinstance(entries, list)
+    for entry in entries:
+        assert isinstance(entry, dict)
+        assert sorted(entry) == ["category", "tag"]
+        assert all(isinstance(value, str) for value in entry.values())
+    return [{"tag": entry["tag"], "category": entry["category"]} for entry in entries]
+
+
+def _tags(env: dict[str, str]) -> list[str]:
+    return [entry["tag"] for entry in _matrix(env)]
 
 
 def test_scheduled_scan_covers_latest_and_the_newest_release(tmp_path: Path) -> None:
     """On the schedule: `latest` plus the newest release that is not a draft or a prerelease."""
     result, env = _resolve(tmp_path, "")
     assert result.returncode == 0, result.stderr
-    assert _matrix(env) == ["0.9.17", "latest"]
+    assert _tags(env) == ["0.9.17", "latest"]
     gh_args = (tmp_path / "gh-args").read_text(encoding="utf-8").splitlines()
     assert {"--exclude-drafts", "--exclude-pre-releases"} <= set(gh_args)
 
@@ -132,14 +139,14 @@ def test_scheduled_scan_covers_latest_before_the_first_release(tmp_path: Path) -
     """No release yet leaves `latest` alone, not an empty tag."""
     result, env = _resolve(tmp_path, "", newest="")
     assert result.returncode == 0, result.stderr
-    assert _matrix(env) == ["latest"]
+    assert _tags(env) == ["latest"]
 
 
 def test_dispatched_tags_are_scanned_once_each(tmp_path: Path) -> None:
     """workflow_dispatch tags replace the default, deduplicated, without asking GitHub."""
     result, env = _resolve(tmp_path, "latest 0.9.16 latest")
     assert result.returncode == 0, result.stderr
-    assert _matrix(env) == ["0.9.16", "latest"]
+    assert _tags(env) == ["0.9.16", "latest"]
     assert not (tmp_path / "gh-args").exists()
 
 
@@ -148,7 +155,27 @@ def test_dispatched_tags_are_never_glob_expanded(tmp_path: Path) -> None:
     (tmp_path / "secret-file").write_text("", encoding="utf-8")
     result, env = _resolve(tmp_path, "*")
     assert result.returncode == 0, result.stderr
-    assert _matrix(env) == ["*"]
+    assert _tags(env) == ["*"]
+
+
+def test_scheduled_scan_uploads_each_tag_under_its_role(tmp_path: Path) -> None:
+    """Categories name the role, so the next release's upload replaces this one's alerts."""
+    result, env = _resolve(tmp_path, "")
+    assert result.returncode == 0, result.stderr
+    assert _matrix(env) == [
+        {"tag": "0.9.17", "category": "published-image-release"},
+        {"tag": "latest", "category": "published-image-latest"},
+    ]
+
+
+def test_a_dispatched_release_tag_uploads_nothing(tmp_path: Path) -> None:
+    """Only the schedule knows the newest release, so any other tag has no category to replace."""
+    result, env = _resolve(tmp_path, "latest 0.9.16")
+    assert result.returncode == 0, result.stderr
+    assert _matrix(env) == [
+        {"tag": "0.9.16", "category": ""},
+        {"tag": "latest", "category": "published-image-latest"},
+    ]
 
 
 def test_tag_resolution_fails_when_the_release_list_cannot_be_read(tmp_path: Path) -> None:
@@ -256,6 +283,16 @@ CLEAN_REPORTS: Mapping[str, object] = {
 }
 
 
+TWO_TAGS = json.dumps(
+    {
+        "include": [
+            {"tag": "0.9.17", "category": "published-image-release"},
+            {"tag": "latest", "category": "published-image-latest"},
+        ]
+    }
+)
+
+
 def _summarise(
     tmp_path: Path, matrix: str, *, reports: Mapping[str, object] | None = None, uv_rc: int = 0
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
@@ -280,7 +317,7 @@ def _sources(summary: Path) -> list[tuple[str, str, bool]]:
 
 def test_summary_of_clean_scans_has_every_source_complete(tmp_path: Path) -> None:
     """Every report the workflow uploads is passed to the formatter, under its scope."""
-    result, summary = _summarise(tmp_path, '{"tag":["0.9.17","latest"]}', reports=CLEAN_REPORTS)
+    result, summary = _summarise(tmp_path, TWO_TAGS, reports=CLEAN_REPORTS)
     assert result.returncode == 0, result.stderr
     assert _sources(summary) == [
         ("trivy", "pdp-v2:0.9.17", True),
@@ -298,7 +335,7 @@ def test_summary_of_clean_scans_has_every_source_complete(tmp_path: Path) -> Non
 def test_a_tag_that_uploaded_no_report_reads_as_incomplete(tmp_path: Path) -> None:
     """Every tag in the matrix is passed on, so a missing leg is reported, never dropped."""
     reports = {k: v for k, v in CLEAN_REPORTS.items() if k != "trivy-0.9.17.json"}
-    result, summary = _summarise(tmp_path, '{"tag":["0.9.17","latest"]}', reports=reports)
+    result, summary = _summarise(tmp_path, TWO_TAGS, reports=reports)
     assert result.returncode == 0, result.stderr
     assert ("trivy", "pdp-v2:0.9.17", False) in _sources(summary)
 
@@ -319,7 +356,7 @@ def test_summary_fails_when_the_formatter_fails(tmp_path: Path) -> None:
     assert not summary.exists()
 
 
-# --- scheduled-security-scan.yml: the GitHub alert fetchers ---------------------------------------
+# --- scheduled-security-scan.yml: fetch_code_scanning_alerts.sh -----------------------------------
 
 
 CODE_SCANNING_PAGES = [
@@ -341,18 +378,6 @@ CODE_SCANNING_PAGES = [
             "html_url": f"https://github.com/{REPO}/security/code-scanning/2",
         }
     ],
-]
-SECRET_SCANNING_PAGES = [
-    [
-        {
-            "secret_type": "slack_incoming_webhook_url",
-            "secret_type_display_name": "Slack Incoming Webhook URL",
-            "validity": "active",
-            "html_url": f"https://github.com/{REPO}/security/secret-scanning/3",
-            "secret": "must never be saved",
-        }
-    ],
-    [{"secret_type": "custom_pattern", "html_url": ""}],
 ]
 
 
@@ -406,54 +431,17 @@ def test_code_scanning_alerts_are_read_across_pages_with_their_security_severity
     assert result.stdout == ""
 
 
-def test_secret_scanning_alerts_are_read_without_the_secrets(tmp_path: Path) -> None:
-    """hide_secret=true is asked for, and a secret in the answer is still never saved."""
-    result, gh_args = _alerts(
-        tmp_path, "fetch_secret_scanning_alerts.sh", SECRET_SCANNING_PAGES, "alerts.json"
-    )
-    assert result.returncode == 0, result.stderr
-    saved = (tmp_path / "alerts.json").read_text(encoding="utf-8")
-    assert "must never be saved" not in saved
-    assert json.loads(saved) == {
-        "alerts": [
-            {"type": "Slack Incoming Webhook URL", "validity": "active"},
-            {"type": "custom_pattern", "validity": "unknown"},
-        ]
-    }
-    assert gh_args.read_text(encoding="utf-8").splitlines() == [
-        "api",
-        "--paginate",
-        f"repos/{REPO}/secret-scanning/alerts?state=open&hide_secret=true&per_page=100",
-    ]
-    assert result.stdout == ""
-
-
-@pytest.mark.parametrize(
-    ("script", "cause"),
-    [
-        ("fetch_code_scanning_alerts.sh", "GITHUB_TOKEN lacks 'security-events: read'"),
-        (
-            "fetch_secret_scanning_alerts.sh",
-            "lacks 'Secret scanning alerts: read' on this repository",
-        ),
-    ],
-)
-def test_an_unreadable_alert_api_fails_with_the_likely_cause(
-    tmp_path: Path, script: str, cause: str
-) -> None:
+def test_an_unreadable_code_scanning_api_fails_with_the_likely_cause(tmp_path: Path) -> None:
     """A failed API call fails the step, names the likely cause, and saves nothing."""
-    result, _ = _alerts(tmp_path, script, [], "alerts.json", gh_rc=1)
+    result, _ = _alerts(tmp_path, "fetch_code_scanning_alerts.sh", [], "alerts.json", gh_rc=1)
     assert result.returncode == 1
-    assert cause in result.stderr
+    assert "GITHUB_TOKEN lacks 'security-events: read'" in result.stderr
     assert not (tmp_path / "alerts.json").exists()
 
 
-@pytest.mark.parametrize(
-    "script", ["fetch_code_scanning_alerts.sh", "fetch_secret_scanning_alerts.sh"]
-)
-def test_fetching_github_alerts_needs_an_output_file(tmp_path: Path, script: str) -> None:
+def test_fetching_code_scanning_alerts_needs_an_output_file(tmp_path: Path) -> None:
     """Called without its argument it stops before reaching GitHub."""
-    result, gh_args = _alerts(tmp_path, script, [])
+    result, gh_args = _alerts(tmp_path, "fetch_code_scanning_alerts.sh", [])
     assert result.returncode != 0
-    assert f"usage: {script} <output file>" in result.stderr
+    assert "usage: fetch_code_scanning_alerts.sh <output file>" in result.stderr
     assert not gh_args.exists()

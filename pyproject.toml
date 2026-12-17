@@ -25,7 +25,11 @@ dependencies = [
     # opal-common/opal-client 0.10 are pydantic 2 (their floor is 2.9.0). PER-16197.
     "pydantic[email]>=2.9.0,<3",
     "requests>=2.32.4,<3",
-    "urllib3>=2.8.0,<3",
+    # The floor clears CVE-2026-141412 (proxy headers disclosed through tunnels on low-level
+    # redirects), CVE-2026-141413 (multi-member gzip streaming repeats data), CVE-2026-141414
+    # (negative chunk sizes in chunked responses) and CVE-2026-141415 (brotlicffi streaming
+    # loop), all fixed in 2.8.1: `uv lock` can never go back to a version below it.
+    "urllib3>=2.8.1,<3",
     "gunicorn>=23.0.0,<27",
     "tenacity>=8.0.1,<9",
     "typer>=0.27.2,<1",
@@ -46,7 +50,7 @@ dependencies = [
     # dns.name.from_wire_parser), fixed in 2.9.0 (PER-17853), and CVE-2026-128089 (uncontrolled
     # resource consumption), fixed in 2.9.2 (PER-19768).
     "dnspython>=2.9.2",
-    "scalar-fastapi==1.8.2",
+    "scalar-fastapi==1.13.2",
     "httpx>=0.27.0,<1",
     # TODO: switch regex matching to google-re2 once it builds on Alpine (C++ library issues).
     "protobuf>=7.36.2", # floor clears CVE-2026-0994
@@ -61,10 +65,13 @@ dependencies = [
     # four of them used to be waived. PER-16197.
     "starlette>=1.3.1,<2",
     # Pinned exactly because nothing else bounds it (OPAL allows >=10.3) and it sits on the OPAL
-    # pub/sub path: during #329 a rebuild would have taken a new major hours after validation. 17.0
-    # is the version pdp-tester validated. Bump it deliberately and watch pdp-tester's run on main
-    # after the merge (it skips PRs) - a lock refresh must not pick a major on its own. PER-15358.
-    "websockets==17.0",
+    # pub/sub path: during #329 a rebuild would have taken a new major hours after validation.
+    # Bump it deliberately and watch pdp-tester's run on main after the merge (it skips PRs) - a
+    # lock refresh must not pick a major on its own. PER-15358. 17.4 (from 17.0) clears
+    # GHSA-6m5v-9gmr-5665: recv() now rejects a message split into more than 4096 fragments
+    # (WEBSOCKETS_MAX_FRAGMENTS), where earlier versions buffered empty fragments without a
+    # bound. 17.1 to 17.4 list no backward-incompatible changes.
+    "websockets==17.4",
     # OPAL's pub/sub transport. horizon/facts/update_subscriber.py imports exception classes from
     # both, to tell a facts update the PDP could not publish from a bug, so they are declared here
     # rather than left to opal-client. OPAL 0.10 only bounds them (<2 and <1); pinned exactly at
@@ -93,7 +100,7 @@ dependencies = [
 # Every tool is pinned exactly, so the lock cannot move one on its own; bump them deliberately.
 dev = [
     "pytest==9.2.0",
-    "pytest-asyncio==1.4.0",
+    "pytest-asyncio==1.5.0",
     # Provides @pytest.mark.timeout and the `timeout` setting below; strict = true rejects both
     # without it.
     "pytest-timeout==2.4.0",
@@ -105,7 +112,7 @@ dev = [
     "PyYAML==6.0.3",
     # Runs .pre-commit-config.yaml (`uv run --locked prek run`); keep it at that file's
     # minimum_prek_version or above.
-    "prek==0.5.12",
+    "prek==0.6.1",
     # Here, unlike ruff, because it types third-party imports from the project's .venv; the
     # `ty-check` hook runs it with `uv run`. Pinned exactly: every ty release adds checks, so a
     # lock refresh must not turn the required `pre-commit` check red on its own. Dependabot
@@ -124,6 +131,9 @@ required-version = ">=0.12.19"
 # than that takes a per-package bypass, removed once the release is 7 days old:
 # exclude-newer-package = { "<package>" = "<a timestamp after the fix was uploaded>" }
 exclude-newer = "7 days"
+# urllib3 2.8.1 (uploaded 2026-12-15T06:58Z) fixes CVE-2026-141412 to -141415, three of them
+# HIGH; the release gates fail without it (PER-21353). Remove after 2026-12-22.
+exclude-newer-package = { "urllib3" = "2026-12-15T07:00:00Z" }
 # opal-client 0.10.0rc2 (like 0.10.0rc1 and 0.9.6) caps aiofiles<1, which admits only 0.8.0 (Nov 2021). Its tempfile shim
 # raises AttributeError on CPython >= 3.12, so OPAL's offline-mode backup_store() silently stops
 # updating the backup. 24.1.0 is the first release tested on 3.13 (23.2.0, the first with the

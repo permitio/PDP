@@ -4,8 +4,9 @@ A release publishes the `permitio/pdp-v2` image to Docker Hub and, for a stable 
 the PDP fleet that Permit runs. The Helm chart in `charts/pdp` is released separately, after the
 image, from a version bump in `charts/pdp/Chart.yaml`. Only maintainers cut releases.
 
-This guide matches `.github/workflows/release.yml` and `.github/workflows/helm_release.yml`. When
-either workflow changes, change this guide in the same pull request.
+This guide matches `.github/workflows/release.yml`, `.github/workflows/helm_release.yml` and
+`.github/workflows/api_reference.yml`. When any of them changes, change this guide in the same
+pull request.
 
 ## The release in one picture
 
@@ -96,6 +97,25 @@ A chart-only change, with no new PDP release, takes the same path: raise `versio
 `appVersion` alone. A change to `Chart.yaml` that does not raise `version` releases nothing, because
 chart-releaser skips versions that already exist.
 
+## The API reference
+
+Publishing a release also starts `Publish API Reference` (`api_reference.yml`), beside
+`release.yml` and without waiting for it. It needs no approval.
+
+- `build` runs the same gate as `check-release` (`check_release_tag.sh`), then builds the PDP's
+  FastAPI app from the release commit with that commit's `uv.lock`, and writes `openapi.json` in
+  the form a running PDP serves. It has a read-only token.
+- `publish`, the only job with a write token, runs none of the release's code. It copies the spec
+  and the Redoc page (`docs/api-reference/redoc/index.html`) to `gh-pages` under
+  `api/v<version>/`, and for a stable release also to the root `openapi.json` and `redoc/`. It
+  fails if anything else on the branch changed, so the Helm chart repo there (`index.yaml`,
+  `README.md`, and a `CNAME` file if Pages has a custom domain) is never touched. When
+  chart-releaser pushed to `gh-pages` in the meantime, it rebases over that push and tries again.
+
+A failure here does not affect the image. To re-publish or backfill a release, run the workflow
+from `main` with the tag, and tick `update-latest` to also replace the root copy. A run from
+another branch builds the spec and skips `publish`.
+
 ## When a job fails
 
 Nothing reaches Docker Hub before `publish-pdp-release`. Do not reuse a tag after a failed release:
@@ -149,6 +169,7 @@ change them and CI does not check them.
 | `dockerhub-release` | `publish-pdp-release` | Release tags only, approval by the R&D team, no admin bypass. Docker Hub grants the image push to this environment's OIDC subject and to nothing else. |
 | `production` | `update-pdp-api-ecs-service` | Release tags only, no reviewers. The job reads the `PDP_CICD_AWS_ROLE` secret, and the AWS role trusts this environment's OIDC subject. |
 | `helm-release` | `helm-release` in `helm_release.yml` | `main` only, approval by the R&D team, no admin bypass. |
+| `github-pages` | GitHub's own Pages build, started by each push to `gh-pages` | Pages deploys from the `gh-pages` branch; the environment allows that branch only. Serves the Helm chart repo and the API reference. |
 
 The names of the other secrets and variables a release reads (the OPA source access, the Docker Hub
 OIDC connection) are in `release.yml` and `tests.yml`. The release tests' `pdp-tester` and
