@@ -164,9 +164,9 @@ COPY custom* /custom
 #                       sums are https://openpolicyagent.org/downloads/v<version>/opa_linux_<arch>_static.sha256
 ARG OPA_BUILD
 ARG TARGETARCH
-ARG OPA_VERSION=1.23.2
-ARG OPA_SHA256_amd64=287fd4055e516c612d6beaf04d29413cdea2c3bcbac57d8e0b385f83ec025c5b
-ARG OPA_SHA256_arm64=180f52928b6463ea98c00888bcc2b099cfe2a0bbe1ba167d30c3fe9a1ea050cb
+ARG OPA_VERSION=1.23.3
+ARG OPA_SHA256_amd64=eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c
+ARG OPA_SHA256_arm64=74ebcc877967025eefbf609436ae620470ddb6a504547d577b717c5610fc85c5
 
 # Fix for ARM64 compatibility issue (#289): Build fully static binary to avoid dynamic linking issues
 # Problem: Dynamic linking creates dependencies on system libc (glibc), but Alpine Linux uses musl libc
