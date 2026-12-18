@@ -1,5 +1,3 @@
-import os
-import tempfile
 from pathlib import Path
 from typing import Any, cast
 
@@ -8,6 +6,7 @@ from opal_common.logger import logger
 from tenacity import retry, retry_if_not_exception_type, stop, wait
 
 from horizon.config import MOCK_API_KEY, ApiKeyLevel, sidecar_config
+from horizon.startup.atomic_file import write_owner_only_file_atomically
 from horizon.startup.blocking_request import BlockingRequest
 from horizon.startup.exceptions import ApiKeyError, NoRetryError
 from horizon.system.consts import GUNICORN_EXIT_APP
@@ -158,24 +157,6 @@ def get_env_api_key() -> str:
     return _env_api_key
 
 
-def _write_owner_only_file_atomically(path: Path, content: str) -> None:
-    """Write ``content`` to ``path`` with mode 0600, so that ``path`` never holds part of it.
-
-    The content goes to a new file beside ``path`` whose name is unique to this writer, which is
-    then renamed over ``path``. Workers writing at the same time each use their own file.
-    """
-    data = content.encode()
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as tmp_file:
-            tmp_file.write(data)
-        tmp_path.replace(path)
-    except OSError:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
 def hand_off_env_api_key() -> None:
     """Write the environment API key to PDP_API_KEY_HANDOFF_FILE, when the PDP front server set it.
 
@@ -204,7 +185,7 @@ def hand_off_env_api_key() -> None:
         )
         raise SystemExit(GUNICORN_EXIT_APP)
     try:
-        _write_owner_only_file_atomically(Path(path), env_api_key)
+        write_owner_only_file_atomically(Path(path), env_api_key)
     except OSError as e:
         logger.error(
             (
