@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import requests
 from opal_common.logger import logger
-from tenacity import stop
+from tenacity import stop, wait
 
 from horizon import pdp
 from horizon.config import MOCK_API_KEY, ApiKeyLevel, sidecar_config
@@ -25,6 +25,7 @@ from horizon.system.consts import GUNICORN_EXIT_APP
 
 BACKEND = "https://control.plane"
 SCOPE_URL = f"{BACKEND}/v2/api-key/scope"
+DEFAULT_RETRY_CONFIG = api_keys.DEFAULT_RETRY_CONFIG
 # One attempt, so an error path fails at once instead of after ten backed-off retries.
 ONE_ATTEMPT = {"stop": stop.stop_after_attempt(1), "reraise": True}
 
@@ -52,6 +53,8 @@ class FakeControlPlane:
         answer = self.answers.get((url, token))
         if isinstance(answer, Exception):
             raise answer
+        if isinstance(answer, FakeResponse):
+            return answer
         if answer is None:
             return FakeResponse(HTTPStatus.UNAUTHORIZED, {"detail": "Unauthorized"})
         return FakeResponse(HTTPStatus.OK, answer)
@@ -276,6 +279,49 @@ def test_a_rejected_key_exits_the_worker_and_logs_the_url_and_the_401(keys, cont
     assert "InvalidPDPTokenError" in failure
     assert env_key_url in failure
     assert "401" in failure
+
+
+@pytest.mark.parametrize(
+    ("status_code", "attempts"),
+    [
+        pytest.param(HTTPStatus.FORBIDDEN, 1, id="403"),
+        pytest.param(HTTPStatus.NOT_FOUND, 1, id="404"),
+        pytest.param(HTTPStatus.TOO_MANY_REQUESTS, 10, id="429"),
+        pytest.param(HTTPStatus.SERVICE_UNAVAILABLE, 10, id="503"),
+    ],
+)
+def test_an_error_answer_exits_the_worker_and_only_a_passing_one_is_retried(
+    keys, control_plane, logged, monkeypatch, *, status_code, attempts
+):
+    """A wrong PDP_ACTIVE_ENV is reported at once; an overloaded control plane gets ten attempts."""
+    keys(ORG_API_KEY="org-key", ACTIVE_PROJECT="proj", ACTIVE_ENV="env")
+    monkeypatch.setattr(
+        api_keys, "DEFAULT_RETRY_CONFIG", {**DEFAULT_RETRY_CONFIG, "wait": wait.wait_none()}
+    )
+    env_key_url = f"{sidecar_config.CONTROL_PLANE}/v2/api-key/proj/env"
+    control_plane.answers[env_key_url, "org-key"] = FakeResponse(
+        status_code, {"detail": "the-error-body", "secret": "not-a-secret"}
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        api_keys.get_env_api_key()
+
+    assert exc_info.value.code == GUNICORN_EXIT_APP
+    assert control_plane.requests == [(env_key_url, "org-key")] * attempts
+    assert any(f"{env_key_url} returned HTTP {status_code}" in line for line in logged)
+    assert not [line for line in logged if "the-error-body" in line]
+
+
+def test_an_error_answer_for_the_scope_is_not_taken_for_the_scope(keys, control_plane, logged):
+    keys(PROJECT_API_KEY="project-key", ACTIVE_ENV="env")
+    control_plane.answers[SCOPE_URL, "project-key"] = FakeResponse(
+        HTTPStatus.FORBIDDEN, {"project_id": "not-the-project"}
+    )
+
+    with pytest.raises(ApiKeyError, match="returned no project_id"):
+        env_api_key()
+    assert control_plane.requests == [(SCOPE_URL, "project-key")]
+    assert any(f"{SCOPE_URL} returned HTTP 403 Forbidden" in line for line in logged)
 
 
 # ----------------------------------------------------------------- hand-off to the front server

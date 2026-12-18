@@ -3,16 +3,29 @@ from typing import Any, cast
 
 import requests
 from opal_common.logger import logger
-from tenacity import retry, retry_if_not_exception_type, stop, wait
+from tenacity import retry, retry_if_exception, stop, wait
 
 from horizon.config import MOCK_API_KEY, ApiKeyLevel, sidecar_config
 from horizon.startup.atomic_file import write_owner_only_file_atomically
 from horizon.startup.blocking_request import BlockingRequest
-from horizon.startup.exceptions import ApiKeyError, NoRetryError
+from horizon.startup.exceptions import ApiKeyError, ControlPlaneResponseError, NoRetryError
 from horizon.system.consts import GUNICORN_EXIT_APP
 
+
+def _is_worth_retrying(error: BaseException) -> bool:
+    """Whether an API key request that failed with ``error`` may succeed when sent again.
+
+    A rejected request, such as the 404 for a wrong PDP_ACTIVE_ENV, is not: it fails at once, so
+    its error is logged right away and not after ten attempts.
+    """
+    if isinstance(error, ControlPlaneResponseError):
+        return not error.is_rejected_request
+    # Not a Ctrl-C or an exit, which are no errors of the request.
+    return isinstance(error, Exception) and not isinstance(error, NoRetryError)
+
+
 DEFAULT_RETRY_CONFIG: dict[str, Any] = {
-    "retry": retry_if_not_exception_type(NoRetryError),
+    "retry": retry_if_exception(_is_worth_retrying),
     "wait": wait.wait_random_exponential(max=10),
     "stop": stop.stop_after_attempt(10),
     "reraise": True,

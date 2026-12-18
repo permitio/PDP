@@ -22,18 +22,22 @@ import pytest
 from opal_common.logger import logger
 from tenacity import wait
 
+from horizon import pdp
 from horizon.config import sidecar_config
 from horizon.startup import api_keys, remote_config
 from horizon.startup.atomic_file import STALE_AFTER_SECONDS, write_owner_only_file_atomically
+from horizon.startup.exceptions import InvalidPDPTokenError
 from horizon.startup.offline_mode import OfflineModeManager
 from horizon.startup.remote_config import RemoteConfigFetcher, get_remote_config
 from horizon.startup.schemas import RemoteConfig
 from horizon.state import PersistentStateHandler
+from horizon.system.consts import GUNICORN_EXIT_APP
 
 ENV_API_KEY = "fake-env-api-key-0123456789"
 CLIENT_TOKEN = "fake-opal-client-token-0123456789"
 # In every error body, so that a logged body shows.
 BODY_MARKER = "text-of-the-error-body"
+MAX_ATTEMPTS = 6
 
 CONFIG = {
     "opal_common": {"AUTH_PUBLIC_KEY": "fake-public-key"},
@@ -60,6 +64,33 @@ class Answer:
 
 
 OK = Answer.of_json(HTTPStatus.OK, CONFIG)
+UNUSABLE_ANSWERS = [
+    pytest.param(Answer.of_json(status, {"detail": BODY_MARKER}), id=str(status))
+    for status in (402, 403, 404, 408, 429, 500, 502, 503, 504, 599)
+] + [
+    pytest.param(Answer(404, HTML_PAGE), id="404-html"),
+    pytest.param(Answer(502, HTML_PAGE), id="502-html"),
+    # A whole config does not make an error status a success.
+    pytest.param(Answer(503, OK.body), id="503-with-a-config"),
+    pytest.param(Answer(304, ""), id="304"),
+    pytest.param(Answer(204, ""), id="204"),
+    pytest.param(Answer(200, HTML_PAGE), id="200-html"),
+    pytest.param(Answer(200, ""), id="200-empty-body"),
+    pytest.param(Answer(200, OK.body[: len(OK.body) // 2]), id="200-truncated"),
+    pytest.param(Answer(200, "{}"), id="200-empty-object"),
+    pytest.param(Answer(200, "null"), id="200-null"),
+    pytest.param(Answer.of_json(200, [BODY_MARKER]), id="200-list"),
+    pytest.param(Answer.of_json(200, {"detail": BODY_MARKER}), id="200-error-object"),
+    pytest.param(Answer.of_json(200, {**CONFIG, "context": {}}), id="200-no-context"),
+    pytest.param(Answer.of_json(200, {**CONFIG, "opal_client": {}}), id="200-no-opal-client"),
+    pytest.param(
+        Answer.of_json(200, {**CONFIG, "opal_client": {"CLIENT_TOKEN": ""}}),
+        id="200-empty-client-token",
+    ),
+    pytest.param(
+        Answer.of_json(200, {**CONFIG, "opal_client": BODY_MARKER}), id="200-invalid-section"
+    ),
+]
 
 
 @dataclass
@@ -161,7 +192,162 @@ def _write_backup(
     return backup_file.read_bytes()
 
 
+def _assert_nothing_secret_is_logged(lines: list[str]) -> None:
+    for secret in (BODY_MARKER, CLIENT_TOKEN, ENV_API_KEY):
+        assert not [line for line in lines if secret in line]
+
+
+# ----------------------------------------------------------------------- answers without a config
+
+
+@pytest.mark.usefixtures("offline_mode")
+@pytest.mark.parametrize("answer", UNUSABLE_ANSWERS)
+def test_offline_mode_starts_from_the_backup_and_keeps_it(
+    control_plane: ControlPlane, backup_file: Path, logged: list[str], answer: Answer
+) -> None:
+    """Any answer without a config is retried, then the backup is used and left as it was."""
+    before = _write_backup(backup_file)
+    control_plane.answers = [answer]
+
+    config = get_remote_config()
+
+    assert config is not None
+    assert config.model_dump() == OLD_CONFIG
+    assert control_plane.requests == MAX_ATTEMPTS
+    assert backup_file.read_bytes() == before
+    _assert_nothing_secret_is_logged(logged)
+
+
+@pytest.mark.usefixtures("offline_mode")
+@pytest.mark.parametrize("answer", UNUSABLE_ANSWERS)
+def test_offline_mode_never_backs_up_an_answer_without_a_config(
+    control_plane: ControlPlane, backup_file: Path, answer: Answer
+) -> None:
+    """With no backup to start from there is no config, and none is made up."""
+    control_plane.answers = [answer]
+
+    assert get_remote_config() is None
+    assert not backup_file.exists()
+
+
+@pytest.mark.parametrize("answer", UNUSABLE_ANSWERS)
+def test_without_offline_mode_there_is_no_config(
+    control_plane: ControlPlane, backup_file: Path, answer: Answer
+) -> None:
+    """A backup an earlier run left is not used, and the PDP does not start on an empty config."""
+    before = _write_backup(backup_file)
+    control_plane.answers = [answer]
+
+    assert get_remote_config() is None
+    assert control_plane.requests == MAX_ATTEMPTS
+    assert backup_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("offline", [True, False], ids=["offline-on", "offline-off"])
+def test_a_refused_connection_uses_the_backup_only_in_offline_mode(
+    backup_file: Path, monkeypatch: pytest.MonkeyPatch, *, offline: bool
+) -> None:
+    """An unreachable control plane is handled as before."""
+    monkeypatch.setattr(sidecar_config, "ENABLE_OFFLINE_MODE", offline)
+    with ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as closed:
+        url = f"http://127.0.0.1:{closed.server_port}"
+    _point_the_pdp_at(url, backup_file, monkeypatch)
+    before = _write_backup(backup_file)
+
+    config = get_remote_config()
+
+    assert (config.model_dump() if config else None) == (OLD_CONFIG if offline else None)
+    assert backup_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("offline", [True, False], ids=["offline-on", "offline-off"])
+def test_a_401_is_an_invalid_key_at_once_whatever_the_backup_holds(
+    control_plane: ControlPlane,
+    backup_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    offline: bool,
+) -> None:
+    """A rejected key is not an outage: the PDP never starts from the backup on one."""
+    monkeypatch.setattr(sidecar_config, "ENABLE_OFFLINE_MODE", offline)
+    before = _write_backup(backup_file)
+    control_plane.answers = [Answer.of_json(HTTPStatus.UNAUTHORIZED, {"detail": BODY_MARKER})]
+
+    with pytest.raises(InvalidPDPTokenError, match="401 Unauthorized"):
+        get_remote_config()
+    assert control_plane.requests == 1
+    assert backup_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("stopped", [KeyboardInterrupt, SystemExit])
+def test_a_stopped_pdp_does_not_keep_fetching(
+    control_plane: ControlPlane, monkeypatch: pytest.MonkeyPatch, stopped: type[BaseException]
+) -> None:
+    """Only errors are retried: a Ctrl-C ends the fetch at once."""
+
+    def interrupted() -> dict[str, Any]:
+        raise stopped
+
+    monkeypatch.setattr(PersistentStateHandler, "build_state_payload_sync", interrupted)
+
+    with pytest.raises(stopped):
+        get_remote_config()
+    assert control_plane.requests == 0
+
+
+@pytest.mark.parametrize(
+    ("status", "line"),
+    [
+        (403, "returned HTTP 403 Forbidden. Check PDP_CONTROL_PLANE"),
+        (404, "returned HTTP 404 Not Found. Check PDP_CONTROL_PLANE"),
+        (503, "returned HTTP 503 Service Unavailable\n"),
+        (599, "returned HTTP 599\n"),
+    ],
+)
+def test_the_log_names_the_status_and_what_to_check(
+    control_plane: ControlPlane, logged: list[str], status: int, line: str
+) -> None:
+    """The last line says why there is no config, and for a 403 or 404 which settings to check."""
+    control_plane.answers = [Answer.of_json(status, {"detail": BODY_MARKER})]
+    get_remote_config()
+    [last] = [entry for entry in logged if entry.startswith("WARNING Failed to get PDP config")]
+    assert line in last
+
+
+@pytest.mark.parametrize("status", [403, 404, 503])
+def test_a_pdp_without_a_config_exits_with_the_app_exit_code(
+    control_plane: ControlPlane, logged: list[str], monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """The exit code is the one a failed connection gives."""
+    control_plane.answers = [Answer.of_json(status, {"detail": BODY_MARKER})]
+    # It removes every loguru handler, this test's included.
+    monkeypatch.setattr(pdp.PermitPDP, "_setup_temp_logger", lambda _self: None)
+    monkeypatch.setattr(PersistentStateHandler, "_instance", None)
+
+    with pytest.raises(SystemExit) as exc_info:
+        pdp.PermitPDP()
+
+    assert exc_info.value.code == GUNICORN_EXIT_APP
+    assert "CRITICAL No cloud configuration found. Exiting.\n" in logged
+
+
 # ------------------------------------------------------------------------------ a fetched config
+
+
+@pytest.mark.usefixtures("offline_mode")
+def test_a_retry_that_gets_a_config_replaces_the_backup(
+    control_plane: ControlPlane, backup_file: Path
+) -> None:
+    """Error answers before the config do not count against it."""
+    _write_backup(backup_file)
+    control_plane.answers = [Answer(502, HTML_PAGE), Answer(200, "{}"), OK]
+
+    config = get_remote_config()
+
+    assert config is not None
+    assert config.model_dump() == CONFIG
+    assert control_plane.requests == 3
+    assert OfflineModeManager(backup_file, ENV_API_KEY).restore_config() == config
 
 
 @pytest.mark.usefixtures("offline_mode", "control_plane")
@@ -174,6 +360,31 @@ def test_the_backup_is_readable_by_its_owner_only(backup_file: Path) -> None:
 
     assert stat.S_IMODE(backup_file.stat().st_mode) == 0o600
     assert list(backup_file.parent.iterdir()) == [backup_file]
+
+
+@pytest.mark.usefixtures("offline_mode")
+def test_the_config_is_fetched_and_backed_up_once(
+    control_plane: ControlPlane, backup_file: Path
+) -> None:
+    """Request handlers call get_remote_config() too, so later calls must not write to disk."""
+    config = get_remote_config()
+    written = backup_file.read_bytes()
+
+    assert get_remote_config() is config
+    assert control_plane.requests == 1
+    # Each backup has its own salt, so a second one would differ.
+    assert backup_file.read_bytes() == written
+
+
+def test_without_offline_mode_nothing_is_backed_up(
+    control_plane: ControlPlane, backup_file: Path
+) -> None:
+    """With offline mode off, the PDP writes nothing to the backup directory."""
+    config = get_remote_config()
+    assert config is not None
+    assert config.model_dump() == CONFIG
+    assert control_plane.requests == 1
+    assert not backup_file.parent.exists()
 
 
 # ------------------------------------------------------------------------------ a damaged backup

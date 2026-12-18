@@ -1,21 +1,29 @@
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, cast
 
 import requests
 from opal_common.logger import logger
 from pydantic import ValidationError
-from tenacity import retry, retry_if_not_exception_type, stop, wait
+from tenacity import retry, retry_if_exception_type, retry_if_not_exception_type, stop, wait
 
 from horizon.config import sidecar_config
 from horizon.startup.api_keys import get_env_api_key
 from horizon.startup.blocking_request import BlockingRequest
-from horizon.startup.exceptions import NoRetryError
+from horizon.startup.exceptions import (
+    ControlPlaneResponseError,
+    IncompleteRemoteConfigError,
+    NoRetryError,
+)
 from horizon.startup.offline_mode import OfflineModeManager
 from horizon.startup.schemas import RemoteConfig
 from horizon.state import PersistentStateHandler
 
+# The statuses a wrong PDP_CONTROL_PLANE or a key of the wrong kind usually gets.
+_WRONG_SETTING = frozenset({HTTPStatus.FORBIDDEN, HTTPStatus.NOT_FOUND})
+
 DEFAULT_RETRY_CONFIG: dict[str, Any] = {
-    "retry": retry_if_not_exception_type(NoRetryError),
+    "retry": retry_if_exception_type(Exception) & retry_if_not_exception_type(NoRetryError),
     "wait": wait.wait_random_exponential(max=5),
     "stop": stop.stop_after_attempt(sidecar_config.CONFIG_FETCH_MAX_RETRIES),
     "reraise": True,
@@ -73,15 +81,30 @@ class RemoteConfigFetcher:
     def fetch_config(self) -> RemoteConfig | None:
         """Fetches the sidecar config by identifying with the sidecar access token.
 
-        if failed to get config from backend, returns None.
+        Only a 2xx answer with a complete config counts. Any other answer but a 401 is retried as
+        a failed connection is, up to CONFIG_FETCH_MAX_RETRIES attempts. That includes a 403 and a
+        404: they usually mean a wrong setting, but a proxy in front of the control plane can send
+        them for a moment, and a PDP that cannot start would otherwise restart, and ask again, at
+        once.
+
+        Returns:
+            The config, or None when no attempt got one.
+
+        Raises:
+            InvalidPDPTokenError: the control plane answered 401, which is not retried.
         """
         logger.info("Fetching PDP config from control plane: {url}", url=self._url)
         fetch_with_retry = retry(**self._retry_config)(self._fetch_config)
         try:
             # retry(**config) is typed Any: the config could hold the function to wrap.
             return cast("RemoteConfig", fetch_with_retry())
-        except requests.RequestException:
-            logger.warning("Failed to get PDP config from control plane")
+        except (requests.RequestException, ValidationError, IncompleteRemoteConfigError) as exc:
+            hint = ""
+            if isinstance(exc, ControlPlaneResponseError) and exc.status_code in _WRONG_SETTING:
+                hint = ". Check PDP_CONTROL_PLANE, and that the API key is an environment's."
+            logger.warning(
+                "Failed to get PDP config from control plane: {exc}{hint}", exc=exc, hint=hint
+            )
             return None
 
     def _fetch_config(self) -> RemoteConfig:
@@ -103,35 +126,50 @@ class RemoteConfigFetcher:
                 url=self._url,
                 payload=PersistentStateHandler.build_state_payload_sync(),
             )
-
-            try:
-                sidecar_config = RemoteConfig(**response)
-                config_context = sidecar_config.model_dump(include={"context"}).get("context", {})
-                logger.info(f"Received remote config with the following context: {config_context}")
-            except ValidationError as exc:
-                logger.error("Got invalid config contents: {exc}", exc=exc)
-                raise
         except requests.RequestException as exc:
             logger.error("Got exception: {exc}", exc=exc)
             raise
-        else:
-            return sidecar_config
+
+        try:
+            remote_config = RemoteConfig(**response)
+        except ValidationError as exc:
+            logger.error("Got invalid config contents: {exc}", exc=exc)
+            raise
+
+        # Every section has a default, so any JSON object parses as a config, `{}` included.
+        required = {
+            "opal_client.CLIENT_TOKEN": bool(remote_config.opal_client.get("CLIENT_TOKEN")),
+            "context": bool(remote_config.context),
+        }
+        missing = [name for name, present in required.items() if not present]
+        if missing:
+            msg = f"the config has no {' and no '.join(missing)}"
+            logger.error("Got an incomplete config: {msg}", msg=msg)
+            raise IncompleteRemoteConfigError(msg)
+
+        logger.info(f"Received remote config with the following context: {remote_config.context}")
+        return remote_config
 
 
 _remote_config: RemoteConfig | None = None
 
 
 def get_remote_config():
+    """The PDP's config, fetched once per process.
+
+    In offline mode a fetched config is backed up, and the backup stands in for one that could not
+    be fetched.
+    """
     global _remote_config  # noqa: PLW0603 - fetched from the control plane once per process
     if _remote_config is None:
-        _remote_config = RemoteConfigFetcher().fetch_config()
-
-    if sidecar_config.ENABLE_OFFLINE_MODE:
-        offline_mode = OfflineModeManager(
-            Path(sidecar_config.OFFLINE_MODE_BACKUP_DIR)
-            / sidecar_config.OFFLINE_MODE_BACKUP_FILENAME,
-            get_env_api_key(),
-        )
-        _remote_config = offline_mode.process_remote_config(_remote_config)
+        remote_config = RemoteConfigFetcher().fetch_config()
+        if sidecar_config.ENABLE_OFFLINE_MODE:
+            offline_mode = OfflineModeManager(
+                Path(sidecar_config.OFFLINE_MODE_BACKUP_DIR)
+                / sidecar_config.OFFLINE_MODE_BACKUP_FILENAME,
+                get_env_api_key(),
+            )
+            remote_config = offline_mode.process_remote_config(remote_config)
+        _remote_config = remote_config
 
     return _remote_config
