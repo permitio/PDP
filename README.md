@@ -35,6 +35,9 @@ configuration:
   and data update as soon as it can connect.
 - The backup needs an environment's API key, the one it was written with. With a project or
   organization key, every start asks the control plane for the environment's key.
+- The policy backup belongs to one environment. A PDP of another one logs that and starts as it does
+  without a backup. Give each environment its own volume.
+- If you upgrade the PDP and change its environment at the same time, start with an empty volume.
 - A damaged backup is logged and counts as missing, and so does one whose import was cut short three
   times in a row. An empty policy or empty data never replaces a backup that has some.
 - When OPA restarts, `/healthy` and `/ready` fail until OPA has the backup, or the whole policy and

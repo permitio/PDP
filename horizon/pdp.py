@@ -400,7 +400,9 @@ class PermitPDP:
             set_process_niceness(sidecar_config.HORIZON_NICENESS)
 
         self._opal = LoadedStoreBackupClient(
-            shard_id=sidecar_config.SHARD_ID, data_topics=self._fix_data_topics()
+            env_id=remote_config.context.get("env_id"),
+            shard_id=sidecar_config.SHARD_ID,
+            data_topics=self._fix_data_topics(),
         )
         self._inject_extra_callbacks()
         # remove default data update callbacks that are not needed and might be managed by the

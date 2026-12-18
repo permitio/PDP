@@ -3,7 +3,7 @@ import json
 from asyncio.subprocess import Process
 from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast, override
+from typing import TYPE_CHECKING, Any, NamedTuple, cast, override
 
 from opal_client.client import OpalClient
 from opal_client.policy_store.base_policy_store_client import PolicyStoreTransactionContextManager
@@ -15,6 +15,7 @@ from horizon.startup.atomic_file import remove_stale_temp_files, write_owner_onl
 if TYPE_CHECKING:
     from opal_client.policy_store.opa_client import OpaClient
 
+_ENV_ID = "env_id"
 
 # How often to look whether OPA is up.
 _POLL_SECONDS = 0.1
@@ -47,11 +48,12 @@ def _sources_of_the_base_data(config: DataSourceConfig, topics: Iterable[str]) -
     return {source for source in sources if source.path == "/"} or sources
 
 
-class _CheckedText:
+class _CheckedBackup:
     """Hands full_import() the text that was checked, once, and does not hold on to it."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, env_id: str | None) -> None:
         self._text = text
+        self.env_id = env_id
 
     async def read(self) -> str:
         text, self._text = self._text, ""
@@ -66,7 +68,11 @@ def _parse_backup(text: str) -> dict[str, Any] | None:
         return None
     if not isinstance(backup, dict):
         return None
-    whole = isinstance(backup.get("policies"), dict) and isinstance(backup.get("data"), dict)
+    whole = (
+        isinstance(backup.get("policies"), dict)
+        and isinstance(backup.get("data"), dict)
+        and isinstance(backup.get(_ENV_ID), str | None)
+    )
     return backup if whole else None
 
 
@@ -81,6 +87,9 @@ class LoadedStoreBackupClient(OpalClient):
 
     An OPA process counts as filled once it has the backup, or the whole policy and the base data
     from the OPAL server. Only what a filled process holds is backed up.
+
+    A backup belongs to one environment, whose ID is in it. full_import() ignores that key, so
+    earlier PDP versions can still import the file.
     """
 
     # The OPA process that the last import was for, and the policy syncs there were when it began.
@@ -89,9 +98,14 @@ class LoadedStoreBackupClient(OpalClient):
     _next_reload: asyncio.Task[None] | None = None
     # How many imports in a row were cut short, because OPA stopped for example.
     _imports_cut_short = 0
+    # The environment recorded in the backup that was imported last.
+    _imported_env_id: str | None = None
 
-    def __init__(self, *, shard_id: str | None = None, data_topics: list[str]) -> None:
-        """Build OPAL's client for a PDP."""
+    def __init__(
+        self, *, env_id: str | None, shard_id: str | None = None, data_topics: list[str]
+    ) -> None:
+        """Build OPAL's client for a PDP of the environment ``env_id``."""
+        self._env_id = env_id
         self._reload_lock = asyncio.Lock()
         # Each source of the base data, and the OPA process that got it last.
         self._base_data: dict[_Source, Process | None] = {}
@@ -176,12 +190,13 @@ class LoadedStoreBackupClient(OpalClient):
         syncs = self._successful_policy_syncs()
         # The policy version of the last process does not apply to this one.
         self._opa_client._policy_version = None  # noqa: SLF001
-        loaded = await self._import_while_running(engine)
+        imported = await self._import_while_running(engine)
         if self._running_engine() is not engine:
             logger.warning("OPA stopped while it was reloaded. Its next process is reloaded again.")
             return
         self._policy_syncs_at_reload = syncs
-        self._backup_loaded = loaded
+        self._backup_loaded = imported is not None
+        self._imported_env_id = None if imported is None else imported.env_id
         self._reloaded_engine = engine
         self._next_reload = asyncio.create_task(self._reload_after(engine))
 
@@ -190,7 +205,7 @@ class LoadedStoreBackupClient(OpalClient):
         await engine.wait()
         await self.load_store_from_backup()
 
-    async def _import_while_running(self, engine: Process) -> bool:
+    async def _import_while_running(self, engine: Process) -> _CheckedBackup | None:
         """Import the backup, but stop when the OPA process does.
 
         The next process gets an import of its own, and nothing that was meant for this one.
@@ -203,55 +218,61 @@ class LoadedStoreBackupClient(OpalClient):
             importing.cancel()
             stopped.cancel()
             await asyncio.gather(importing, stopped, return_exceptions=True)
-        return not importing.cancelled() and importing.result()
+        return None if importing.cancelled() else importing.result()
 
-    async def _import_backup(self, path: Path) -> bool:
+    async def _import_backup(self, path: Path) -> _CheckedBackup | None:
         await asyncio.to_thread(remove_stale_temp_files, path)
         if self._imports_cut_short >= _MAX_IMPORTS_CUT_SHORT:
             return self._reject_backup(
                 path, f"was not imported: its last {self._imports_cut_short} imports were cut short"
             )
-        try:
-            text = await asyncio.to_thread(path.read_text)
-        except FileNotFoundError:
-            logger.warning("There is no policy store backup at {path}", path=path)
-            return False
-        except (OSError, ValueError) as e:
-            return self._reject_backup(path, f"cannot be read ({type(e).__name__})")
-        backup = _parse_backup(text)
-        reason = "is damaged" if backup is None else self._why_unusable(backup)
-        if reason is not None:
-            return self._reject_backup(path, reason)
-        # full_import() parses the text again, and a large backup would be in memory twice.
-        del backup
-        content = _CheckedText(text)
-        del text
-
+        backup = await self._read_backup(path)
+        if backup is None:
+            return None
         logger.info("Importing the policy store backup at {path}", path=path)
         try:
-            await self.policy_store.full_import(content)  # ty: ignore[invalid-argument-type]  # it only calls read()
+            await self.policy_store.full_import(backup)  # ty: ignore[invalid-argument-type]  # it only calls read()
         except asyncio.CancelledError:
             self._imports_cut_short += 1
             raise
         except Exception:  # noqa: BLE001 - the PDP can still sync with the OPAL server
             logger.exception("Failed to import the policy store backup")
-            return False
+            return None
         self._imports_cut_short = 0
-        return True
+        return backup
 
-    def _reject_backup(self, path: Path, reason: str) -> Literal[False]:
+    async def _read_backup(self, path: Path) -> _CheckedBackup | None:
+        """Only the text: full_import() parses it again, and a large backup would be there twice."""
+        try:
+            text = await asyncio.to_thread(path.read_text)
+        except FileNotFoundError:
+            logger.warning("There is no policy store backup at {path}", path=path)
+            return None
+        except (OSError, ValueError) as e:
+            return self._reject_backup(path, f"cannot be read ({type(e).__name__})")
+        backup = _parse_backup(text)
+        if backup is None:
+            return self._reject_backup(path, "is damaged")
+        reason = self._why_unusable(backup)
+        if reason is not None:
+            return self._reject_backup(path, reason)
+        return _CheckedBackup(text, env_id=backup.get(_ENV_ID))
+
+    def _reject_backup(self, path: Path, reason: str) -> None:
         logger.error(
             "The policy store backup at {path} {reason}. It counts as missing; the next full sync "
             "with the OPAL server replaces it.",
             path=path,
             reason=reason,
         )
-        return False
 
     def _why_unusable(self, backup: dict[str, Any]) -> str | None:
         # An environment always has a policy, so such a backup is not a whole one.
         if self.policy_updater is not None and not backup["policies"]:
             return "holds no policy"
+        # A backup without a record of its environment is still used.
+        if backup.get(_ENV_ID) not in {None, self._env_id}:
+            return "belongs to another environment"
         return None
 
     async def _export(self, path: Path) -> None:
@@ -276,7 +297,11 @@ class LoadedStoreBackupClient(OpalClient):
                 missing=missing,
             )
             return
-        text = json.dumps({"policies": policies, "data": data}, default=str)
+        # In the same file as what it describes, so that the two cannot get out of step. What came
+        # from a backup without a record gets one only once a full sync replaced it.
+        known = self._imported_env_id == self._env_id or self._is_synced()
+        backup = {_ENV_ID: self._env_id if known else None, "policies": policies, "data": data}
+        text = json.dumps(backup, default=str)
         await asyncio.to_thread(_write_backup, path, text)
         self._imports_cut_short = 0  # this is another backup
 
@@ -296,7 +321,7 @@ class LoadedStoreBackupClient(OpalClient):
             last = _parse_backup(await asyncio.to_thread(path.read_text))
         except (OSError, ValueError):
             return None
-        if last is None:
+        if last is None or self._why_unusable(last) is not None:
             return None
         if last["policies"] and not policies:
             return "policies"
@@ -335,10 +360,10 @@ class LoadedStoreBackupClient(OpalClient):
 
     def _is_filled(self, engine: Process) -> bool:
         """Whether a backup, or a full sync with the OPAL server, reached this OPA process."""
-        if engine is not self._reloaded_engine:
-            return False
-        if self._backup_loaded:
-            return True
+        return engine is self._reloaded_engine and (self._backup_loaded or self._is_synced())
+
+    def _is_synced(self) -> bool:
+        """Whether both updaters synced with the OPAL server since the last reload of OPA began."""
         return (
             self.policy_updater is None
             or self._successful_policy_syncs() > self._policy_syncs_at_reload

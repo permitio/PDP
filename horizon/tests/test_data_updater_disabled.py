@@ -45,6 +45,7 @@ OPAL_CLIENT_SETTINGS_SET_AT_STARTUP = [
     "STORE_BACKUP_PATH",
     "DEFAULT_OPAL_SERVER_CONNECTIVITY_DISABLED",
 ]
+ENV_ID = str(uuid4())
 # Startup features that write files, change the process or add log sinks, all off.
 SIDECAR_SETTINGS = {
     "API_KEY_HANDOFF_FILE": None,
@@ -79,7 +80,7 @@ def start_pdp(monkeypatch) -> Iterator[Callable[..., StartedPDP]]:
         context={
             "org_id": str(uuid4()),
             "project_id": str(uuid4()),
-            "env_id": str(uuid4()),
+            "env_id": ENV_ID,
             "client_id": "pdp",
         }
     )
@@ -169,6 +170,7 @@ def test_the_pdp_starts_without_the_data_updater_and_says_so_once(start_pdp, log
 def test_the_pdp_runs_the_opal_client_that_guards_its_policy_backup(start_pdp):
     opal = start_pdp(data_updater_enabled=True).pdp._opal
     assert isinstance(opal, LoadedStoreBackupClient)
+    assert opal._env_id == ENV_ID
     # OPAL's policy store and data updater, as they are, with offline mode off.
     assert "is_healthy" not in vars(opal.policy_store)
     assert not {"get_policy_data_config", "_store_fetched_data"} & vars(opal.data_updater).keys()

@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from typing import Any, override
 
 import pytest
+from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.engine.options import OpaServerOptions
@@ -35,7 +36,9 @@ from horizon.tests import opa_stand_in
 
 POLICIES = {f"p{n}.rego": f"package p{n}" for n in range(3)}
 DATA = {"users": {"alice": {"roles": ["admin"]}}}
-BACKUP = {"policies": POLICIES, "data": DATA}
+ENV_ID = "00000000-0000-4000-8000-000000000001"
+OTHER_ENV_ID = "00000000-0000-4000-8000-000000000002"
+BACKUP = {"env_id": ENV_ID, "policies": POLICIES, "data": DATA}
 TOPIC = "policy_data"
 KEPT = "The last backup is kept."
 
@@ -97,6 +100,7 @@ class PDP(LoadedStoreBackupClient):
         self.offline_mode_enabled = True
         self._report_the_health_of_the_running_opa()
         self._follow_the_base_data()
+        self._env_id = ENV_ID
         self._port = port
         self.after_the_answer: Callable[[], None] = lambda: None
         self.start_opa()
@@ -280,7 +284,7 @@ async def test_a_store_filled_from_the_backup_is_backed_up_with_its_updates(
     await pdp.backup_store()
 
     saved = json.loads(backup.read_text())
-    assert saved == {"policies": {**POLICIES, "new.rego": "package new"}, "data": DATA}
+    assert saved == {**BACKUP, "policies": {**POLICIES, "new.rego": "package new"}}
 
 
 # ------------------------------------------------------------------------ when the last one stays
@@ -734,7 +738,7 @@ async def test_an_environment_without_data_counts_as_synced(
     await pdp.sync_data({})
 
     await pdp.backup_store()
-    assert json.loads(backup.read_text()) == {"policies": POLICIES, "data": {}}
+    assert json.loads(backup.read_text()) == {**BACKUP, "data": {}}
 
 
 @pytest.mark.parametrize("during", [False, True], ids=["after-the-write", "during-the-write"])
@@ -771,8 +775,8 @@ async def test_the_base_data_counts_for_the_opa_that_got_all_of_it(
 @pytest.mark.parametrize(
     ("last", "saved"),
     [
-        pytest.param(None, {"policies": {}, "data": DATA}, id="no-backup"),
-        pytest.param({"policies": {}, "data": {}}, {"policies": {}, "data": DATA}, id="no-policy"),
+        pytest.param(None, {**BACKUP, "policies": {}}, id="no-backup"),
+        pytest.param({"policies": {}, "data": {}}, {**BACKUP, "policies": {}}, id="no-policy"),
         pytest.param(BACKUP, BACKUP, id="a-policy"),
     ],
 )
@@ -802,6 +806,7 @@ async def test_without_a_policy_updater_the_data_is_backed_up(
         pytest.param([], "is damaged", id="list"),
         pytest.param({"policies": POLICIES}, "is damaged", id="no-data"),
         pytest.param({"policies": None, "data": {}}, "is damaged", id="null-policies"),
+        pytest.param({**BACKUP, "env_id": 1}, "is damaged", id="env-id-of-another-type"),
         pytest.param({"policies": {}, "data": DATA}, "holds no policy", id="no-policies"),
     ],
 )
@@ -816,6 +821,60 @@ async def test_an_unusable_backup_is_reported_and_counts_as_missing(
     assert not await pdp.is_ready()
     assert pdp.opa_policies == {}
     assert any(f"ERROR The policy store backup at {backup} {reason}." in line for line in logged)
+
+
+# ------------------------------------------------------- a backup belongs to one environment
+
+
+async def test_a_backup_of_another_environment_counts_as_missing_until_the_next_full_sync(
+    pdp: PDP, backup: Path, logged: list[str]
+) -> None:
+    """The PDP starts as it would without a backup, and the other one stays until it has its own."""
+    before = _write(backup, {**BACKUP, "env_id": OTHER_ENV_ID})
+
+    await pdp.load_store_from_backup()
+    await pdp.backup_store()
+
+    assert not await pdp.is_ready()
+    assert pdp.opa_policies == {}
+    assert backup.read_bytes() == before
+    assert any(f"{backup} belongs to another environment." in line for line in logged)
+
+    await pdp.sync_policy({"new.rego": "package new"})
+    await pdp.sync_data({})
+    await pdp.backup_store()
+
+    new = {"env_id": ENV_ID, "policies": {"new.rego": "package new"}, "data": {}}
+    assert json.loads(backup.read_text()) == new
+
+
+@pytest.mark.parametrize("record", [{}, {"env_id": None}], ids=["none", "null"])
+async def test_a_backup_without_a_record_is_used_and_gets_one_after_a_full_sync(
+    pdp: PDP, backup: Path, record: dict[str, None]
+) -> None:
+    """Once a full sync replaced what came from it, the environment is known."""
+    _write(backup, {"policies": POLICIES, "data": DATA, **record})
+
+    await pdp.load_store_from_backup()
+    assert pdp.opa_policies == POLICIES
+    await pdp.sync_policy(POLICIES)
+    await pdp.backup_store()
+    assert json.loads(backup.read_text()) == {**BACKUP, "env_id": None}
+
+    await pdp.sync_data(DATA)
+    await pdp.backup_store()
+    assert json.loads(backup.read_text()) == BACKUP
+
+
+async def test_opal_itself_can_import_a_backup_with_a_record(pdp: PDP, backup: Path) -> None:
+    """So can a PDP that goes back to an earlier version, which uses OPAL's client as it is."""
+    _write(backup)
+
+    await OpalClient.load_store_from_backup(pdp)
+
+    pdp.offline_mode_enabled = False  # so that OPAL itself says whether it is ready
+    assert await pdp.is_ready()
+    assert pdp.opa_policies == POLICIES
 
 
 # ------------------------------------------------------------------------------- a failed export
@@ -903,7 +962,7 @@ async def test_the_backup_stays_whole_while_opa_crashes_and_restarts(
     # It removes every loguru handler.
     monkeypatch.setattr("opal_client.client.configure_logs", lambda: None)
     _write(backup)
-    client = RealPDP(data_topics=["policy_data"])
+    client = RealPDP(env_id=ENV_ID, data_topics=["policy_data"])
     seen: list[dict[str, Any]] = []
 
     def watch(condition: Callable[[], bool]) -> Callable[[], bool]:
