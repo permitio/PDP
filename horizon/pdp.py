@@ -45,6 +45,7 @@ from horizon.enforcer.opa.config_maker import (
 )
 from horizon.facts.router import facts_router
 from horizon.local.api import init_local_cache_api_router
+from horizon.offline_store import LoadedStoreBackupClient
 from horizon.opal_relay_api import OpalRelayAPIClient
 from horizon.proxy.api import router as proxy_router
 from horizon.startup.api_keys import get_env_api_key, hand_off_env_api_key
@@ -398,7 +399,7 @@ class PermitPDP:
         if sidecar_config.HORIZON_NICENESS:
             set_process_niceness(sidecar_config.HORIZON_NICENESS)
 
-        self._opal = OpalClient(
+        self._opal = LoadedStoreBackupClient(
             shard_id=sidecar_config.SHARD_ID, data_topics=self._fix_data_topics()
         )
         self._inject_extra_callbacks()

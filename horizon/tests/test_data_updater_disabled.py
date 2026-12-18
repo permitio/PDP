@@ -25,6 +25,7 @@ from horizon.config import sidecar_config
 from horizon.facts import dependencies
 from horizon.facts.client import CONSISTENT_UPDATE_HEADER, FactsClient, get_facts_client
 from horizon.facts.opal_forwarder import get_opal_data_base_url, get_opal_data_topic
+from horizon.offline_store import LoadedStoreBackupClient
 from horizon.pdp import PermitPDP
 from horizon.startup import api_keys
 from horizon.startup.schemas import RemoteConfig
@@ -163,6 +164,14 @@ def test_the_pdp_starts_without_the_data_updater_and_says_so_once(start_pdp, log
         "facts writes are forwarded to the control plane without waiting for them to apply"
         in warning
     )
+
+
+def test_the_pdp_runs_the_opal_client_that_guards_its_policy_backup(start_pdp):
+    opal = start_pdp(data_updater_enabled=True).pdp._opal
+    assert isinstance(opal, LoadedStoreBackupClient)
+    # OPAL's policy store and data updater, as they are, with offline mode off.
+    assert "is_healthy" not in vars(opal.policy_store)
+    assert not {"get_policy_data_config", "_store_fetched_data"} & vars(opal.data_updater).keys()
 
 
 def test_the_pdp_with_the_data_updater_does_not_say_it_is_disabled(start_pdp, logged_warnings):

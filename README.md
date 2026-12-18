@@ -35,7 +35,10 @@ configuration:
   and data update as soon as it can connect.
 - The backup needs an environment's API key, the one it was written with. With a project or
   organization key, every start asks the control plane for the environment's key.
-- A damaged backup is logged and counts as missing.
+- A damaged backup is logged and counts as missing, and so does one whose import was cut short three
+  times in a row. An empty policy or empty data never replaces a backup that has some.
+- When OPA restarts, `/healthy` and `/ready` fail until OPA has the backup, or the whole policy and
+  data from the control plane.
 - In the Helm chart, set `offlineMode.enabled`, and `offlineMode.persistence.enabled` to keep the
   backup when a pod is replaced. The claim stays when you uninstall the release. A release with
   another name must name it in `offlineMode.persistence.existingClaim`.
