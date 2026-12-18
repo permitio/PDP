@@ -1,0 +1,21 @@
+{{- $persistence := (.Values.offlineMode | default dict).persistence | default dict }}
+{{- if and $persistence.enabled (not $persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: permitio-pdp-offline-backup
+  labels:
+    {{- include "pdp.labels" . | nindent 4 }}
+  annotations:
+    {{- /* Losing the backup with the release would defeat its purpose. */}}
+    {{- merge (dict) (.Values.annotations | default dict) (dict "helm.sh/resource-policy" "keep") | toYaml | nindent 4 }}
+spec:
+  accessModes:
+    {{- toYaml $persistence.accessModes | nindent 4 }}
+  {{- with $persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $persistence.size | quote }}
+{{- end }}

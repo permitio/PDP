@@ -191,6 +191,48 @@ pdp:
   lifecycle: {}
   terminationGracePeriodSeconds: null
 
+# Offline mode: the PDP keeps a backup of its configuration, policy and data, and starts from it
+# when it cannot get them from the control plane. An answer without a complete configuration counts
+# as no answer, except a 401, which stops the PDP: its API key was rejected.
+# Supported from the first stable PDP release after 0.9.17.
+offlineMode:
+  # Sets PDP_ENABLE_OFFLINE_MODE and mounts a volume for the backup at /app/backup. Leave
+  # PDP_ENABLE_OFFLINE_MODE and PDP_OFFLINE_MODE_BACKUP_DIR out of pdp.pdpEnvs. Offline mode needs
+  # an environment's API key: with a project or organization key, every start asks the control
+  # plane for the environment's.
+  enabled: false
+  # Without persistence the backup is in an emptyDir volume: a restarted container finds it, and a
+  # replaced pod (a rollout, an eviction, a drained node) does not. With it, the backup is in a
+  # PersistentVolumeClaim and outlives the pod.
+  # Use persistence with one replica. The backup holds the PDP's instance ID, so replicas that
+  # start from one shared backup report to the control plane as the same instance. The chart
+  # refuses several replicas on a claim without ReadWriteMany, which pods on different nodes
+  # cannot mount, but it cannot see an autoscaler: do not use one with such a claim. Without
+  # persistence each replica has a backup of its own.
+  # Each rollout of a claim without ReadWriteMany removes the old pod first, so there is no PDP
+  # until the new one is ready.
+  persistence:
+    enabled: false
+    # Use this claim, in the release's namespace, instead of creating one. The chart then ignores
+    # storageClass and size. Set accessModes to what the claim has: the replica check and the
+    # rollout strategy read it.
+    existingClaim: ""
+    # Empty uses the cluster's default storage class.
+    storageClass: ""
+    # Room for two copies of the PDP's policy and data: a new backup is written beside the last.
+    size: 1Gi
+    # Kubernetes refuses to change storageClass or accessModes of a claim that exists.
+    accessModes:
+      - ReadWriteOnce
+  # Helm keeps the claim it created, and the backup in it, when the release is uninstalled or
+  # persistence is turned off. Delete the claim yourself once you do not need the backup. Only a
+  # release with the same name takes it over again: for another one, set existingClaim to
+  # permitio-pdp-offline-backup.
+  # The chart sets the pod's fsGroup to 1001, the image's group, so that the PDP can write to the
+  # volume. A fsGroup in pdp.podSecurityContext wins, and on OpenShift the SCC assigns it. Some
+  # storage ignores fsGroup (NFS, for example) and must let UID 1000 or GID 1001 write by itself.
+  # A PDP that cannot write its backup logs an error and runs on without one.
+
 podDisruptionBudget:
   # Automatically enabled when replicas > 1
   # Set minAvailable OR maxUnavailable (not both)

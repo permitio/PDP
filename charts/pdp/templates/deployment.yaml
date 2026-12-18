@@ -1,5 +1,8 @@
 {{- include "pdp.validateApiKeySource" . }}
 {{- include "pdp.validatePodValues" . }}
+{{- include "pdp.validateOfflineMode" . }}
+{{- $offlineMode := .Values.offlineMode | default dict }}
+{{- $persistence := $offlineMode.persistence | default dict }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -12,6 +15,17 @@ metadata:
   {{- end }}
 spec:
   replicas: {{ .Values.pdp.replicas }}
+  {{- if and $persistence.enabled (ne (include "pdp.offlineBackupIsShared" .) "true") }}
+  # Only one node at a time can mount the offline backup's volume. So remove the old pod rather
+  # than add a new one beside it: on another node, the added pod would wait for the volume, and
+  # the old pod for the added one. The new pod does not wait for the old one to finish. On
+  # another node it starts once the volume is free, and on the same node both can run for a moment.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  {{- end }}
   selector:
     matchLabels:
       {{- include "pdp.selectorLabels" . | nindent 6 }}
@@ -27,9 +41,14 @@ spec:
       {{- if .Values.openshift.enabled }}
       serviceAccountName: {{ .Values.openshift.serviceAccount.name }}
       {{- end }}
-      {{- if .Values.pdp.podSecurityContext }}
+      {{- $podSecurityContext := .Values.pdp.podSecurityContext }}
+      {{- if and $persistence.enabled (not .Values.openshift.enabled) }}
+      {{- /* 1001 is the image's group, which must be able to write to the mounted volume. */}}
+      {{- $podSecurityContext = merge (dict) ($podSecurityContext | default dict) (dict "fsGroup" 1001) }}
+      {{- end }}
+      {{- if $podSecurityContext }}
       securityContext:
-        {{- toYaml .Values.pdp.podSecurityContext | nindent 8 }}
+        {{- toYaml $podSecurityContext | nindent 8 }}
       {{- else if .Values.openshift.enabled }}
       securityContext:
         runAsNonRoot: {{ .Values.openshift.securityContext.runAsNonRoot }}
@@ -90,6 +109,10 @@ spec:
               value: "{{ .Values.pdp.logs_forwarder.rotation | default "250 MB" }}"
             - name: OPAL_LOG_FILE_RETENTION
               value: "{{ .Values.pdp.logs_forwarder.retention | default "3 days" }}"
+            {{- end }}
+            {{- if $offlineMode.enabled }}
+            - name: PDP_ENABLE_OFFLINE_MODE
+              value: "true"
             {{- end }}
             {{- if .Values.pdp.debug_mode }}
             - name: PDP_DEBUG
@@ -161,6 +184,10 @@ spec:
             - name: opa-volume
               mountPath: /opa
           {{- end }}
+          {{- if $offlineMode.enabled }}
+            - name: offline-backup
+              mountPath: /app/backup
+          {{- end }}
         {{- if .Values.pdp.logs_forwarder.enabled }}
         - name: fluentbit
           image: fluent/fluent-bit:3.1.4@sha256:981b37a0faf56182e2e880cfdb87226dc71ed29a8a9eb4bbaba83ccfe0e00cbf
@@ -189,6 +216,15 @@ spec:
           emptyDir: {}
         - name: opa-volume
           emptyDir: {}
+      {{- end }}
+      {{- if $offlineMode.enabled }}
+        - name: offline-backup
+          {{- if $persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $persistence.existingClaim | default "permitio-pdp-offline-backup" }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
       {{- end }}
       {{- with .Values.pdp.nodeSelector }}
       nodeSelector:

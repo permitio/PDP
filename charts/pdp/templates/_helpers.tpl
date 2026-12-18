@@ -46,6 +46,42 @@ Fail on pod settings that a template would misread rather than render
 {{- end }}
 
 {{/*
+"true" when the offline backup's volume can be mounted by several pods at once
+*/}}
+{{- define "pdp.offlineBackupIsShared" -}}
+{{- $persistence := (.Values.offlineMode | default dict).persistence | default dict -}}
+{{- has "ReadWriteMany" ($persistence.accessModes | default list) -}}
+{{- end }}
+
+{{/*
+Fail on offline mode settings that contradict each other or that a template would misread
+*/}}
+{{- define "pdp.validateOfflineMode" -}}
+{{- $offlineMode := .Values.offlineMode | default dict -}}
+{{- $persistence := $offlineMode.persistence | default dict -}}
+{{- range $name, $value := dict "offlineMode.enabled" $offlineMode.enabled "offlineMode.persistence.enabled" $persistence.enabled -}}
+{{- if not (or (kindIs "invalid" $value) (kindIs "bool" $value)) -}}
+{{- fail (printf "%s must be true or false, got the %s %q. A quoted \"false\" would turn it on." $name (kindOf $value) (toString $value)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $persistence.enabled (not $offlineMode.enabled) -}}
+{{- fail "offlineMode.persistence.enabled needs offlineMode.enabled: without offline mode the PDP writes no backup to keep." -}}
+{{- end -}}
+{{- if $offlineMode.enabled -}}
+{{- range .Values.pdp.pdpEnvs -}}
+{{- if has .name (list "PDP_ENABLE_OFFLINE_MODE" "PDP_OFFLINE_MODE_BACKUP_DIR") -}}
+{{- fail (printf "pdp.pdpEnvs sets %s, which offlineMode.enabled takes care of: the chart turns offline mode on and mounts a volume at the default backup directory. Remove it from pdp.pdpEnvs." .name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $persistence.enabled -}}
+{{- if and (gt (.Values.pdp.replicas | int) 1) (ne (include "pdp.offlineBackupIsShared" .) "true") -}}
+{{- fail (printf "offlineMode.persistence keeps one backup, and pdp.replicas is %d. Set pdp.replicas to 1, or turn offlineMode.persistence.enabled off, so that each replica keeps its own backup for the life of its pod. Replicas can share a volume only if its claim was created with ReadWriteMany: the access modes of an existing claim cannot be changed." (.Values.pdp.replicas | int)) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Get the secret name for the API key
 */}}
 {{- define "pdp.secretName" -}}
