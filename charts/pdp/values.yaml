@@ -108,8 +108,8 @@ pdp:
   #       port: 7000
   #     initialDelaySeconds: 10
   #     periodSeconds: 10
-  # startup has no default and renders only when set. While a startup probe has not yet
-  # passed, Kubernetes runs neither of the other two.
+  # startup has no default and renders only when set, or with offlineMode.enabled (see there).
+  # While a startup probe has not yet passed, Kubernetes runs neither of the other two.
   # Both default probes call the PDP's full health check. It fails until the PDP has loaded its
   # policy and its data once, and after that whenever its policy engine or its API process does
   # not answer, or answers too slowly. It does not fail when a later policy or data update
@@ -194,6 +194,11 @@ pdp:
 # Offline mode: the PDP keeps a backup of its configuration, policy and data, and starts from it
 # when it cannot get them from the control plane. An answer without a complete configuration counts
 # as no answer, except a 401, which stops the PDP: its API key was rejected.
+# With a backup, the PDP waits up to 15 seconds for the control plane when it starts. Unless
+# pdp.probes sets startup or liveness, the chart adds a startup probe on /health (36 checks, 5s
+# apart), because the default liveness probe could restart the PDP before it is up.
+# A PDP that started from its backup keeps the configuration in it until its next restart, also
+# once the control plane is back. Its policy and data update as soon as it can connect.
 # Supported from the first stable PDP release after 0.9.17.
 offlineMode:
   # Sets PDP_ENABLE_OFFLINE_MODE and mounts a volume for the backup at /app/backup. Leave

@@ -540,6 +540,32 @@ def test_offline_mode_is_off_by_default(tmp_path: Path) -> None:
     assert not _pdp_container(docs)["volumeMounts"]
 
 
+@pytest.mark.parametrize(
+    ("probes", "expected"),
+    [
+        pytest.param(
+            None,
+            {
+                "httpGet": {"path": "/health", "port": 7000},
+                "periodSeconds": 5,
+                "failureThreshold": 36,
+            },
+            id="default",
+        ),
+        pytest.param({"startup": PROBES["startup"]}, PROBES["startup"], id="startup-in-values"),
+        # The default one could hold back, or fail, a probe that suits this PDP.
+        pytest.param({"liveness": PROBES["liveness"]}, None, id="liveness-in-values"),
+    ],
+)
+def test_offline_mode_gives_the_pdp_time_to_start_from_its_backup(
+    tmp_path: Path, probes: dict[str, Any] | None, expected: dict[str, Any] | None
+) -> None:
+    """The startup probe holds the default liveness probe back until the PDP is up."""
+    container = _pdp_container(_render(tmp_path, {**OFFLINE, "pdp": {"probes": probes}}))
+    assert container.get("startupProbe") == expected
+    assert container["livenessProbe"] == (probes or {}).get("liveness", DEFAULT_LIVENESS)
+
+
 def test_offline_mode_alone_keeps_the_backup_for_the_life_of_the_pod(tmp_path: Path) -> None:
     """An emptyDir outlives a container restart, which the container's own file system does not."""
     docs = _render(tmp_path, OFFLINE)

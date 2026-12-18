@@ -30,6 +30,9 @@ configuration:
 | 401 | Does not start: the API key is not valid. The backup is kept | Does not start |
 | Any other status, an incomplete configuration, or no answer | Retries, then starts from the backup. Does not start without a usable one | Does not start, and keeps trying |
 
+- With a usable backup the PDP waits up to 15 seconds for the control plane, and then starts from it.
+  It keeps that configuration until its next restart, also once the control plane is back. Its policy
+  and data update as soon as it can connect.
 - The backup needs an environment's API key, the one it was written with. With a project or
   organization key, every start asks the control plane for the environment's key.
 - A damaged backup is logged and counts as missing.

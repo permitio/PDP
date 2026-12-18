@@ -145,9 +145,18 @@ spec:
             limits:
               memory: "{{ .Values.resources.limits.memory }}"
           {{- $probes := .Values.pdp.probes | default dict }}
-          {{- with $probes.startup }}
+          {{- if $probes.startup }}
           startupProbe:
-            {{- toYaml . | nindent 12 }}
+            {{- toYaml $probes.startup | nindent 12 }}
+          {{- else if and $offlineMode.enabled (not $probes.liveness) }}
+          # A PDP that waits for the control plane before it uses its backup may need longer to
+          # start than the default liveness probe allows, which waits until this one succeeds.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 7000
+            periodSeconds: 5
+            failureThreshold: 36
           {{- end }}
           livenessProbe:
           {{- if $probes.liveness }}

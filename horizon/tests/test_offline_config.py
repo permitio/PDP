@@ -5,12 +5,14 @@ and ``get_remote_config()`` runs whole: the fetch, its retries, and the backup o
 """
 
 import errno
+import io
 import json
 import os
 import stat
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
 from http import HTTPStatus
@@ -19,8 +21,9 @@ from pathlib import Path
 from typing import Any, override
 
 import pytest
+import requests
 from opal_common.logger import logger
-from tenacity import wait
+from tenacity import stop, wait
 
 from horizon import pdp
 from horizon.config import sidecar_config
@@ -64,6 +67,10 @@ class Answer:
 
 
 OK = Answer.of_json(HTTPStatus.OK, CONFIG)
+# The server takes the request and sends nothing until the test ends.
+NO_ANSWER = Answer(0, "")
+# The server sends one byte of a header after another until the test ends.
+SLOW_DRIP = Answer(0, "drip")
 UNUSABLE_ANSWERS = [
     pytest.param(Answer.of_json(status, {"detail": BODY_MARKER}), id=str(status))
     for status in (402, 403, 404, 408, 429, 500, 502, 503, 504, 599)
@@ -99,6 +106,7 @@ class ControlPlane:
 
     answers: list[Answer] = field(default_factory=lambda: [OK])
     requests: int = 0
+    test_ended: threading.Event = field(default_factory=threading.Event)
 
     def next_answer(self) -> Answer:
         """Count a request and return its answer."""
@@ -115,6 +123,15 @@ def server() -> Iterator[tuple[ThreadingHTTPServer, ControlPlane]]:
         def do_POST(self) -> None:
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
             answer = plane.next_answer()
+            if answer == NO_ANSWER:
+                plane.test_ended.wait()
+                return
+            if answer == SLOW_DRIP:
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+                with suppress(ConnectionError):
+                    while not plane.test_ended.wait(0.02):
+                        self.wfile.write(b"a")
+                return
             body = answer.body.encode()
             self.send_response(answer.status)
             if answer.status not in {HTTPStatus.NO_CONTENT, HTTPStatus.NOT_MODIFIED}:
@@ -129,6 +146,7 @@ def server() -> Iterator[tuple[ThreadingHTTPServer, ControlPlane]]:
         thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         yield httpd, plane
+        plane.test_ended.set()
         httpd.shutdown()
         thread.join()
 
@@ -329,6 +347,131 @@ def test_a_pdp_without_a_config_exits_with_the_app_exit_code(
 
     assert exc_info.value.code == GUNICORN_EXIT_APP
     assert "CRITICAL No cloud configuration found. Exiting.\n" in logged
+
+
+# ----------------------------------------------------------- how long to wait for an answer
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.usefixtures("offline_mode")
+@pytest.mark.parametrize("answer", [NO_ANSWER, SLOW_DRIP], ids=["hangs", "drips"])
+def test_a_control_plane_that_never_finishes_does_not_keep_the_pdp_from_its_backup(
+    control_plane: ControlPlane,
+    backup_file: Path,
+    logged: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Answer,
+) -> None:
+    """The deadline covers the whole fetch. No timeout of a connection or a read could end it here.
+
+    One attempt may take longer than this test, so without the deadline the test times out.
+    """
+    before = _write_backup(backup_file)
+    control_plane.answers = [answer]
+    monkeypatch.setattr(remote_config, "WITH_BACKUP_TIMEOUT", 60)
+    monkeypatch.setattr(remote_config, "WITH_BACKUP_DEADLINE", 0.3)
+
+    config = get_remote_config()
+
+    assert config is not None
+    assert config.model_dump() == OLD_CONFIG
+    assert backup_file.read_bytes() == before
+    assert "WARNING Got no PDP config from control plane within 0.3 seconds\n" in logged
+
+
+@pytest.mark.usefixtures("offline_mode")
+@pytest.mark.parametrize(
+    ("damage", "deadlines"),
+    [
+        pytest.param(lambda _: None, [15], id="usable-backup"),
+        pytest.param(lambda file: file.unlink(), [], id="no-backup"),
+        pytest.param(lambda file: file.write_text("{}"), [], id="damaged-backup"),
+    ],
+)
+def test_only_a_usable_backup_puts_a_deadline_on_the_fetch(
+    control_plane: ControlPlane,
+    backup_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    damage: Callable[[Path], object],
+    deadlines: list[float],
+) -> None:
+    """15 s, well within the minute the front server gives Horizon.
+
+    With nothing to start from, the PDP keeps trying as it does without offline mode.
+    """
+    _write_backup(backup_file)
+    damage(backup_file)
+    control_plane.answers = [Answer(503, HTML_PAGE)]
+    used: list[float] = []
+
+    def call[T](function: Callable[[], T], seconds: float) -> T:
+        used.append(seconds)
+        return function()
+
+    monkeypatch.setattr(remote_config, "_call_with_deadline", call)
+
+    get_remote_config()
+
+    assert used == deadlines
+    assert control_plane.requests == MAX_ATTEMPTS
+
+
+def test_no_attempt_starts_after_the_deadline(
+    control_plane: ControlPlane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The thread that nobody waits for any more must not keep asking the control plane."""
+    control_plane.answers = [Answer(503, HTML_PAGE)]
+    monkeypatch.setattr(remote_config, "WITH_BACKUP_DEADLINE", 0)
+    monkeypatch.setattr(remote_config, "_call_with_deadline", lambda function, _: function())
+
+    assert remote_config.RemoteConfigFetcher(has_backup=True).fetch_config() is None
+    assert control_plane.requests == 1
+
+
+@pytest.mark.parametrize(
+    ("configured", "has_backup", "answers_after", "used", "fetched"),
+    [
+        pytest.param(75, True, 6, [5, 10], True, id="slow-answer-is-used"),
+        pytest.param(75, True, 60, [5, 10], False, id="nothing-after-the-deadline"),
+        pytest.param(2, True, 60, [2, 2, 2], False, id="lower-setting-kept"),
+        pytest.param(75, False, 60, [75], True, id="no-backup"),
+    ],
+)
+def test_the_timeout_of_each_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+    configured: float,
+    *,
+    has_backup: bool,
+    answers_after: float,
+    used: list[float],
+    fetched: bool,
+) -> None:
+    """A backup caps CONTROL_PLANE_TIMEOUT, and the last attempt gets what is left of the 15 s."""
+    clock = [0.0]
+    timeouts: list[float] = []
+
+    def post(*_args: object, timeout: float, **_kwargs: object) -> requests.Response:
+        timeouts.append(timeout)
+        clock[0] += min(timeout, answers_after)
+        if timeout < answers_after:
+            raise requests.ReadTimeout
+        response = requests.Response()
+        response.status_code = OK.status
+        response.raw = io.BytesIO(OK.body.encode())
+        return response
+
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(api_keys, "_env_api_key", ENV_API_KEY)
+    monkeypatch.setattr(PersistentStateHandler, "build_state_payload_sync", dict)
+    monkeypatch.setattr(requests, "post", post)
+    three_attempts = {"stop": stop.stop_after_attempt(3), "reraise": True}
+
+    fetcher = RemoteConfigFetcher(
+        timeout=configured, retry_config=three_attempts, has_backup=has_backup
+    )
+
+    assert (fetcher.fetch_config() is not None) is fetched
+    assert timeouts == used
 
 
 # ------------------------------------------------------------------------------ a fetched config

@@ -8,10 +8,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from opal_common.logger import logger
 
-from horizon.startup.atomic_file import (
-    remove_stale_temp_files,
-    write_owner_only_file_atomically,
-)
+from horizon.startup.atomic_file import write_owner_only_file_atomically
 from horizon.startup.schemas import RemoteConfig, RemoteConfigBackup
 
 
@@ -70,13 +67,13 @@ class OfflineModeManager:
             wrong with it is logged.
         """
         logger.info(
-            "Loading config from local backup at {path}",
+            "Reading the local backup of the sidecar config at {path}",
             path=self._backup_path,
         )
         try:
             content = self._backup_path.read_bytes()
         except FileNotFoundError:
-            logger.warning("Local backup file of sidecar config not found")
+            logger.info("Local backup file of sidecar config not found")
             return None
         except OSError as e:
             return self._reject_backup(f"cannot be read ({type(e).__name__})")
@@ -100,21 +97,8 @@ class OfflineModeManager:
 
     def _reject_backup(self, reason: str) -> None:
         logger.error(
-            "The sidecar config backup at {path} {reason}. Starting as if there were none; the "
-            "next config fetched from the control plane replaces it.",
+            "The sidecar config backup at {path} {reason}. It counts as missing; the next config "
+            "fetched from the control plane replaces it.",
             path=self._backup_path,
             reason=reason,
         )
-
-    def process_remote_config(self, remote_config: RemoteConfig | None) -> RemoteConfig | None:
-        """Back up the config that was fetched, or restore the last one when there is none."""
-        remove_stale_temp_files(self._backup_path)
-        if remote_config is None:
-            # Cloud fetch failed, try to restore from backup
-            remote_config = self.restore_config()
-        else:
-            # Cloud fetch succeeded, backup the fetched config
-            self.backup_config(remote_config)
-
-        # We handle enabling OPAL's offline mode in pdp.py
-        return remote_config
