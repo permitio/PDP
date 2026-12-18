@@ -11,6 +11,33 @@ You can run a PDP in a docker container by running the following command:
 docker run -it -p 7766:7000 -e PDP_API_KEY=<YOUR_API_KEY> -e PDP_DEBUG=True permitio/pdp-v2:latest
 ```
 
+### Offline mode
+With `PDP_ENABLE_OFFLINE_MODE=true` the PDP keeps a backup of its configuration, policy and data, and
+starts from it when it cannot reach the control plane. Keep the backup directory on a volume, or it
+is gone with the container:
+```bash
+docker run -it -p 7766:7000 -e PDP_API_KEY=<YOUR_API_KEY> -e PDP_ENABLE_OFFLINE_MODE=true \
+  -v pdp-backup:/app/backup permitio/pdp-v2:latest
+```
+Mount the directory, not a single file in it: each new backup replaces the file.
+
+What the PDP does at startup depends on the control plane's answer to its request for the
+configuration:
+
+| Answer | Offline mode on | Offline mode off |
+| --- | --- | --- |
+| A complete configuration | Uses it and backs it up | Uses it |
+| 401 | Does not start: the API key is not valid. The backup is kept | Does not start |
+| Any other status, an incomplete configuration, or no answer | Retries, then starts from the backup. Does not start without a usable one | Does not start, and keeps trying |
+
+- The backup needs an environment's API key, the one it was written with. With a project or
+  organization key, every start asks the control plane for the environment's key.
+- A damaged backup is logged and counts as missing.
+- In the Helm chart, set `offlineMode.enabled`, and `offlineMode.persistence.enabled` to keep the
+  backup when a pod is replaced. The claim stays when you uninstall the release. A release with
+  another name must name it in `offlineMode.persistence.existingClaim`.
+  [values.yaml](charts/pdp/values.yaml) describes the options.
+
 ### Deploying PDP to Production
 You can deploy the PDP to production in multiple designs. See the [Permit.io documentation](https://docs.permit.io/concepts/pdp/overview) for more information.
 
