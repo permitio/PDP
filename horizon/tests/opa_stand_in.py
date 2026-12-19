@@ -35,6 +35,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._answer(HTTPStatus.NO_CONTENT)
 
+    def do_PATCH(self) -> None:
+        """Accept a change of the data."""
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self._answer(HTTPStatus.NO_CONTENT)
+
     def do_DELETE(self) -> None:
         """Forget a policy."""
         self.policies.pop(self.path.removeprefix("/v1/policies/"), None)

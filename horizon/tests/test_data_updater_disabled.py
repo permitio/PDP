@@ -172,7 +172,8 @@ def test_the_pdp_runs_the_opal_client_that_guards_its_policy_backup(start_pdp):
     assert isinstance(opal, LoadedStoreBackupClient)
     assert opal._env_id == ENV_ID
     # OPAL's policy store and data updater, as they are, with offline mode off.
-    assert "is_healthy" not in vars(opal.policy_store)
+    guarded = {"is_healthy", "transaction_context", "set_policies"}
+    assert not guarded & vars(opal.policy_store).keys()
     assert not {"get_policy_data_config", "_store_fetched_data"} & vars(opal.data_updater).keys()
 
 

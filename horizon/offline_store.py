@@ -1,14 +1,21 @@
 import asyncio
 import json
 from asyncio.subprocess import Process
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
+from contextlib import suppress
 from pathlib import Path
+from random import SystemRandom
 from typing import TYPE_CHECKING, Any, NamedTuple, cast, override
 
 from opal_client.client import OpalClient
-from opal_client.policy_store.base_policy_store_client import PolicyStoreTransactionContextManager
+from opal_client.policy_store.base_policy_store_client import (
+    BasePolicyStoreClient,
+    PolicyStoreTransactionContextManager,
+)
 from opal_common.logger import logger
 from opal_common.schemas.data import DataSourceConfig, DataSourceEntry, JsonableValue
+from opal_common.schemas.policy import PolicyBundle
+from opal_common.schemas.store import TransactionType
 
 from horizon.startup.atomic_file import remove_stale_temp_files, write_owner_only_file_atomically
 
@@ -22,6 +29,19 @@ _POLL_SECONDS = 0.1
 
 # OPA can stop during an import for a reason of its own, but hardly this often in a row.
 _MAX_IMPORTS_CUT_SHORT = 3
+
+# How long an import may still take once an update from the OPAL server waits for it. Most imports
+# take seconds.
+_IMPORT_LIMIT_SECONDS = 60.0
+
+# How long to wait before asking the OPAL server again for what OPA lacks. It doubles each time.
+_FIRST_RESYNC_SECONDS = 10.0
+_LAST_RESYNC_SECONDS = 300.0
+_RANDOM = SystemRandom()
+
+
+class UpdateDroppedError(Exception):
+    """An update from the OPAL server was not applied. A complete one takes its place."""
 
 
 class _Source(NamedTuple):
@@ -58,6 +78,32 @@ class _CheckedBackup:
     async def read(self) -> str:
         text, self._text = self._text, ""
         return text
+
+
+class _UpdateAfterReload(PolicyStoreTransactionContextManager):
+    """An update from the OPAL server that begins once ``wait`` returns."""
+
+    def __init__(
+        self,
+        store: BasePolicyStoreClient,
+        transaction_id: str,
+        transaction_type: str,
+        wait: Callable[[], Awaitable[object]],
+    ) -> None:
+        super().__init__(store, transaction_id, transaction_type)
+        self._wait = wait
+
+    @override
+    async def __aenter__(self) -> PolicyStoreTransactionContextManager:
+        try:
+            await self._wait()
+        except UpdateDroppedError as e:
+            if self._transaction_type == TransactionType.data:
+                # A task of its own, which ends as any other task that is stopped.
+                raise asyncio.CancelledError from e
+            raise
+        await super().__aenter__()
+        return self
 
 
 def _parse_backup(text: str) -> dict[str, Any] | None:
@@ -100,6 +146,8 @@ class LoadedStoreBackupClient(OpalClient):
     _imports_cut_short = 0
     # The environment recorded in the backup that was imported last.
     _imported_env_id: str | None = None
+    _import_limit: asyncio.Timeout | None = None
+    _resync: asyncio.Task[None] | None = None
 
     def __init__(
         self, *, env_id: str | None, shard_id: str | None = None, data_topics: list[str]
@@ -107,12 +155,14 @@ class LoadedStoreBackupClient(OpalClient):
         """Build OPAL's client for a PDP of the environment ``env_id``."""
         self._env_id = env_id
         self._reload_lock = asyncio.Lock()
+        self._updates_lock = asyncio.Lock()
         # Each source of the base data, and the OPA process that got it last.
         self._base_data: dict[_Source, Process | None] = {}
         super().__init__(shard_id=shard_id, data_topics=data_topics)
         if self.offline_mode_enabled:
             self._report_the_health_of_the_running_opa()
             self._follow_the_base_data()
+            self._apply_updates_after_the_reload()
 
     @override
     async def load_store_from_backup(self) -> None:
@@ -190,7 +240,9 @@ class LoadedStoreBackupClient(OpalClient):
         syncs = self._successful_policy_syncs()
         # The policy version of the last process does not apply to this one.
         self._opa_client._policy_version = None  # noqa: SLF001
-        imported = await self._import_while_running(engine)
+        imported = None
+        with suppress(UpdateDroppedError):
+            imported = await self._while_running(engine, self._import_within_the_limit())
         if self._running_engine() is not engine:
             logger.warning("OPA stopped while it was reloaded. Its next process is reloaded again.")
             return
@@ -199,26 +251,154 @@ class LoadedStoreBackupClient(OpalClient):
         self._imported_env_id = None if imported is None else imported.env_id
         self._reloaded_engine = engine
         self._next_reload = asyncio.create_task(self._reload_after(engine))
+        self._repeat_the_sync()
 
     async def _reload_after(self, engine: Process) -> None:
         """Reload the process that follows ``engine``, however long that one takes to start."""
         await engine.wait()
         await self.load_store_from_backup()
 
-    async def _import_while_running(self, engine: Process) -> _CheckedBackup | None:
-        """Import the backup, but stop when the OPA process does.
+    async def _while_running[T](self, engine: Process, work: Coroutine[Any, Any, T]) -> T:
+        """Do ``work``, which writes to OPA, but stop when the OPA process does.
 
-        The next process gets an import of its own, and nothing that was meant for this one.
+        The next process gets the backup first, and nothing that was meant for this one.
         """
-        importing = asyncio.create_task(self._import_backup(Path(self.store_backup_path)))
+        working = asyncio.create_task(work)
         stopped = asyncio.create_task(engine.wait())
         try:
-            await asyncio.wait({importing, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({working, stopped}, return_when=asyncio.FIRST_COMPLETED)
         finally:
-            importing.cancel()
+            working.cancel()
             stopped.cancel()
-            await asyncio.gather(importing, stopped, return_exceptions=True)
-        return None if importing.cancelled() else importing.result()
+            await asyncio.gather(working, stopped, return_exceptions=True)
+        if working.cancelled():
+            msg = "OPA stopped while it was written"
+            raise UpdateDroppedError(msg)
+        return working.result()
+
+    def _apply_updates_after_the_reload(self) -> None:
+        """Keep one order for each OPA process: its reload, and then the updates, as they came.
+
+        Each update is a transaction of the policy store, and waits for the reload when it begins.
+        The reload is not one, so it waits for nothing here.
+        """
+        store = self._opa_client
+        transaction_context, set_policies = store.transaction_context, store.set_policies
+
+        def after_the_reload(
+            transaction_id: str, transaction_type: str
+        ) -> PolicyStoreTransactionContextManager:
+            # Without an ID there is no policy to write, and so nothing to wait for.
+            if transaction_type == TransactionType.policy and not transaction_id:
+                return transaction_context(transaction_id, transaction_type)
+            return _UpdateAfterReload(
+                store, transaction_id, transaction_type, self._wait_for_reload
+            )
+
+        async def set_policies_of_this_version(
+            bundle: PolicyBundle, transaction_id: str | None = None
+        ) -> None:
+            engine = await self._wait_for_reload()
+            if bundle.old_hash not in {None, await store.get_policy_version()}:
+                msg = "It changes a version of the policy that OPA does not have"
+                raise UpdateDroppedError(msg)
+            await self._while_running(engine, set_policies(bundle, transaction_id))
+
+        store.transaction_context = after_the_reload
+        store.set_policies = set_policies_of_this_version
+        updater = self.data_updater
+        if updater is None:
+            return
+        store_fetched_data = updater._store_fetched_data  # noqa: SLF001 - all writes of one entry
+
+        async def store_into_one_opa(
+            entry: DataSourceEntry,
+            result: JsonableValue,
+            store_transaction: PolicyStoreTransactionContextManager,
+        ) -> None:
+            engine = await self._wait_for_reload()  # OPA can have restarted during the fetch
+            await self._while_running(engine, store_fetched_data(entry, result, store_transaction))
+
+        updater._store_fetched_data = store_into_one_opa  # noqa: SLF001
+
+    async def _wait_for_reload(self) -> Process:
+        """Return the running OPA process, once it was reloaded."""
+        async with self._updates_lock:  # it lets the updates through in the order they came
+            while True:
+                engine = self._running_engine()
+                if engine is not None and engine is self._reloaded_engine:
+                    return engine
+                if self._is_stopping() or self.opal_server_connectivity_disabled:
+                    msg = "OPA or the connection to the OPAL server was stopped"
+                    raise UpdateDroppedError(msg)
+                self._limit_the_import()
+                await asyncio.sleep(_POLL_SECONDS)
+
+    def _limit_the_import(self) -> None:
+        limit = self._import_limit
+        if limit is not None and limit.when() is None:
+            limit.reschedule(asyncio.get_running_loop().time() + _IMPORT_LIMIT_SECONDS)
+
+    async def _import_within_the_limit(self) -> _CheckedBackup | None:
+        try:
+            async with asyncio.timeout(None) as self._import_limit:
+                return await self._import_backup(Path(self.store_backup_path))
+        except TimeoutError:
+            logger.error(
+                "The import of the policy store backup did not end within {seconds} seconds. The "
+                "updates from the OPAL server go on without it.",
+                seconds=_IMPORT_LIMIT_SECONDS,
+            )
+            return None
+        finally:
+            self._import_limit = None
+
+    @override
+    async def _start_updaters(self, shutdown_on_failure: bool = True) -> None:
+        if self.offline_mode_enabled:
+            self._repeat_the_sync()
+        await super()._start_updaters(shutdown_on_failure=shutdown_on_failure)
+
+    def _repeat_the_sync(self) -> None:
+        if self._resync is not None:
+            self._resync.cancel()
+        self._resync = asyncio.create_task(self._sync_until_complete())
+
+    async def _sync_until_complete(self) -> None:
+        """Ask the OPAL server for the whole policy and data until OPA got both."""
+        delay = _FIRST_RESYNC_SECONDS
+        while True:
+            # Not all the PDPs that lost the server together ask at the same moment.
+            await asyncio.sleep(delay * _RANDOM.uniform(0.5, 1.5))
+            delay = min(2 * delay, _LAST_RESYNC_SECONDS)
+            if (
+                not self._is_reloaded()  # the next reload is followed by a task like this one
+                or self._is_stopping()
+                or self.opal_server_connectivity_disabled
+                or not await self._ask_for_what_opa_lacks()
+            ):
+                return
+
+    async def _ask_for_what_opa_lacks(self) -> bool:
+        """Say whether OPA lacks something, and ask for it, unless an update is on its way."""
+        policy, data = self.policy_updater, self.data_updater
+        lacks_policy = policy is not None and await self._opa_client.get_policy_version() is None
+        lacks_data = not self._has_the_base_data()
+        if lacks_policy or lacks_data:
+            logger.info("OPA still lacks a policy or data from the OPAL server. Asking again.")
+        if policy is not None and lacks_policy and policy._policy_update_queue.empty():  # noqa: SLF001
+            await policy.trigger_update_policy(force_full_update=True)
+        if data is not None and lacks_data and not data._tasks._tasks:  # noqa: SLF001
+            with suppress(Exception):  # OPAL logs it
+                await data.get_base_policy_data(data_fetch_reason="repeated sync")
+        return lacks_policy or lacks_data
+
+    @override
+    async def _stop_updaters(self) -> None:
+        if self._resync is not None:
+            self._resync.cancel()
+            await asyncio.gather(self._resync, return_exceptions=True)
+        await super()._stop_updaters()
 
     async def _import_backup(self, path: Path) -> _CheckedBackup | None:
         await asyncio.to_thread(remove_stale_temp_files, path)

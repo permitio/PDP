@@ -24,14 +24,16 @@ from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
 from opal_client.data.updater import DataUpdater
 from opal_client.engine.options import OpaServerOptions
+from opal_client.policy_store.base_policy_store_client import PolicyStoreTransactionContextManager
 from opal_client.policy_store.opa_client import OpaClient
 from opal_common.logger import logger
 from opal_common.schemas.data import DataSourceConfig, DataSourceEntry, JsonableValue
 from opal_common.schemas.policy import PolicyBundle, RegoModule
-from opal_common.schemas.store import TransactionType
+from opal_common.schemas.store import JSONPatchAction, TransactionType
+from opal_common.synchronization.hierarchical_lock import HierarchicalLock
 
 from horizon import offline_store
-from horizon.offline_store import LoadedStoreBackupClient
+from horizon.offline_store import LoadedStoreBackupClient, UpdateDroppedError
 from horizon.tests import opa_stand_in
 
 POLICIES = {f"p{n}.rego": f"package p{n}" for n in range(3)}
@@ -82,7 +84,16 @@ class Updater(DataUpdater):
     async def update(self, entry: DataSourceEntry, data: JsonableValue) -> None:
         """Write what was fetched for an entry, in a transaction of its own."""
         async with self._store.transaction_context("data", TransactionType.data) as transaction:
-            await self._store_fetched_data(entry, data, transaction)
+            await self.write(entry, data, transaction)
+
+    async def write(
+        self,
+        entry: DataSourceEntry,
+        data: JsonableValue,
+        transaction: PolicyStoreTransactionContextManager,
+    ) -> None:
+        """Write what was fetched for an entry, in this transaction."""
+        await self._store_fetched_data(entry, data, transaction)
 
 
 class PDP(LoadedStoreBackupClient):
@@ -147,12 +158,12 @@ class PDP(LoadedStoreBackupClient):
         assert isinstance(ready, bool)
         return ready
 
-    async def sync_policy(self, policies: dict[str, str], *, full: bool = True) -> None:
+    async def sync_policy(self, policies: dict[str, str], *, since: str | None = None) -> None:
         """Apply a policy bundle, as OPAL's policy updater does: a full one, or a change."""
         bundle = PolicyBundle(
             manifest=list(policies),
             hash="new",
-            old_hash=None if full else "old",
+            old_hash=since,
             data_modules=[],
             policy_modules=[
                 RegoModule(path=path, package_name=path, rego=rego)
@@ -188,6 +199,50 @@ class CutShortImports:
             await original(store, reader)
 
         monkeypatch.setattr(OpaClient, "full_import", full_import)
+
+
+class OrderedPDP(PDP):
+    """A PDP whose updates wait for the reload, as they do in offline mode."""
+
+    def __init__(self, backup: Path, port: int) -> None:
+        super().__init__(backup, port)
+        self.opal_server_connectivity_disabled = False
+        self._updates_lock = asyncio.Lock()
+        self._connectivity_lock = asyncio.Lock()
+        self._enable_task = None
+        self._updater_tasks = []
+        self._waiting = asyncio.Event()
+        self._apply_updates_after_the_reload()
+
+    @override
+    def _limit_the_import(self) -> None:
+        self._waiting.set()
+        super()._limit_the_import()
+
+    async def is_held_back(self, *updates: asyncio.Task[Any]) -> bool:
+        """Whether the updates wait, rather than end, whichever happens first."""
+        waiting = asyncio.create_task(self._waiting.wait())
+        await asyncio.wait({waiting, *updates}, return_when=asyncio.FIRST_COMPLETED)
+        waiting.cancel()
+        return not any(update.done() for update in updates)
+
+    def shut_down(self) -> None:
+        """Tell the engine runner to stop, as OPAL does before it stops the updaters."""
+        stop = asyncio.Event()
+        stop.set()
+        self.engine_runner = SimpleNamespace(
+            _process=self._process, _should_stop=stop, health_check=self._health_check
+        )
+
+    def data_syncs(self) -> int:
+        """How many data updates count as successful."""
+        state = self._opa_client._transaction_state  # noqa: SLF001 - OPAL's own count
+        return int(state.transaction_data_statistics["successful"])
+
+    async def repeated_sync(self) -> None:
+        """Wait until the PDP does not ask the OPAL server again."""
+        assert self._resync is not None
+        await self._resync
 
 
 class PausedImport:
@@ -242,6 +297,14 @@ def pdp(backup: Path) -> Iterator[PDP]:
 
 
 @pytest.fixture
+def ordered(backup: Path) -> Iterator[OrderedPDP]:
+    """A PDP that loads the backup before the updates from the OPAL server."""
+    running = OrderedPDP(backup, _free_port())
+    yield running
+    running.stop_opa()
+
+
+@pytest.fixture
 def logged() -> Iterator[list[str]]:
     """Every log line."""
     lines: list[str] = []
@@ -279,7 +342,7 @@ async def test_a_store_filled_from_the_backup_is_backed_up_with_its_updates(
     _write(backup)
     await pdp.load_store_from_backup()
     assert pdp.opa_policies == POLICIES
-    await pdp.sync_policy({"new.rego": "package new"}, full=False)
+    await pdp.sync_policy({"new.rego": "package new"}, since="new")
 
     await pdp.backup_store()
 
@@ -376,14 +439,14 @@ async def test_a_restarted_opa_is_not_backed_up_until_it_is_filled_again(
         await pdp.load_store_from_backup()
         backup.with_suffix(".away").rename(backup)
     # An update for a store that should have had the rest already.
-    await pdp.sync_policy({"p0.rego": "package p0"}, full=False)
+    await pdp.sync_policy({"p0.rego": "package p0"}, since="new")
     await pdp.backup_store()
     assert backup.read_bytes() == before
 
     pdp.restart_opa()
     await pdp.load_store_from_backup()
     assert pdp.opa_policies == POLICIES
-    await pdp.sync_policy({"new.rego": "package new"}, full=False)
+    await pdp.sync_policy({"new.rego": "package new"}, since="new")
     await pdp.backup_store()
     assert json.loads(backup.read_text())["policies"] == {**POLICIES, "new.rego": "package new"}
 
@@ -769,6 +832,445 @@ async def test_the_base_data_counts_for_the_opa_that_got_all_of_it(
     assert await pdp.is_ready()
 
 
+# --------------------------------------------------------------------- the order on a restart
+
+NEW_POLICIES = {"p0.rego": "package p0\n\nnew = true"}
+NEW_DATA = {"users": {"bob": {"roles": ["viewer"]}}}
+
+
+async def _restarted_with_a_paused_import(
+    pdp: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[PausedImport, asyncio.Task[None]]:
+    _write(backup)
+    await pdp.load_store_from_backup()
+    await pdp.sync_policy(POLICIES)
+    await pdp.sync_data(DATA)
+    pdp.restart_opa()
+    paused = PausedImport(monkeypatch)
+    reload = asyncio.create_task(pdp.load_store_from_backup())
+    await paused.halfway.wait()
+    return paused, reload
+
+
+async def test_updates_wait_for_the_import(
+    ordered: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each update comes after the import, however long that takes."""
+    paused, reload = await _restarted_with_a_paused_import(ordered, backup, monkeypatch)
+    policy = asyncio.create_task(ordered.sync_policy(NEW_POLICIES))
+    data = asyncio.create_task(ordered.sync_data(NEW_DATA))
+    assert await ordered.is_held_back(policy, data)
+
+    paused.go_on.set()
+    await asyncio.gather(reload, policy, data)
+    await ordered.backup_store()
+
+    assert ordered.opa_policies == NEW_POLICIES
+    new = {"env_id": ENV_ID, "policies": NEW_POLICIES, "data": NEW_DATA}
+    assert json.loads(backup.read_text()) == new
+
+
+async def test_updates_wait_from_the_moment_opa_stops(ordered: OrderedPDP, backup: Path) -> None:
+    """The backup is the first thing that the next process gets."""
+    _write(backup)
+    await ordered.load_store_from_backup()
+    ordered.stop_opa()
+    data = asyncio.create_task(ordered.sync_data(NEW_DATA))
+    assert await ordered.is_held_back(data)
+
+    ordered.start_opa()
+    await ordered.load_store_from_backup()
+    await data
+    await ordered.backup_store()
+
+    assert json.loads(backup.read_text()) == {**BACKUP, "data": NEW_DATA}
+
+
+async def test_updates_that_waited_are_applied_in_the_order_they_came(
+    ordered: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when a later one is the first to look whether the reload is over."""
+    paused, reload = await _restarted_with_a_paused_import(ordered, backup, monkeypatch)
+    applied: list[int] = []
+    # OPAL's data updater writes one update at a time to a path.
+    of_the_path = HierarchicalLock()
+
+    async def update(number: int) -> None:
+        transaction = ordered.policy_store.transaction_context(str(number), TransactionType.data)
+        async with transaction as store, of_the_path.lock("/"):
+            await store.set_policy_data({"users": {"number": number}})
+            applied.append(number)
+
+    monkeypatch.setattr(offline_store, "_POLL_SECONDS", 0.3)
+    first = asyncio.create_task(update(0))
+    assert await ordered.is_held_back(first)
+    monkeypatch.setattr(offline_store, "_POLL_SECONDS", 0)
+    later = [asyncio.create_task(update(number)) for number in range(1, 5)]
+    paused.go_on.set()
+    await asyncio.gather(reload, first, *later)
+    await ordered.backup_store()
+
+    assert applied == list(range(5))
+    assert json.loads(backup.read_text())["data"] == {"users": {"number": 4}}
+
+
+@pytest.mark.parametrize("content", [None, "not a backup"], ids=["no-backup", "damaged"])
+async def test_a_restart_without_a_usable_backup_still_syncs(
+    ordered: OrderedPDP, backup: Path, content: str | None
+) -> None:
+    """The updates wait for the end of the reload, not for its success."""
+    await ordered.load_store_from_backup()
+    ordered.restart_opa(answers=False)
+    if content is not None:
+        _write(backup, content)
+    policy = asyncio.create_task(ordered.sync_policy(NEW_POLICIES))
+    assert await ordered.is_held_back(policy)
+
+    ordered.opa_answers = True
+    await policy
+    await ordered.sync_data(NEW_DATA)
+    await ordered.backup_store()
+
+    new = {"env_id": ENV_ID, "policies": NEW_POLICIES, "data": NEW_DATA}
+    assert json.loads(backup.read_text()) == new
+
+
+async def test_an_import_that_hangs_is_given_up_for_an_update(
+    ordered: OrderedPDP, backup: Path, logged: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the import still had to write does not come after the update either."""
+    paused, reload = await _restarted_with_a_paused_import(ordered, backup, monkeypatch)
+    monkeypatch.setattr(offline_store, "_IMPORT_LIMIT_SECONDS", 0)
+    before = backup.read_bytes()
+
+    await ordered.sync_policy(NEW_POLICIES)
+    paused.go_on.set()
+    await reload
+    assert ordered.opa_policies == NEW_POLICIES
+    await ordered.backup_store()
+    assert backup.read_bytes() == before
+
+    await ordered.sync_data(NEW_DATA)
+    await ordered.backup_store()
+    assert json.loads(backup.read_text())["data"] == NEW_DATA
+    assert any("import of the policy store backup did not end within 0" in x for x in logged)
+
+
+async def test_updates_wait_for_an_opa_that_takes_long_to_start(
+    ordered: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the import has a limit, and it did not begin."""
+    monkeypatch.setattr(offline_store, "_IMPORT_LIMIT_SECONDS", 0)
+    _write(backup)
+    await ordered.load_store_from_backup()
+    ordered.restart_opa(answers=False)
+    update = {"users": {"bob": {}}}
+    data = asyncio.create_task(ordered.sync_data(update))
+    assert await ordered.is_held_back(data)
+    await ordered.opa_was_asked.wait()
+    assert not data.done()
+
+    monkeypatch.undo()
+    ordered.opa_answers = True
+    await data
+    await ordered.backup_store()
+    assert json.loads(backup.read_text()) == {**BACKUP, "data": update}
+
+
+@pytest.mark.parametrize("stopped", ["connection", "pdp"])
+async def test_updates_do_not_wait_when_the_updaters_are_stopped(
+    ordered: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch, stopped: str
+) -> None:
+    """They end as stopped tasks do, however many. A new connection fetches everything again."""
+    paused, reload = await _restarted_with_a_paused_import(ordered, backup, monkeypatch)
+    data = [asyncio.create_task(ordered.sync_data(NEW_DATA)) for _ in range(300)]
+    assert await ordered.is_held_back(*data)
+
+    if stopped == "connection":
+        ordered.opal_server_connectivity_disabled = True
+    else:
+        ordered.shut_down()
+    await asyncio.wait(data)
+    assert all(update.cancelled() for update in data)
+    with pytest.raises(UpdateDroppedError, match="was stopped"):
+        await ordered.sync_policy(NEW_POLICIES)
+
+    paused.go_on.set()
+    await reload
+    assert ordered.opa_policies == POLICIES
+
+
+async def test_a_change_of_a_version_that_opa_lost_is_dropped(
+    ordered: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It was fetched before OPA stopped. The reload is followed by a complete update."""
+    paused, reload = await _restarted_with_a_paused_import(ordered, backup, monkeypatch)
+    change = asyncio.create_task(ordered.sync_policy(NEW_POLICIES, since="new"))
+    assert await ordered.is_held_back(change)
+    paused.go_on.set()
+    await reload
+    with pytest.raises(UpdateDroppedError, match="does not have"):
+        await change
+    assert ordered.opa_policies == POLICIES
+
+    await ordered.sync_policy(NEW_POLICIES)
+    assert ordered.opa_policies == NEW_POLICIES
+    more = {"more.rego": "package more"}
+    await ordered.sync_policy(more, since="new")
+    assert ordered.opa_policies == {**NEW_POLICIES, **more}
+
+
+async def test_a_policy_that_opa_lost_a_part_of_does_not_count(
+    ordered: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nor does the rest of it reach the next process."""
+    _write(backup)
+    await ordered.load_store_from_backup()
+    original = OpaClient.set_policy
+
+    async def reload_after_the_first(store: OpaClient, *args: object, **kwargs: object) -> None:
+        await original(store, *args, **kwargs)
+        if kwargs["policy_id"] == "a.rego":
+            ordered.restart_opa()
+            await ordered.is_reloaded_on_its_own()
+
+    monkeypatch.setattr(OpaClient, "set_policy", reload_after_the_first)
+    with pytest.raises(UpdateDroppedError, match="while it was written"):
+        await ordered.sync_policy({"a.rego": "package a", "b.rego": "package b"})
+
+    await ordered.is_reloaded_on_its_own()
+    assert ordered.opa_policies == POLICIES
+    assert await ordered.policy_store.get_policy_version() is None
+
+
+WRITES = pytest.mark.parametrize("write", ["whole", "split", "change"])
+
+
+def _new_data(write: str, monkeypatch: pytest.MonkeyPatch) -> tuple[DataSourceEntry, JsonableValue]:
+    """NEW_DATA, as a whole, as a write for each of its keys, or as a change of DATA."""
+    monkeypatch.setattr(opal_client_config, "SPLIT_ROOT_DATA", write == "split")
+    if write != "change":
+        return _entry(), NEW_DATA
+    changes = [
+        JSONPatchAction(op="remove", path="/alice"),
+        JSONPatchAction(op="add", path="/bob", value=NEW_DATA["users"]["bob"]),
+    ]
+    return _entry(path="/users", save_method="PATCH"), changes
+
+
+@WRITES
+async def test_a_data_update_that_opa_stops_during_does_not_count(
+    ordered: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    """Nor does the next process get it, which starts with the backup."""
+    _write(backup)
+    await ordered.load_store_from_backup()
+    entry, data = _new_data(write, monkeypatch)
+    if write == "split":
+        assert isinstance(data, dict)
+        data = {**data, "more": {}}
+
+    async def restart_first(_store: OpaClient) -> dict[str, str]:
+        monkeypatch.undo()
+        ordered.restart_opa()
+        await ordered.is_reloaded_on_its_own()
+        return {}
+
+    monkeypatch.setattr(OpaClient, "_get_auth_headers", restart_first)
+    with pytest.raises(UpdateDroppedError, match="while it was written"):
+        await ordered.updater.update(entry, data)
+
+    assert ordered.data_syncs() == 0
+    await ordered.is_reloaded_on_its_own()
+    await ordered.backup_store()
+    assert json.loads(backup.read_text()) == BACKUP
+
+
+@WRITES
+async def test_a_data_update_that_began_before_a_restart_is_written_after_the_reload(
+    ordered: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    """Its data is fetched within the transaction, which can take longer than a restart."""
+    _write(backup)
+    await ordered.load_store_from_backup()
+    entry, data = _new_data(write, monkeypatch)
+    transaction = ordered.policy_store.transaction_context("data", TransactionType.data)
+    async with transaction as store:
+        ordered.restart_opa(answers=False)
+        written = asyncio.create_task(ordered.updater.write(entry, data, store))
+        assert await ordered.is_held_back(written)
+        ordered.opa_answers = True
+        await written
+
+    assert ordered.data_syncs() == 1
+    await ordered.backup_store()
+    assert json.loads(backup.read_text()) == {**BACKUP, "data": NEW_DATA}
+
+
+async def test_a_policy_that_could_not_be_fetched_is_recorded_at_once(
+    ordered: OrderedPDP,
+) -> None:
+    """It has nothing to write, so it must not make a long import end."""
+    no_hash: Any = None
+    async with ordered.policy_store.transaction_context(no_hash, TransactionType.policy):
+        assert not ordered.opa_policies
+
+
+class Updaters:
+    """OPAL's two updaters. The OPAL server answers their requests for everything from one on."""
+
+    def __init__(self, pdp: OrderedPDP, *, answered_from: int) -> None:
+        self._pdp = pdp
+        self._answered_from = answered_from
+        self._policy_update_queue = asyncio.Queue[object]()
+        self._tasks = SimpleNamespace(_tasks=set())
+        self.policy_requests: list[bool] = []
+        self.data_requests = 0
+        self.asked = asyncio.Event()
+        both: Any = self
+        pdp.policy_updater = pdp.data_updater = both
+
+    def is_syncing(self, *, underway: bool) -> None:
+        """Have a request for the policy and a data update that did not end yet, or neither."""
+        self._policy_update_queue = asyncio.Queue()
+        self._tasks = SimpleNamespace(_tasks={"an update"} if underway else set())
+        if underway:
+            self._policy_update_queue.put_nowait("a request")
+
+    async def trigger_update_policy(self, *, force_full_update: bool) -> None:
+        """Ask for the policy."""
+        self.policy_requests.append(force_full_update)
+        if len(self.policy_requests) >= self._answered_from:
+            await self._pdp.sync_policy(NEW_POLICIES)
+
+    async def get_base_policy_data(self, *, data_fetch_reason: str) -> None:
+        """Ask for the data."""
+        assert data_fetch_reason
+        self.data_requests += 1
+        self.asked.set()
+        if self.data_requests < self._answered_from:
+            raise ConnectionError
+        await self._pdp.sync_data(NEW_DATA)
+
+    async def stop(self) -> None:
+        """Stop nothing: the requests are answered at once."""
+
+    def reset(self) -> None:
+        """Get ready for a new connection."""
+
+
+@pytest.fixture
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The waits of a second or more, which take no time."""
+    long: list[float] = []
+    original = asyncio.sleep
+
+    async def sleep(seconds: float) -> None:
+        if seconds >= 1:
+            long.append(seconds)
+            seconds = 0
+        await original(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    return long
+
+
+@pytest.mark.parametrize("pick", [min, max])
+async def test_the_sync_after_a_reload_is_repeated_until_opa_has_everything(
+    ordered: OrderedPDP,
+    backup: Path,
+    waits: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    pick: Callable[[float, float], float],
+) -> None:
+    """The policy as a complete one, and less and less often, at moments that differ by PDP."""
+    monkeypatch.setattr(offline_store, "_RANDOM", SimpleNamespace(uniform=pick))
+    _write(backup)
+    server = Updaters(ordered, answered_from=8)
+
+    await ordered.load_store_from_backup()
+    await ordered.repeated_sync()
+
+    assert server.policy_requests == [True] * 8
+    assert server.data_requests == 8
+    share = pick(0.5, 1.5)
+    assert waits == [share * wait for wait in (10, 20, 40, 80, 160, 300, 300, 300, 300)]
+    assert ordered.opa_policies == NEW_POLICIES
+
+
+async def test_a_sync_that_is_under_way_is_not_asked_for_again(
+    ordered: OrderedPDP, backup: Path, waits: list[float]
+) -> None:
+    """A large one can take longer than the wait."""
+    _write(backup)
+    server = Updaters(ordered, answered_from=1)
+    server.is_syncing(underway=True)
+    await ordered.load_store_from_backup()
+    await _until(lambda: len(waits) > 3)
+    assert server.policy_requests == []
+    assert server.data_requests == 0
+
+    server.is_syncing(underway=False)
+    await ordered.repeated_sync()
+    assert server.policy_requests == [True]
+    assert server.data_requests == 1
+
+
+@pytest.mark.parametrize("stopped", ["connection", "pdp"])
+@pytest.mark.usefixtures("waits")
+async def test_the_sync_is_not_repeated_once_the_updaters_are_stopped(
+    ordered: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch, stopped: str
+) -> None:
+    """With a new connection it begins again."""
+
+    async def started(_client: OpalClient, *, shutdown_on_failure: bool) -> None:
+        assert not shutdown_on_failure
+
+    monkeypatch.setattr(OpalClient, "_start_updaters", started)
+    _write(backup)
+    server = Updaters(ordered, answered_from=sys.maxsize)
+    await ordered.load_store_from_backup()
+    await server.asked.wait()
+
+    if stopped == "pdp":
+        ordered.shut_down()
+        await ordered.repeated_sync()
+        return
+    await ordered.disable_opal_server_connectivity()
+    with pytest.raises(asyncio.CancelledError):
+        await ordered.repeated_sync()
+    server.asked.clear()
+    await ordered.enable_opal_server_connectivity()
+    await server.asked.wait()
+
+
+async def test_without_the_updaters_nothing_is_asked_for(
+    ordered: OrderedPDP, backup: Path, waits: list[float]
+) -> None:
+    """The PDP can run without either."""
+    _write(backup)
+    ordered.policy_updater = ordered.data_updater = None
+    await ordered.load_store_from_backup()
+    await ordered.repeated_sync()
+    assert len(waits) == 1
+
+
+async def test_a_change_of_the_data_does_not_end_the_repeated_sync(
+    ordered: OrderedPDP, backup: Path, waits: list[float]
+) -> None:
+    """It is not the base data."""
+    _write(backup)
+    server = Updaters(ordered, answered_from=3)
+    await ordered.load_store_from_backup()
+    await ordered.updater.get_policy_data_config()
+    await ordered.updater.update(_entry("http://opal/bob", "/users/bob"), {"roles": []})
+
+    await ordered.repeated_sync()
+
+    assert server.data_requests == 3
+    assert len(waits) == 4
+
+
 # ---------------------------------------------------------------------- without a policy updater
 
 
@@ -963,6 +1465,8 @@ async def test_the_backup_stays_whole_while_opa_crashes_and_restarts(
     monkeypatch.setattr("opal_client.client.configure_logs", lambda: None)
     _write(backup)
     client = RealPDP(env_id=ENV_ID, data_topics=["policy_data"])
+    # With offline mode on, the updates from the OPAL server wait for the reload.
+    assert {"transaction_context", "set_policies"} <= vars(client.policy_store).keys()
     seen: list[dict[str, Any]] = []
 
     def watch(condition: Callable[[], bool]) -> Callable[[], bool]:
