@@ -102,6 +102,7 @@ pdp:
   #       port: 7000
   #     initialDelaySeconds: 10
   #     periodSeconds: 10
+  #     failureThreshold: 18        # only with offlineMode.enabled (see there)
   #   readiness:
   #     httpGet:
   #       path: /healthy
@@ -112,18 +113,19 @@ pdp:
   # While a startup probe has not yet passed, Kubernetes runs neither of the other two.
   # Both default probes call the PDP's full health check. It fails until the PDP has loaded its
   # policy and its data once, and after that whenever its policy engine or its API process does
-  # not answer, or answers too slowly. It does not fail when a later policy or data update
-  # fails. A failing readiness probe takes the pod out of the Service; a failing liveness probe
-  # restarts it, so a problem that hits every replica at once restarts them all. A lighter
-  # liveness check avoids that, but the PDP still restarts its own policy process after about a
-  # minute of failed checks (below).
+  # not answer, or answers too slowly. With offline mode it also fails after the policy engine
+  # restarted, until the engine has a policy and data again. It does not fail when a later policy
+  # or data update fails. A failing readiness probe takes the pod out of the Service; a failing
+  # liveness probe restarts it, so a problem that hits every replica at once restarts them all. A
+  # lighter liveness check avoids that, but the PDP still restarts its own policy process after
+  # about a minute of failed checks, or three with offlineMode.enabled (below).
   # Example - allow up to 5 minutes (30 x 10s) for a PDP with a large policy to load, and
   # restart a running PDP only when its server stops accepting connections. The PDP also checks
   # itself: it restarts its policy process after PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD
   # failed checks in a row, 5s apart, counted from its start and not from a first success
-  # (default 12, about a minute). A startup probe alone does not hold that off, so raise both
-  # together: 60 x 5s covers the same 5 minutes. The higher limit also applies later, to a policy
-  # process that hangs while running.
+  # (default 12, about a minute; 36 with offlineMode.enabled). A startup probe alone does not hold
+  # that off, so raise both together: 60 x 5s covers the same 5 minutes. The higher limit also
+  # applies later, to a policy process that hangs while running.
   #   pdpEnvs:
   #     - name: PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD
   #       value: "60"
@@ -205,6 +207,11 @@ offlineMode:
   # PDP_ENABLE_OFFLINE_MODE and PDP_OFFLINE_MODE_BACKUP_DIR out of pdp.pdpEnvs. Offline mode needs
   # an environment's API key: with a project or organization key, every start asks the control
   # plane for the environment's.
+  # When the policy engine restarts, the PDP loads the backup into it, and its health check fails
+  # until that is done. So the chart also allows 3 minutes of failed checks: it sets
+  # PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD to 36, and failureThreshold to 18 in the default
+  # liveness probe. A backup that takes longer to load needs more in both places: set the variable
+  # in pdp.pdpEnvs and your own pdp.probes.liveness, which the chart uses as they are.
   enabled: false
   # Without persistence the backup is in an emptyDir volume: a restarted container finds it, and a
   # replaced pod (a rollout, an eviction, a drained node) does not. With it, the backup is in a

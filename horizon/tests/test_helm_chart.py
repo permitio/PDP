@@ -134,6 +134,7 @@ SHARED_PERSISTENCE = {
         "persistence": {"enabled": True, "accessModes": ["ReadWriteMany"]},
     }
 }
+THRESHOLD = "PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD"
 BACKUP_CLAIM = "permitio-pdp-offline-backup"
 EVERY_OPTIONAL_VALUE = {
     **SCHEDULING,
@@ -563,7 +564,59 @@ def test_offline_mode_gives_the_pdp_time_to_start_from_its_backup(
     """The startup probe holds the default liveness probe back until the PDP is up."""
     container = _pdp_container(_render(tmp_path, {**OFFLINE, "pdp": {"probes": probes}}))
     assert container.get("startupProbe") == expected
-    assert container["livenessProbe"] == (probes or {}).get("liveness", DEFAULT_LIVENESS)
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        pytest.param({}, None, id="off"),
+        pytest.param(OFFLINE, "36", id="on"),
+        pytest.param(
+            {"pdp": {"pdpEnvs": [{"name": THRESHOLD, "value": "60"}]}}, "60", id="off-own"
+        ),
+        pytest.param(
+            {**OFFLINE, "pdp": {"pdpEnvs": [{"name": "A", "value": "b"}]}}, "36", id="on-another"
+        ),
+        pytest.param(
+            {**OFFLINE, "pdp": {"pdpEnvs": [{"name": THRESHOLD, "value": 60}]}}, "60", id="on-own"
+        ),
+        pytest.param(
+            {**OFFLINE, "pdp": {"pdpEnvs": [{"name": THRESHOLD, "value": ""}]}}, "", id="on-empty"
+        ),
+    ],
+)
+def test_offline_mode_gives_the_backup_time_to_load(
+    tmp_path: Path, values: dict[str, Any], expected: str | None
+) -> None:
+    """The variable is set once: of two with the same name, the PDP would get the last."""
+    env = _pdp_env(_render(tmp_path, values), THRESHOLD)
+    assert env == ([] if expected is None else [{"name": THRESHOLD, "value": expected}])
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        pytest.param({}, DEFAULT_LIVENESS, id="off"),
+        pytest.param(OFFLINE, {**DEFAULT_LIVENESS, "failureThreshold": 18}, id="on"),
+        pytest.param(
+            {**OFFLINE, "pdp": {"probes": {"startup": PROBES["startup"]}}},
+            {**DEFAULT_LIVENESS, "failureThreshold": 18},
+            id="on-own-startup",
+        ),
+        pytest.param(
+            {**OFFLINE, "pdp": {"probes": {"liveness": PROBES["liveness"]}}},
+            PROBES["liveness"],
+            id="on-own-liveness",
+        ),
+    ],
+)
+def test_offline_mode_changes_only_the_default_liveness_probe(
+    tmp_path: Path, values: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    """A probe in the values stays as it is, and so does the default readiness probe."""
+    container = _pdp_container(_render(tmp_path, values))
+    assert container["livenessProbe"] == expected
+    assert container["readinessProbe"] == DEFAULT_READINESS
 
 
 def test_offline_mode_alone_keeps_the_backup_for_the_life_of_the_pod(tmp_path: Path) -> None:

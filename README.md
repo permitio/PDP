@@ -38,7 +38,10 @@ configuration:
 - A damaged backup is logged and counts as missing, and so does one whose import was cut short three
   times in a row. An empty policy or empty data never replaces a backup that has some.
 - When OPA restarts, `/healthy` and `/ready` fail until OPA has the backup, or the whole policy and
-  data from the control plane.
+  data from the control plane. With Docker, also pass
+  `-e PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD=36`: it gives OPA 3 minutes to load them before the
+  PDP restarts its policy process, instead of one. The Helm chart does this by itself. A load that
+  takes more than 3 minutes needs a higher value.
 - In the Helm chart, set `offlineMode.enabled`, and `offlineMode.persistence.enabled` to keep the
   backup when a pod is replaced. The claim stays when you uninstall the release. A release with
   another name must name it in `offlineMode.persistence.existingClaim`.

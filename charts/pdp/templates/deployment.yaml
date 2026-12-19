@@ -113,6 +113,11 @@ spec:
             {{- if $offlineMode.enabled }}
             - name: PDP_ENABLE_OFFLINE_MODE
               value: "true"
+            {{- if ne (include "pdp.setsFailureThreshold" .) "true" }}
+            # 36 checks, 5 seconds apart: 3 minutes to load the backup when the policy engine restarts.
+            - name: PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD
+              value: "36"
+            {{- end }}
             {{- end }}
             {{- if .Values.pdp.debug_mode }}
             - name: PDP_DEBUG
@@ -167,6 +172,9 @@ spec:
               port: 7000
             initialDelaySeconds: 10
             periodSeconds: 10
+            {{- if $offlineMode.enabled }}
+            failureThreshold: 18
+            {{- end }}
           {{- end }}
           readinessProbe:
           {{- if $probes.readiness }}

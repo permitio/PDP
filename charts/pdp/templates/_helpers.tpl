@@ -54,6 +54,17 @@ Fail on pod settings that a template would misread rather than render
 {{- end }}
 
 {{/*
+"true" when pdp.pdpEnvs sets how many failed health checks the PDP's policy process may have in a row
+*/}}
+{{- define "pdp.setsFailureThreshold" -}}
+{{- $set := false -}}
+{{- range .Values.pdp.pdpEnvs -}}
+{{- if eq .name "PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD" -}}{{- $set = true -}}{{- end -}}
+{{- end -}}
+{{- $set -}}
+{{- end }}
+
+{{/*
 Fail on offline mode settings that contradict each other or that a template would misread
 */}}
 {{- define "pdp.validateOfflineMode" -}}
