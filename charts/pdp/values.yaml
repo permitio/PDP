@@ -152,7 +152,7 @@ pdp:
   # The image runs as the user "permit", UID 1000 and GID 1001. It names that user rather than
   # giving its UID, so runAsNonRoot needs runAsUser beside it, or the container is refused at
   # start. On OpenShift, leave out runAsUser and runAsGroup: the SCC assigns them, and refuses a
-  # pod that asks for a UID outside the namespace's range.
+  # pod that asks for a UID outside the namespace's range. The image runs under any UID in group 0.
   # podSecurityContext applies to every container in the pod, the logs-forwarder sidecar
   # (logs_forwarder.enabled) too, which must run as root to write its database under /var/log.
   # So set the user in securityContext, which covers only the PDP container.

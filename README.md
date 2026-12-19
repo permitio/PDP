@@ -11,6 +11,9 @@ You can run a PDP in a docker container by running the following command:
 docker run -it -p 7766:7000 -e PDP_API_KEY=<YOUR_API_KEY> -e PDP_DEBUG=True permitio/pdp-v2:latest
 ```
 
+The image runs as the user `permit` (UID 1000, GID 1001). It also runs under any other user ID in
+group 0, which is what OpenShift assigns to a pod.
+
 ### Offline mode
 With `PDP_ENABLE_OFFLINE_MODE=true` the PDP keeps a backup of its configuration, policy and data, and
 starts from it when it cannot reach the control plane. Keep the backup directory on a volume, or it

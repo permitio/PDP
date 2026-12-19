@@ -417,6 +417,17 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     python /tmp/check_aiofiles_override.py && \
     python /tmp/check_trust_store.py
 
+# The image also runs under a user ID that the cluster assigns, in group 0, as on OpenShift. So
+# group 0 gets the owner's rights on the directories that the PDP writes to: the home directory
+# (OPA's config and the PDP's state), the offline backup, and /app itself, where the log file
+# goes unless OPAL_LOG_FILE_PATH says otherwise. What /app holds keeps its group. `permit` still
+# owns them all, and is the default user.
+RUN chgrp 0 /app && chmod g=u /app && \
+    chgrp -R 0 /home/permit /app/backup && chmod -R g=u /home/permit /app/backup
+
+# An assigned user ID has no home directory of its own.
+ENV HOME=/home/permit
+
 USER permit
 
 # Copy the application code
