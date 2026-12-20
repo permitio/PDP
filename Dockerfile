@@ -105,7 +105,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 #
 # Auditability: the toolchain is recorded in the binary's build info, survives `-s -w`,
 # and is readable with `go version` on an extracted copy - extracted, because the
-# runtime base is python:3.13.18-alpine3.23 and ships no Go. That is an after-the-fact
+# runtime base is python:3.13.18-alpine3.24 and ships no Go. That is an after-the-fact
 # audit, not a gate. The gates are the Docker Scout and Trivy scans in tests.yml and
 # release.yml, and scheduled-security-scan.yml re-scans published tags (PER-15358).
 #
@@ -212,7 +212,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # MAIN IMAGE ----------------------------------------
 # Main image setup (optimized)
 # ---------------------------------------------------
-# Python 3.13 (>= 3.13.18 since PER-17853; see the floor in the apk layer) on Alpine 3.23.
+# Python 3.13 (>= 3.13.18 since PER-17853; see the floor in the apk layer) on Alpine 3.24.
 # Moved off python:3.10-alpine3.22 to clear four CPython CVEs that CPE-based scanners raise
 # against the 3.10 interpreter (PER-15358):
 #   CVE-2026-6019  (http.cookies Morsel.js_output escaping) - fixed in 3.13.14
@@ -273,7 +273,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # 3.13.18 - because "a rebuild will pick it up" only holds if something rebuilds. See the
 # pinning note below.
 #
-# The tag names the patch version (3.13.18-alpine3.23, not 3.13-alpine3.23) since PER-17853.
+# The tag names the patch version (3.13.18-alpine3.24, not 3.13-alpine3.24) since PER-17853.
 # Dependabot never bumped the 3.13.15 digest while the interpreter collected ten CVEs
 # (CVE-2026-19445 among them): the updater offers the highest tag of the same shape, so its
 # only python PRs were 3.14 moves nobody could merge (#391, #392), and the 7-day cooldown -
@@ -292,7 +292,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # pinning a per-arch digest instead would break the linux/amd64 + linux/arm64 build.
 #
 # Why pin at all, when floating the tag sounds strictly fresher: upstream rebuilds these
-# tags IN PLACE. `python:3.13.18-alpine3.23` can silently gain a new digest with patched
+# tags IN PLACE. `python:3.13.18-alpine3.24` can silently gain a new digest with patched
 # OpenSSL, and because the tag string never changes there is nothing for anyone - human
 # or bot - to notice. A floating tag is only fresh at the instant of a build, and nothing
 # triggers builds. Pinning inverts that: the drift arrives as a digest-bump PR that CI
@@ -308,7 +308,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # same Dependabot `docker` entry as the other base images.
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
-FROM python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2 AS main
+FROM python:3.13.18-alpine3.24@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e AS main
 
 WORKDIR /app
 

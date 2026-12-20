@@ -5,7 +5,7 @@
 name = "permit-pdp"
 version = "0.2.0"
 description = "The Python side of the Permit.io PDP: OPAL client, policy-store sync and the PDP API."
-# uv.lock is resolved for the interpreter the image ships (Dockerfile: python:3.13.18-alpine3.23)
+# uv.lock is resolved for the interpreter the image ships (Dockerfile: python:3.13.18-alpine3.24)
 # and nothing else. uv ignores Requires-Python UPPER bounds of dependencies when it locks, so
 # CI also installs the exported lock with pip on 3.13, which does enforce them.
 requires-python = "==3.13.*"
