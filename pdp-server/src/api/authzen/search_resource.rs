@@ -42,7 +42,8 @@ pub struct ResourceSearchResponse {
     /// subject can perform the action. A tenant-level role alone does not make a resource a
     /// result: the results are the resources whose own entry in OPA's `user_permissions` grants
     /// the action. Resources granted only by ABAC rules are listed when the request's `context`
-    /// has `enable_abac_user_permissions: true`, and are returned without properties.
+    /// sets `enable_abac_user_permissions` to any value but `false`, and are returned without
+    /// properties.
     ///
     /// A search for the `__tenant` type returns every tenant synced to the PDP that OPA's
     /// `user_permissions` lists for the subject, whatever the requested action, with the
@@ -602,7 +603,8 @@ mod tests {
             "result": {
                 "permissions": {
                     "document:doc-2": permission_entry("document", "doc-2", &json!({})),
-                    "folder:doc-1": instance_entry("folder", "doc-1", &json!({}), &["document:can_read"]),
+                    "folder:doc-1":
+                        instance_entry("folder", "doc-1", &json!({}), &["document:can_read"]),
                     "document:doc-10": permission_entry("document", "doc-10", &json!({})),
                     "shared-copy-b": permission_entry("document", "shared", &json!({"copy": "b"})),
                     "document:Doc-9": permission_entry("document", "Doc-9", &json!({})),
@@ -715,6 +717,27 @@ mod tests {
         assert_eq!(body["results"].as_array().map(Vec::len), Some(7));
     }
 
+    #[tokio::test]
+    async fn test_resource_search_fails_when_the_user_permissions_query_fails() {
+        let fixture = TestFixture::new().await;
+        fixture
+            .add_opa_mock(
+                http::Method::POST,
+                "/v1/data/permit/user_permissions",
+                json!({}),
+                http::StatusCode::INTERNAL_SERVER_ERROR,
+                1,
+            )
+            .await;
+
+        let response = fixture
+            .post("/access/v1/search/resource", &resource_search_request())
+            .await;
+
+        response.assert_status(http::StatusCode::INTERNAL_SERVER_ERROR);
+        fixture.opa_mock.verify().await;
+    }
+
     /// `user_permissions` as OPA returns it for frank with `resource_types: ["file"]`: a reader
     /// on a1 and b1, an owner of a2, and an auditor on c1, whose only action starts with `read`.
     fn frank_file_permissions_response() -> serde_json::Value {
@@ -722,7 +745,8 @@ mod tests {
             "result": {
                 "permissions": {
                     "file:a1": instance_entry("file", "a1", &json!({}), &["file:read"]),
-                    "file:a2": instance_entry("file", "a2", &json!({}), &["file:read", "file:delete"]),
+                    "file:a2":
+                        instance_entry("file", "a2", &json!({}), &["file:read", "file:delete"]),
                     "file:b1": instance_entry("file", "b1", &json!({}), &["file:read"]),
                     "file:c1": instance_entry("file", "c1", &json!({}), &["file:read_all"])
                 }
@@ -919,9 +943,9 @@ mod tests {
 
     /// `user_permissions` as OPA returns it with `enable_abac_user_permissions` for user-1: ABAC
     /// rules grant `delete` on Document:doc-1 and on Document:doc:3, whose key has a `:` (entries
-    /// with no `resource`), and a role on the instance grants `delete` on Document:doc-2. OPA returns the
-    /// ABAC entries whatever the tenant filter is. The `orphan` entry has no `resource` and a key
-    /// with no `:`, so it names no resource and is skipped.
+    /// with no `resource`), and a role on the instance grants `delete` on Document:doc-2. OPA
+    /// returns the ABAC entries whatever the tenant filter is. The `orphan` entry has no
+    /// `resource` and a key with no `:`, so it names no resource and is skipped.
     fn abac_permissions_response() -> serde_json::Value {
         json!({
             "result": {
@@ -1053,7 +1077,8 @@ mod tests {
             "result": {
                 "permissions": {
                     "__tenant:t2": tenant_role_entry("t2", &json!({"plan": "pro"}), &["doc:read"]),
-                    "__tenant:acme": tenant_role_entry("acme", &json!({"region": "eu"}), &["doc:write"]),
+                    "__tenant:acme":
+                        tenant_role_entry("acme", &json!({"region": "eu"}), &["doc:write"]),
                     "__tenant:beta": tenant_role_entry("beta", &json!({}), &[]),
                     "doc:d1": {
                         "permissions": ["doc:read", "__tenant:read"],
