@@ -7,6 +7,7 @@ use crate::opa_client::resource_instances::query_resource_instance_tenant;
 use crate::opa_client::user_permissions::{
     query_user_permissions, UserPermissionsQuery, UserPermissionsResult,
 };
+use crate::opa_client::ForwardingError;
 use crate::openapi::AUTHZEN_TAG;
 use crate::state::AppState;
 use axum::{
@@ -95,15 +96,6 @@ fn abac_enabled(context: &HashMap<String, serde_json::Value>) -> bool {
         .is_some_and(|flag| flag != &serde_json::Value::Bool(false))
 }
 
-/// `context` without the flag that asks OPA's `user_permissions` for ABAC grants.
-fn without_abac(
-    context: &HashMap<String, serde_json::Value>,
-) -> HashMap<String, serde_json::Value> {
-    let mut context = context.clone();
-    context.remove(ABAC_USER_PERMISSIONS);
-    context
-}
-
 /// The tenant of the searched resource: the key of a `__tenant` resource, otherwise
 /// `resource.properties.tenant` when it is given, otherwise the tenant of the resource instance
 /// synced to the PDP. `None` when none is known.
@@ -136,78 +128,60 @@ async fn resource_tenant(
         })
 }
 
+/// The subject's `user_permissions` entries for the searched resource and for its tenant, when
+/// the tenant is known.
+///
 /// `resource_opa_key` is the resource's `<type>:<key>`, the form `user_permissions` takes
 /// resources in. For a `__tenant` resource it is `__tenant:<key>`, the form it matches tenants
 /// by.
 ///
-/// Without ABAC, the query also asks for the tenant's entry when the tenant is known. With
-/// ABAC, the tenant's entry comes from [`tenant_entry_query`] instead, and a `__tenant` search
-/// is sent without ABAC: only tenant entries count there.
-fn user_permissions_query(
-    req: &ActionSearchRequest,
-    context: &HashMap<String, serde_json::Value>,
-    tenant: Option<&String>,
-    resource_opa_key: Option<String>,
-) -> UserPermissionsQuery {
-    let searching_tenant = req.resource.r#type == TENANT_TYPE;
-    let abac = abac_enabled(context);
-    let mut resource_types = vec![req.resource.r#type.clone()];
+/// One query asks for both. With ABAC, it asks for the resource's entries only, and a second
+/// query, sent without the ABAC flag, asks for the tenant's. Tenant entries in the first answer
+/// and other entries in the second are left out. A search for a `__tenant` resource is one query
+/// without ABAC.
+async fn query_entries(
+    state: &AppState,
+    request: ActionSearchRequest,
+    tenant: Option<&str>,
+    resource_opa_key: Option<&str>,
+) -> Result<HashMap<String, UserPermissionsResult>, ForwardingError> {
+    let resource_type = request.resource.r#type;
+    let searching_tenant = resource_type == TENANT_TYPE;
+    let mut context = request.context.unwrap_or_default();
+    if searching_tenant && abac_enabled(&context) {
+        context.remove(ABAC_USER_PERMISSIONS);
+    }
+    let abac = abac_enabled(&context);
+    let mut resource_types = vec![resource_type];
     if tenant.is_some() && !searching_tenant && !abac {
         resource_types.push(TENANT_TYPE.to_string());
     }
-    let context = if searching_tenant && abac {
-        without_abac(context)
-    } else {
-        context.clone()
-    };
-    UserPermissionsQuery {
-        user: req.subject.clone().into(),
-        tenants: tenant.map(|tenant| vec![tenant.clone()]),
-        resources: resource_opa_key.map(|key| vec![key]),
+    let query = UserPermissionsQuery {
+        user: request.subject.into(),
+        tenants: tenant.map(|tenant| vec![tenant.to_string()]),
+        resources: resource_opa_key.map(|key| vec![key.to_string()]),
         resource_types: Some(resource_types),
-        context: Some(context),
+        context: Some(context.clone()),
+    };
+    let mut entries = query_user_permissions(state, &query).await?;
+    if !abac {
+        return Ok(entries);
     }
-}
 
-/// With ABAC, the query for the subject's entry in `tenant`, sent without ABAC so that the
-/// entry holds only what tenant-level roles grant.
-fn tenant_entry_query(
-    req: &ActionSearchRequest,
-    context: &HashMap<String, serde_json::Value>,
-    tenant: &str,
-) -> UserPermissionsQuery {
-    UserPermissionsQuery {
-        user: req.subject.clone().into(),
-        tenants: Some(vec![tenant.to_string()]),
+    entries.retain(|opa_key, _| tenant_key_of(opa_key).is_none());
+    let Some(tenant) = tenant else {
+        return Ok(entries);
+    };
+    context.remove(ABAC_USER_PERMISSIONS);
+    let tenant_query = UserPermissionsQuery {
         resources: Some(vec![format!("{TENANT_TYPE}:{tenant}")]),
         resource_types: Some(vec![TENANT_TYPE.to_string()]),
-        context: Some(without_abac(context)),
-    }
-}
-
-/// Sends `queries` to OPA's `user_permissions` and returns the entries of their answers. With
-/// `separate_tenant_entry`, the second query is the tenant entry's: tenant entries are taken
-/// only from its answer, and only tenant entries are taken from it.
-async fn query_entries(
-    state: &AppState,
-    queries: &[UserPermissionsQuery],
-    separate_tenant_entry: bool,
-) -> Result<Vec<(String, UserPermissionsResult)>, AuthZenError> {
-    let mut entries = Vec::new();
-    for (index, query) in queries.iter().enumerate() {
-        let answer = query_user_permissions(state, query).await.map_err(|err| {
-            log::error!("Failed to process AuthZen action search request: {err:?}");
-            AuthZenError::from(err)
-        })?;
-        let is_tenant_entry_answer = index > 0;
-        for (opa_key, result) in answer {
-            let is_tenant_entry = tenant_key_of(&opa_key).is_some();
-            if separate_tenant_entry && is_tenant_entry != is_tenant_entry_answer {
-                continue;
-            }
-            entries.push((opa_key, result));
-        }
-    }
+        context: Some(context),
+        ..query
+    };
+    let mut tenant_entries = query_user_permissions(state, &tenant_query).await?;
+    tenant_entries.retain(|opa_key, _| tenant_key_of(opa_key).is_some());
+    entries.extend(tenant_entries);
     Ok(entries)
 }
 
@@ -244,24 +218,20 @@ pub async fn search_action_handler(
     let tenant_opa_key = tenant
         .as_ref()
         .map(|tenant| format!("{TENANT_TYPE}:{tenant}"));
-    let context = request.context.clone().unwrap_or_default();
-    // With ABAC, OPA can add ABAC grants to the tenant's entry, evaluated on a resource with
-    // only a type and a tenant. Those entries are dropped here, and the tenant's entry is read
-    // from a second query sent without ABAC.
-    let separate_tenant_entry = abac_enabled(&context) && !searching_tenant;
-    let mut queries = vec![user_permissions_query(
-        &request,
-        &context,
-        tenant.as_ref(),
-        resource_opa_key.clone(),
-    )];
-    if let (true, Some(tenant)) = (separate_tenant_entry, &tenant) {
-        queries.push(tenant_entry_query(&request, &context, tenant));
-    }
 
-    let permissions_map = match query_entries(&state, &queries, separate_tenant_entry).await {
+    let permissions_map = match query_entries(
+        &state,
+        request,
+        tenant.as_deref(),
+        resource_opa_key.as_deref(),
+    )
+    .await
+    {
         Ok(permissions_map) => permissions_map,
-        Err(authzen_error) => return authzen_error.into_response(),
+        Err(err) => {
+            log::error!("Failed to process AuthZen action search request: {err:?}");
+            return AuthZenError::from(err).into_response();
+        }
     };
     // OPA lists permissions as `<resource type>:<action>`. The results are the permissions on
     // the requested resource type, named by the full permission key; a tenant's are all of its
