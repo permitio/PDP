@@ -1,8 +1,8 @@
 # Historical findings of the full-history gitleaks scan (scheduled-security-scan.yml), triaged on
-# 2026-12-16: revoked Permit API keys, test fixtures and false positives. Each line is a
-# fingerprint, commit:file:rule:line, so gitleaks skips only that finding; the same value in
-# any other commit, file or line is still reported. Add a line only for a triaged finding, under
-# the heading that says why it needs no action.
+# 2026-12-16: revoked Permit API keys, an old sidecar token, test fixtures and false positives.
+# Each line is a fingerprint, commit:file:rule:line, so gitleaks skips only that finding; the
+# same value in any other commit, file or line is still reported. Add a line only for a triaged
+# finding, under the heading that says why it needs no action.
 
 # Permit API keys committed in the past and since revoked: each returned 401 on 2026-12-16.
 231426052776e667d725525254e2386ac9f3513e:helm/values-prod.yaml:permit-api-key:10
@@ -10,6 +10,14 @@
 af8ae759ea03070cd11cf3691fbbb5fa2f0703f7:.github/workflows/test_release.yml:permit-api-key:25
 deede8feebb55849c60e437faa6478239b945e21:.github/workflows/test_release.yml:permit-api-key:24
 e444fa6894da44fa8fd7731c4b3af2fb24d7c8dc:.github/workflows/test_release.yml:permit-api-key:24
+
+# The sidecar's old default token: one value, under two variable names in horizon/config.py,
+# in four commits from 2020 and 2021. It was removed from the code in 2022, and the API
+# refused it with 401 on 2026-12-16.
+c04eb8dd00117edeec9cb33af7c7ef7b96c80785:horizon/config.py:generic-api-key:13
+25d63f38a6949c0a3ea39843cb6726593b050763:horizon/config.py:generic-api-key:15
+782deb3737c7ecb8d6a490719814576f85bd75ef:horizon/config.py:generic-api-key:17
+5075168a0ead8b7e385cedfe8f6cc72f248c7869:horizon/config.py:generic-api-key:17
 
 # Test fixtures: made-up keys the tests use.
 22b63810cb2d215e619d8c97b50f07b4b4d9c125:horizon/tests/test_config_redaction.py:permit-api-key:31
