@@ -11,16 +11,17 @@ description = "The Python side of the Permit.io PDP: OPAL client, policy-store s
 requires-python = "==3.13.*"
 dependencies = [
     "aiohttp>=3.14.3,<4",
-    # Floor 0.135.0 is opal-common/opal-client 0.10's own fastapi floor.
-    # It also keeps the contract the route-auth audit depends on: get_flat_dependant propagates
-    # sub-dependants into flat_dependant.dependencies from 0.124.0, which _route_auth_gates in
-    # horizon/tests/test_route_auth_audit.py reads. See PER-15249, PER-16197.
-    # Capped <0.137: 0.137.0 stopped flattening include_router() into app.router.routes (it keeps
-    # _IncludedRouter wrappers, and upstream now calls router.routes internal). _remove_opal_trigger_routes
-    # in horizon/pdp.py finds OPAL's trigger routes by walking that list, so on 0.137+ it finds none
-    # and refuses to start, as designed; the route-auth audit walks it too. Lift the cap only with a
-    # rework of both that does not depend on router.routes.
-    "fastapi>=0.135.0,<0.137",
+    # The floor clears CVE-2026-155328 (GHSA-f56c-v883-vx8r, quadratic processing of request
+    # parameters, HIGH), fixed in 0.163.2 (PER-17864). opal-common/opal-client 0.10's own floor is
+    # 0.135.0. From 0.137.0, app.router.routes keeps each include_router() as a nested router
+    # instead of a flat list of routes: _remove_opal_trigger_routes in horizon/pdp.py walks into
+    # them, and the route-auth audit (horizon/tests/test_route_auth_audit.py) reads routes through
+    # fastapi.routing.iter_route_contexts. See PER-15249, PER-16197.
+    # Capped a minor at a time: minors break things here (0.137 the route tree, later ones removed
+    # helpers and changed request parsing). The removal edits FastAPI's router tree, which FastAPI
+    # does not document. Before raising the cap, read the release notes from the cap up and run
+    # test_route_auth_audit.py and test_opal_trigger_auth.py on the new version.
+    "fastapi>=0.163.2,<0.169",
     "Jinja2>=3.1.2,<4",
     # opal-common/opal-client 0.10 are pydantic 2 (their floor is 2.9.0). PER-16197.
     # The floor clears CVE-2026-133424 and CVE-2026-133429 (keys that fail validation kept as extra
