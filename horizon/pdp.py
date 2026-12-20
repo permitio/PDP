@@ -9,8 +9,8 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import aiohttp
-from fastapi import Depends, FastAPI, HTTPException, status
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, status
+from fastapi.routing import APIRoute, iter_route_contexts
 from loguru import logger
 from logzio.handler import LogzioHandler
 from opal_client.client import OpalClient
@@ -313,18 +313,17 @@ def _remove_opal_trigger_routes(app: FastAPI) -> None:
     Remove-then-add, never add-only: Starlette matches routes first-match-wins, so a lingering
     OPAL route would shadow the replacement AND stay ungated + un-debounced.
 
-    Fails loud (``SystemExit``) if either path is missing - e.g. an OPAL upgrade renamed a route.
-    A silently-skipped removal would leave the original ungated, un-debounced OPAL handler in
-    place, reopening exactly the amplification/auth hole this replacement closes.
-    """
-    removed: set[str] = set()
-    # Iterate over a copy: we mutate app.router.routes inside the loop.
-    for route in list(app.router.routes):
-        if isinstance(route, APIRoute) and route.path in OPAL_TRIGGER_ROUTE_PATHS:
-            app.router.routes.remove(route)
-            removed.add(route.path)
+    OpalClient mounts each route through ``include_router()``, and from FastAPI 0.137 the app
+    keeps an included router as a nested node of ``app.router.routes`` rather than copying its
+    routes in, so the removal walks into every included router.
 
-    missing = OPAL_TRIGGER_ROUTE_PATHS - removed
+    Fails loud (``SystemExit``) if either path is missing - e.g. an OPAL upgrade renamed a route
+    - or if FastAPI still serves one after the removal. FastAPI documents no way to remove a
+    route, so the result is checked through ``iter_route_contexts``, its supported view of the
+    routes as served. A silently-skipped removal would leave the original ungated, un-debounced
+    OPAL handler in place, reopening exactly the amplification/auth hole this replacement closes.
+    """
+    missing = OPAL_TRIGGER_ROUTE_PATHS - _remove_api_routes(app.router, OPAL_TRIGGER_ROUTE_PATHS)
     if missing:
         logger.critical(
             "Could not find OPAL trigger route(s) {} to replace - not found on the app. Refusing "
@@ -332,6 +331,40 @@ def _remove_opal_trigger_routes(app: FastAPI) -> None:
             ", ".join(sorted(missing)),
         )
         raise SystemExit(GUNICORN_EXIT_APP)
+
+    still_served = {
+        context.path
+        for context in iter_route_contexts(app.router.routes)
+        if isinstance(context.route, APIRoute) and context.path in OPAL_TRIGGER_ROUTE_PATHS
+    }
+    if still_served:
+        logger.critical(
+            "OPAL trigger route(s) {} are still served after their removal. Refusing to start "
+            "with potentially unauthenticated, un-debounced update-trigger endpoints.",
+            ", ".join(sorted(still_served)),
+        )
+        raise SystemExit(GUNICORN_EXIT_APP)
+
+
+def _remove_api_routes(router: APIRouter, paths: frozenset[str]) -> set[str]:
+    """Remove the APIRoutes at ``paths`` from ``router`` and the routers it includes.
+
+    A route's path is matched as its own router declares it, without the prefix of an
+    ``include_router()``: OpalClient includes its routers without one.
+
+    Returns:
+        The paths of the routes removed.
+    """
+    removed: set[str] = set()
+    # Iterate over a copy: the loop removes from router.routes.
+    for route in list(router.routes):
+        if isinstance(route, APIRoute) and route.path in paths:
+            router.routes.remove(route)
+            removed.add(route.path)
+        included_router = getattr(route, "original_router", None)
+        if isinstance(included_router, APIRouter):
+            removed |= _remove_api_routes(included_router, paths)
+    return removed
 
 
 def _warn_if_opal_verifier_disabled(opal_client: OpalClient) -> None:

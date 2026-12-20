@@ -60,11 +60,11 @@ updates:
       # release the PDP pins allows tenacity 9.
       - dependency-name: "tenacity"
         versions: [">=9"]
-      # fastapi 0.137.0 stopped flattening included routers into app.router.routes, which the
-      # PDP's OPAL trigger-route swap walks (see the fastapi note in pyproject.toml). A PR past
-      # the cap would fail the resolve; drop this with the cap.
+      # fastapi is capped a minor at a time in pyproject.toml, because its minors have broken
+      # the PDP's OPAL trigger-route swap and route-auth audit (see the fastapi note there). A PR
+      # past the cap would fail the resolve; move this with the cap.
       - dependency-name: "fastapi"
-        versions: [">=0.137.0"]
+        versions: [">=0.169.0"]
       # websockets is pinned exactly and bumped BY HAND on purpose. pyproject.toml
       # records why: during review of #329 the validated build shipped 16.1.1 and 17.0
       # published hours later, so the next rebuild would have carried an unvalidated
