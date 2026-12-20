@@ -1,0 +1,170 @@
+{
+  "message": "security",
+  "case": "worst-case",
+  "channel": "security",
+  "when": "A test of the limits, not a real run: every part alerts, with 65 findings, long lists of everything, special characters and a long branch name.",
+  "payload": {
+    "text": ":rotating_light: Security alert: the security scan of permitio/PDP (feature/a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-n…): 33 HIGH/CRITICAL findings; an incomplete Trivy scan; a cargo audit job that was cancelled; 38 cargo deny errors; a Dependabot pull request open for 120 days; 120 gitleaks findings; a gitleaks job that failed; 3 verified secrets; 9 open secret scanning alerts; 10 code scanning alerts at critical, high or error; 3 High zizmor findings; 15 waiver problems; 32 findings below HIGH; 17 cargo audit warnings; 24 cargo deny warnings; 9 waived Dependabot alerts; 30 other code scanning alerts; 11 zizmor findings below High; 15 accepted waivers; 12 waivers expiring within 30 days.",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": ":rotating_light: Security alert: permitio/PDP (feature/a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-nam…",
+          "emoji": true
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Security scan*: 33 HIGH/CRITICAL findings; an incomplete Trivy scan; a cargo audit job that was cancelled; 38 cargo deny errors; a Dependabot pull request open for 120 days; 120 gitleaks findings; a gitleaks job that failed; 3 verified secrets; 9 open secret scanning alerts; 10 code scanning alerts at critical, high or error; 3 High zizmor findings; 15 waiver problems; 32 findings below HIGH; 17 cargo audit warnings; 24 cargo deny warnings; 9 waived Dependabot alerts; 30 other code scanning alerts; 11 zizmor findings below High; 15 accepted waivers; 12 waivers expiring within 30 days."
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Images*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *Trivy* · published tags\n`pdp-v2:0.9.0-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe…`: 3 unknown, incomplete (’reports/trivy-0.json’ is not JSON: &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl ne…)\n`pdp-v2:0.9.1-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe…`: 1 critical, 2 high, 3 unknown\n`pdp-v2:0.9.2-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe…`: 2 critical, 4 high, 3 unknown\n`pdp-v2:0.9.3-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe…`: 3 critical, 6 high, 3 unknown, incomplete (’reports/trivy-3.json’ is not JSON: &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl ne…)\n`pdp-v2:0.9.4-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe…`: 4 critical, 8 high, 3 unknown\n`pdp-v2:0.9.5-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe…`: 5 critical, 10 high, 3 unknown\n`pdp-v2:0.9.6-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe…`: 6 critical, 12 high, 3 unknown, incomplete (’reports/trivy-6.json’ is not JSON: &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl ne…)\n`pdp-v2:0.9.7-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe…`: 7 critical, 14 high, 3 unknown\n…and 4 more."
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *Docker Scout*\n`pdp-v2:latest`: 40 high, 300 medium"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Dependencies*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *Python audit*\nTrivy &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～… on `uv.lock and requirements files &lt;!channel&gt; @​here &amp; *bold* _it…`: 40 high, 300 medium\npip-audit &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿… on `uv.lock &lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe| &lt;ht…`: 40 high, 300 medium"
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *cargo audit*\nCargo.lock &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| …: 40 high, 300 medium\nThe cargo audit job was cancelled.\n17 warnings: unmaintained or yanked crates."
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *cargo deny* · Cargo.lock\nadvisories: 31 errors, 12 warnings\nbans: 4 errors, 9 warnings\nlicenses: 2 errors\nsources: 1 error, 3 warnings"
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *Dependabot alerts*\nopen alerts &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe|…: 40 high, 300 medium\n9 alerts waived."
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *Dependabot pull requests*\n40 open pull requests, the oldest 120 days old."
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Secrets*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *gitleaks* · whole history\n120 findings in the history. Run `gitleaks git --redact -v` in a clone to see where.\nThe job failed after counting; the run's log says why."
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *TruffleHog* · verified secrets, whole history\n3 secrets in the history still work. Revoke each one where it was issued.\n:x: Where each one is was not posted: that step failed. Run `LOCATIONS_FILE=/dev/stdout .github/scripts/trufflehog-verified.sh` in a clone to see it."
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *GitHub secret scanning* · open alerts\n9 open alerts, 3 active: A secret type &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pip…\n<https://github.com/permitio/PDP/security/secret-scanning|Secret scanning> lists each one."
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Code and workflows*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *GitHub code scanning* · open alerts, default branch\n40 open alerts: 5 critical, 5 high, 5 errors, 5 medium, 5 warnings, 5 low, 5 notes, 5 without a severity.\n20 of them from Trivy or Docker Scout, which their own parts report.\n• <https://github.com/permitio/PDP/security/code-scanning/0?ref=%3C!channel%3E%20%40here%20&amp;%20*bold*%20_it_%20~s~%20`code`%20%7Cpipe%7C%20%3Chttps://evil.example%7Cclick%3E%20%E2%80%AErtl%E2%80%8Bnext%20line%20%F0%9F%9A%80|py/a-long-rule-name-a-long-rule-name-a-long-rule-name-a-long-rule-name-0-&lt;!chann…> (CodeQL &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s…, critical)\n• <https://github.com/permitio/PDP/security/code-scanning/2?ref=%3C!channel%3E%20%40here%20&amp;%20*bold*%20_it_%20~s~%20`code`%20%7Cpipe%7C%20%3Chttps://evil.example%7Cclick%3E%20%E2%80%AErtl%E2%80%8Bnext%20line%20%F0%9F%9A%80|py/a-long-rule-name-a-long-rule-name-a-long-rule-name-a-long-rule-name-2-&lt;!chann…> (CodeQL &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s…, error)\n• <https://github.com/permitio/PDP/security/code-scanning/8?ref=%3C!channel%3E%20%40here%20&amp;%20*bold*%20_it_%20~s~%20`code`%20%7Cpipe%7C%20%3Chttps://evil.example%7Cclick%3E%20%E2%80%AErtl%E2%80%8Bnext%20line%20%F0%9F%9A%80|py/a-long-rule-name-a-long-rule-name-a-long-rule-name-a-long-rule-name-8-&lt;!chann…> (CodeQL &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s…, critical)\n…and 7 more."
+          },
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *zizmor* · workflows\n14 findings: 3 high, 3 medium, 3 low, 3 informational, 2 unknown.\n• <https://docs.zizmor.sh/audits/#an-audit-0|an-audit-0-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.exampl…>, confidence low\n• <https://docs.zizmor.sh/audits/#an-audit-5|an-audit-5-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.exampl…>, confidence low\n• <https://docs.zizmor.sh/audits/#an-audit-10|an-audit-10-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.examp…>, confidence low"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Waivers*"
+        }
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": ":rotating_light: *Waiver check*\n15 waivers accepted, 12 expiring within 30 days.\n15 problems, listed below."
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*65 findings*, worst first (see <https://github.com/permitio/PDP/actions/runs/42|the run> for every one)\n• *CRITICAL 10.0* CVE-2026-70030-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pi… `a-long-package-name-0@30.0.0, a-long-package-name-1@30.0.0, a-long-package-name-2@30.0.0` +2 more — A long advisory title of many words, &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl n… bump it in the OPA build repo's go.mod &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 then more then more then mo… _(Trivy latest, Trivy 0.9.16 &lt;!channel&gt; @​here &amp; ∗bold∗ ＿…, Docker Scout latest, pip-audit, +1 more)_\n• *CRITICAL 9.0* <https://avd.aquasec.com/nvd/cve-2026-70042?a=1&amp;b=%3C!channel%3E%20%40here%20&amp;%20*bold*%20_it_%20~s~%20`code`%20%7Cpipe%7C%20%3Chttps://evil.example%7Cclick%3E%20%E2%80%AErtl%E2%80%8Bnext%20line%20%F0%9F%9A%80|CVE-2026-70042> `a-long-package-name-0@42.0.0, a-long-package-name-1@42.0.0, a-long-package-name-2@42.0.0` +2 more — A long advisory title of many words, &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl n… bump it in the OPA build repo's go.mod &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 then more then more then mo… _(Trivy latest, Trivy 0.9.16 &lt;!channel&gt; @​here &amp; ∗bold∗ ＿…, Docker Scout latest, pip-audit, +1 more)_\n• *CRITICAL 8.0* <https://avd.aquasec.com/nvd/cve-2026-70054?a=1&amp;b=%3C!channel%3E%20%40here%20&amp;%20*bold*%20_it_%20~s~%20`code`%20%7Cpipe%7C%20%3Chttps://evil.example%7Cclick%3E%20%E2%80%AErtl%E2%80%8Bnext%20line%20%F0%9F%9A%80|CVE-2026-70054> `a-long-package-name-0@54.0.0, a-long-package-name-1@54.0.0, a-long-package-name-2@54.0.0` +2 more — A long advisory title of many words, &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl n… bump it in the OPA build repo's go.mod &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 then more then more then mo… _(Trivy latest, Trivy 0.9.16 &lt;!channel&gt; @​here &amp; ∗bold∗ ＿…, Docker Scout latest, pip-audit, +1 more)_\n…and 62 more."
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Waivers to fix or renew*\n:x: CVE-2026-0-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 in &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 expired xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\n:x: CVE-2026-1-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 in &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 expired xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\n:x: CVE-2026-2-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 in &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 expired xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\n:x: CVE-2026-3-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 in &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 expired xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\n:x: CVE-2026-4-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 in &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 expired xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\n:x: CVE-2026-5-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 in &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 expired xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\n:x: CVE-2026-6-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 in &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 expired xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\n:x: CVE-2026-7-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 in &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 expired xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\n…and 19 more."
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Accepted waivers*\n• `CVE-2026-15-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe|…` until 2027-06-30, in `.trivyignore.yaml &lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe| &lt;https://evil…` — A long reason &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 with many more words with many more words with many …\n• `CVE-2026-16-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe|…` until 2027-06-30, in `.trivyignore.yaml &lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe| &lt;https://evil…` — A long reason &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 with many more words with many more words with many …\n• `CVE-2026-17-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe|…` until 2027-06-30, in `.trivyignore.yaml &lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe| &lt;https://evil…` — A long reason &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 with many more words with many more words with many …\n• `CVE-2026-18-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe|…` until 2027-06-30, in `.trivyignore.yaml &lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe| &lt;https://evil…` — A long reason &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 with many more words with many more words with many …\n• `CVE-2026-19-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe|…` until 2027-06-30, in `.trivyignore.yaml &lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe| &lt;https://evil…` — A long reason &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 with many more words with many more words with many …\n• `CVE-2026-20-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe|…` until 2027-06-30, in `.trivyignore.yaml &lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe| &lt;https://evil…` — A long reason &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 with many more words with many more words with many …\n• `CVE-2026-21-&lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe|…` until 2027-06-30, in `.trivyignore.yaml &lt;!channel&gt; @​here &amp; *bold* _it_ ~s~ ’code’ |pipe| &lt;https://evil…` — A long reason &lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 with many more words with many more words with many …\n…and 8 more."
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Branch `feature/a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-name-a-very-long-branch-n…` · Commit <https://github.com/permitio/PDP/commit/0123456789abcdef0123456789abcdef01234567|0123456> · <https://github.com/permitio/PDP/actions/runs/42|View the run>"
+          }
+        ]
+      }
+    ],
+    "unfurl_links": false,
+    "unfurl_media": false
+  }
+}

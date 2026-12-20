@@ -1,4 +1,4 @@
-from typing import Annotated, cast
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, Query
 from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
@@ -17,7 +17,9 @@ from horizon.local.schemas import (
 )
 
 PageQuery = Annotated[int, Query(ge=1, description="The page number (starts from 1).")]
-PerPageQuery = Annotated[int, Query(ge=1, le=100, description="The number of results per page (max 100).")]
+PerPageQuery = Annotated[
+    int, Query(ge=1, le=100, description="The number of results per page (max 100).")
+]
 
 
 def init_local_cache_api_router(policy_store: BasePolicyStoreClient | None = None):
@@ -33,19 +35,26 @@ def init_local_cache_api_router(policy_store: BasePolicyStoreClient | None = Non
         user: Annotated[
             str | None,
             Query(
-                description="optional user filter, will only return role assignments granted to this user.",
+                description=(
+                    "optional user filter, will only return role assignments granted to this user."
+                ),
             ),
         ] = None,
         role: Annotated[
             str | None,
             Query(
-                description="optional role filter, will only return role assignments granting this role.",
+                description=(
+                    "optional role filter, will only return role assignments granting this role."
+                ),
             ),
         ] = None,
         tenant: Annotated[
             str | None,
             Query(
-                description="optional tenant filter, will only return role assignments granted in that tenant.",
+                description=(
+                    "optional tenant filter, will only return role assignments granted in "
+                    "that tenant."
+                ),
             ),
         ] = None,
         resource: Annotated[
@@ -65,8 +74,7 @@ def init_local_cache_api_router(policy_store: BasePolicyStoreClient | None = Non
         page: PageQuery = 1,
         per_page: PerPageQuery = 30,
     ) -> list[RoleAssignment]:
-        """
-        Get all role assignments stored in the PDP.
+        """Get all role assignments stored in the PDP.
 
         You can filter the results by providing optional filters.
         """
@@ -85,7 +93,7 @@ def init_local_cache_api_router(policy_store: BasePolicyStoreClient | None = Non
         # the type hint of the get_data_with_input is incorrect, it claims it returns a dict but it
         # actually returns a Response
         result = cast(
-            Response | dict,
+            "Response | dict[str, Any]",
             await policy_store.get_data_with_input(
                 "/permit/api/role_assignments/list_role_assignments",
                 ListRoleAssignmentsPDPBody(filters=filters, pagination=pagination),

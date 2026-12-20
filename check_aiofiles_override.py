@@ -23,17 +23,25 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from typing import Protocol
 
 EXPECTED_OPAL_CLIENT = "0.10.0rc2"
 EXPORT = {"policies": {}, "data": {}}
 
 
+class _AsyncWriter(Protocol):
+    """What backup_store() hands full_export(): an aiofiles text file, of which only write()."""
+
+    async def write(self, data: str, /) -> int: ...
+
+
 class _StubPolicyStore:
-    async def full_export(self, writer) -> None:
+    async def full_export(self, writer: _AsyncWriter) -> None:
         await writer.write(json.dumps(EXPORT))
 
 
 def check_opal_client_pin() -> None:
+    """Exit non-zero unless the installed opal-client is the one the override was checked for."""
     version = importlib.metadata.version("opal-client")
     if version != EXPECTED_OPAL_CLIENT:
         sys.exit(
@@ -43,15 +51,18 @@ def check_opal_client_pin() -> None:
 
 
 def check_backup_store() -> None:
+    """Exit non-zero unless OPAL's real backup_store() leaves exactly the backup it should."""
     # Imported here, after the pin check, so a moved opal-client fails with the message above.
     from opal_client.client import OpalClient  # noqa: PLC0415
 
     with tempfile.TemporaryDirectory() as backup_dir:
         backup_path = Path(backup_dir) / "policy_store_backup.json"
         client = object.__new__(OpalClient)  # skip __init__: no policy engine, no updaters
-        client._backup_lock = asyncio.Lock()
+        # backup_store() takes the lock __init__ would have created.
+        client._backup_lock = asyncio.Lock()  # noqa: SLF001
         client.store_backup_path = str(backup_path)
-        client.policy_store = _StubPolicyStore()  # ty: ignore[invalid-assignment]  # backup_store() only calls full_export()
+        # backup_store() only calls full_export().
+        client.policy_store = _StubPolicyStore()  # ty: ignore[invalid-assignment]
         asyncio.run(client.backup_store())
 
         left = sorted(path.name for path in Path(backup_dir).iterdir())

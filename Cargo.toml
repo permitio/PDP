@@ -1,3 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["pdp-server", "watchdog"]
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"

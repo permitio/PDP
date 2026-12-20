@@ -12,7 +12,7 @@ ARG OPA_BUILD=permit
 # Keep this stage free of COPY/ADD. CI caches every layer of it (tests.yml, "Cache
 # the rust_chef stage") in a cache that every ref, forks included, can restore, so
 # nothing from the build context may enter it.
-FROM --platform=$BUILDPLATFORM rust:1.98-alpine@sha256:7cc1c22d77d9432f7fe012a70e6d3e555af54c2a6832700ed7d553f1769ae89f AS rust_chef
+FROM --platform=$BUILDPLATFORM rust:1.100-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS rust_chef
 WORKDIR /app
 ENV PKGCONFIG_SYSROOTDIR=/
 RUN apk add --no-cache musl-dev openssl-dev zig pkgconf perl make
@@ -20,8 +20,13 @@ RUN apk add --no-cache musl-dev openssl-dev zig pkgconf perl make
 # Cache cargo installations
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    cargo install --locked cargo-zigbuild cargo-chef
+    cargo install --locked cargo-zigbuild@0.24.1 cargo-chef@0.1.78
 RUN rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+# `COPY . .` below brings in rust-toolchain.toml, whose rustfmt and clippy (for CI) this
+# minimal-profile image lacks, so rustup would download them on the first cargo call. With
+# auto-install off it builds with the installed Rust, and fails with "toolchain ... is not
+# installed" when the file names a Rust version this image does not ship.
+ENV RUSTUP_AUTO_INSTALL=0
 
 # (2) nothing changed
 FROM rust_chef AS rust_planner
@@ -86,12 +91,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 #
 # The FROM line pins the patch tag and its digest, so a rebuild of the same commit gets the
 # same toolchain. The `docker` entry in .github/dependabot.yml moves tag and digest together
-# daily, so a Go security release (go1.27.5 and later) arrives as a reviewable PR instead of
+# daily, so a Go security release (go1.27.6 and later) arrives as a reviewable PR instead of
 # silently on the next build. The exception is a release that the floor check below must
 # require: the tag and digest then move by hand, in the same commit as the floor, because
 # the old ones would fail the new floor. From then on the floor fails the build if a later
 # FROM edit (a revert, an older digest, an unpinned tag) lands a toolchain below it
-# (go1.27.4).
+# (go1.27.5).
 #
 # This stage pins nothing beyond that floor, and that is a statement about THIS builder
 # only. permit-opa builds its own artifacts (its own Dockerfile and release workflow)
@@ -104,9 +109,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # audit, not a gate. The gates are the Docker Scout and Trivy scans in tests.yml and
 # release.yml, and scheduled-security-scan.yml re-scans published tags (PER-15358).
 #
-# The floor is go1.27.4, the first 1.27 release whose net/http cannot be made to crash an
-# HTTP/1 server through the MaxBytesReader header race (GO-2026-6859 / CVE-2026-97054). OPA
-# serves HTTP/1 on 8181, so the permit build needs it. Before it the floor was go1.27.3.
+# The floor is go1.27.5, the first 1.27 release without four denial-of-service bugs that
+# Docker Scout rates HIGH: media type parsing in net/http and mime/multipart
+# (GO-2026-7037 / CVE-2026-97048), unused errors kept by encoding/json
+# (GO-2026-7038 / CVE-2026-97050), IDNA processing in net/http
+# (GO-2026-7051 / CVE-2026-97044) and many trailers through httputil.ReverseProxy
+# (GO-2026-7052 / CVE-2026-97047). OPA parses HTTP requests and JSON bodies on 8181, so the
+# permit build needs them. Before it the floor was go1.27.4, the first 1.27 release whose
+# net/http cannot be made to crash an HTTP/1 server through the MaxBytesReader header race
+# (GO-2026-6859 / CVE-2026-97054); go1.27.3 before that.
 # 1.27.2 carried the standard-library fixes for CVE-2026-56857,
 # CVE-2026-78663 and the other stdlib CVEs Docker Scout reported against 1.27.1; 1.27.3 adds
 # a crypto/x509 deny list that rejects any chain through the eight eMudhra intermediates
@@ -135,11 +146,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # an ARG, splitting the FROM across lines or renaming the stage turns permit-opa's CI
 # red with "cannot compare go.mod's directive" - which is a fail-closed by design, but
 # it will look like an unrelated repo breaking for no reason.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS opa_build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS opa_build
 ENV GOTOOLCHAIN=local
 RUN v=$(go env GOVERSION) && \
-    [ "$(printf '%s\n' go1.27.4 "$v" | sort -V | head -n1)" = go1.27.4 ] || \
-    { echo "opa_build: $v is below the go1.27.4 floor (net/http MaxBytesReader crash, GO-2026-6859; eMudhra deny list from 1.27.3, CVE-2026-111943; stdlib CVEs fixed in 1.27.2)"; exit 1; } && \
+    [ "$(printf '%s\n' go1.27.5 "$v" | sort -V | head -n1)" = go1.27.5 ] || \
+    { echo "opa_build: $v is below the go1.27.5 floor (net/http, encoding/json and httputil denial of service, GO-2026-7037/7038/7051/7052; MaxBytesReader crash from 1.27.4, GO-2026-6859; eMudhra deny list from 1.27.3, CVE-2026-111943)"; exit 1; } && \
     echo "opa_build: building with $v"
 
 COPY custom* /custom
@@ -184,7 +195,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     # permit-opa moved its main package from the repo root to ./cmd/opa
     # (cmd/ + pkg/ layout); build whichever location the tarball provides
     if [ -d cmd/opa ]; then main_pkg=./cmd/opa; else main_pkg=.; fi && \
-    CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -ldflags="-s -w -extldflags=-static" -tags netgo -installsuffix netgo -o /opa $main_pkg && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -extldflags=-static" -tags netgo -installsuffix netgo -o /opa $main_pkg && \
     rm -rf /custom ;; \
   vanilla) \
     case "$TARGETARCH" in \
@@ -295,9 +306,9 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # uv installs the locked Python dependencies in the main stage below. It is mounted from this
 # stage for that one RUN, never copied, so it does not ship. Digest-pinned, and bumped by the
 # same Dependabot `docker` entry as the other base images.
-FROM ghcr.io/astral-sh/uv:0.12.19@sha256:04d046b13e60d6bcec73cbc5e1cad25d680dea90c8573340950a0ac2d1aef424 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
-FROM python:3.13.18-alpine3.23@sha256:d911085e59772e458649b0184ca311c309068961c5efa11d5761ea0c64a91383 AS main
+FROM python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2 AS main
 
 WORKDIR /app
 
@@ -324,15 +335,14 @@ RUN mkdir -p /app/backup && chmod -R 777 /app/backup
 # already correct, and a rebuild with no edits clears them. See PER-15358.
 #
 # Two consequences, both load-bearing:
-#   1. Release builds MUST NOT serve this layer from cache. release.yml uses
-#      `cache-from: type=gha`, and the cache key is this instruction text plus the parent
-#      layer - so a release cut months later could replay a months-old apk layer and
-#      re-ship packages upstream has since patched. release.yml therefore passes
-#      `no-cache-filters: main` to force that stage to re-resolve on every release, and
-#      tests.yml passes the same value so the scanned image is not built on a stale
-#      package set either. The release itself is scanned per platform from the exact
-#      archive it then publishes (release.yml, scan-pdp-release), so what ships is what
-#      was scanned (PER-15358).
+#   1. Builds MUST NOT serve this layer from cache. tests.yml uses `cache-from: type=gha`,
+#      and the cache key is this instruction text plus the parent layer - so a build months
+#      later could replay a months-old apk layer and scan packages upstream has since
+#      patched. tests.yml therefore passes `no-cache-filters: main` to force that stage to
+#      re-resolve on every build. release.yml reads no cache at all, and passes the same
+#      filter so a cache added there later still cannot serve this stage. The release
+#      itself is scanned per platform from the exact archive it then publishes
+#      (release.yml, scan-pdp-release), so what ships is what was scanned (PER-15358).
 #   2. A tag that is never rebuilt rots on its own, and no build-time gate can catch that:
 #      a gate can only see the CVEs known on the day it ran, whatever events it runs on.
 #      Detecting drift therefore REQUIRES re-scanning the PUBLISHED tags on a schedule.

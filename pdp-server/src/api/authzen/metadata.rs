@@ -53,15 +53,15 @@ pub async fn authzen_metadata_handler(request: Request<Body>) -> Response {
     let uri_parts = request.uri().clone().into_parts();
     let scheme = forwarded_proto(request.headers())
         .map(str::to_string)
-        .or_else(|| uri_parts.scheme.as_ref().map(|s| s.to_string()))
+        .or_else(|| uri_parts.scheme.as_ref().map(ToString::to_string))
         .unwrap_or_else(|| "http".to_string());
 
     let authority = request
         .headers()
         .get(http::header::HOST)
         .and_then(|host_header| host_header.to_str().ok())
-        .map(|host_str| host_str.to_string())
-        .or_else(|| uri_parts.authority.as_ref().map(|auth| auth.to_string()))
+        .map(str::to_string)
+        .or_else(|| uri_parts.authority.as_ref().map(ToString::to_string))
         .unwrap_or_else(|| "localhost:7766".to_string());
 
     let base_url = format!("{scheme}://{authority}");

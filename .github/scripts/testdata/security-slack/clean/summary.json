@@ -1,0 +1,119 @@
+{
+  "sources": [
+    {
+      "part": "trivy",
+      "name": "Trivy",
+      "scope": "pdp-v2:latest",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    },
+    {
+      "part": "trivy",
+      "name": "Trivy",
+      "scope": "pdp-v2:0.9.16",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    },
+    {
+      "part": "scout",
+      "name": "Docker Scout",
+      "scope": "pdp-v2:latest",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    },
+    {
+      "part": "python-audit",
+      "name": "Trivy",
+      "scope": "uv.lock and requirements files",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    },
+    {
+      "part": "python-audit",
+      "name": "pip-audit",
+      "scope": "uv.lock",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    },
+    {
+      "part": "python-audit",
+      "name": "pip-audit",
+      "scope": "test_offline_mode/requirements.txt",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    },
+    {
+      "part": "cargo-audit",
+      "name": "cargo audit",
+      "scope": "Cargo.lock",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    },
+    {
+      "part": "dependabot-alerts",
+      "name": "Dependabot alerts",
+      "scope": "all ecosystems",
+      "complete": true,
+      "note": "",
+      "counts": {
+        "CRITICAL": 0,
+        "HIGH": 0,
+        "MEDIUM": 0,
+        "LOW": 0,
+        "UNKNOWN": 0
+      }
+    }
+  ],
+  "findings": [],
+  "cargo_warnings": 0,
+  "dependabot_waived": 0
+}

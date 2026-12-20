@@ -9,8 +9,8 @@ class StatisticsManager:
         self._failures = 0
         self._messages: asyncio.Queue[bool] = asyncio.Queue()
         self._lock = asyncio.Lock()
-        self._restarter_task: asyncio.Task | None = None
-        self._interval_task: asyncio.Task | None = None
+        self._restarter_task: asyncio.Task[None] | None = None
+        self._interval_task: asyncio.Task[None] | None = None
         self._interval_seconds = interval_seconds
         self._failures_threshold_percentage = failures_threshold_percentage
         self._had_failure = False

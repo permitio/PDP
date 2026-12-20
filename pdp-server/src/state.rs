@@ -49,12 +49,9 @@ impl ChildOutputHandler for HorizonOutput {
 
 impl AppState {
     /// Create a new application state with a pre-initialized cache
-    pub async fn with_existing_cache(
-        config: &PDPConfig,
-        cache: Cache,
-    ) -> Result<Self, std::io::Error> {
+    pub fn with_existing_cache(config: &PDPConfig, cache: Cache) -> Result<Self, std::io::Error> {
         let (api_key, api_key_handoff_file) = init_api_key(config)?;
-        let watchdog = Self::setup_horizon_watchdog(config, api_key_handoff_file.as_deref()).await;
+        let watchdog = Self::setup_horizon_watchdog(config, api_key_handoff_file.as_deref());
 
         // Load Trino authz config if available
         let trino_authz_config =
@@ -96,7 +93,7 @@ impl AppState {
     }
 
     /// Set up and initialize the Horizon service watchdog
-    async fn setup_horizon_watchdog(
+    fn setup_horizon_watchdog(
         config: &PDPConfig,
         api_key_handoff_file: Option<&Path>,
     ) -> ServiceWatchdog {
@@ -284,7 +281,7 @@ mod tests {
         assert!(Arc::ptr_eq(&state.cache, &cloned_state.cache));
     }
 
-    /// What the command does with PDP_API_KEY_HANDOFF_FILE: `Inherit` leaves the child whatever
+    /// What the command does with `PDP_API_KEY_HANDOFF_FILE`: `Inherit` leaves the child whatever
     /// this process has.
     #[derive(Debug, PartialEq)]
     enum HandoffFileEnv {
@@ -305,7 +302,8 @@ mod tests {
         }
     }
 
-    /// With a key in PDP_API_KEY horizon gets no handoff file, not even one this process inherited.
+    /// With a key in `PDP_API_KEY` horizon gets no handoff file, not even one this process
+    /// inherited.
     #[tokio::test]
     async fn test_key_from_env_needs_no_handoff() {
         let config = create_test_config();

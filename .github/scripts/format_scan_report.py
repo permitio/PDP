@@ -17,7 +17,9 @@ outcome worse than a red comment. The blocking decision belongs to the workflow'
 separate fail step, which fails on ``parse_ok != 'true'``. A Trivy report that parses but
 is not laid out as Trivy's JSON format - ``{}``, a SARIF file, an entry that is not an
 object - is unparseable in that sense too: classify_image_cves.py defines the layout, and
-this gate refuses whatever the classifier refuses.
+this gate refuses whatever the classifier refuses. So is a report that shows Trivy read none of
+the packages the scan is for (``--require-class``): an image scan with no ``os-pkgs`` result,
+``Results: null`` included, scanned nothing, and Trivy exits 0 on it.
 """
 
 from __future__ import annotations
@@ -30,7 +32,10 @@ import os
 import re
 import traceback
 from pathlib import Path
-from types import ModuleType
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from types import ModuleType
 
 MARKER = "<!-- pdp-image-scan -->"
 SEVERITY_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
@@ -65,14 +70,15 @@ def load_classifier() -> ModuleType:
     """
     spec = importlib.util.spec_from_file_location("classify_image_cves", CLASSIFIER)
     if spec is None or spec.loader is None:
-        raise ImportError(f"{CLASSIFIER} cannot be loaded as a module")
+        msg = f"{CLASSIFIER} cannot be loaded as a module"
+        raise ImportError(msg)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
 def escape_cell(text: object) -> str:
-    """Make untrusted scanner text safe to drop into a Markdown table cell.
+    r"""Make untrusted scanner text safe to drop into a Markdown table cell.
 
     CVE titles come from advisory feeds, not from this repo. A literal ``|`` ends the
     cell and shears the rest of the row off the table; a newline ends the row entirely;
@@ -81,7 +87,7 @@ def escape_cell(text: object) -> str:
     carries this repo's bot identity. All four are neutralised here.
 
     This makes scanner text inert, but it does NOT make it safe to interpolate into a
-    Markdown link TARGET - ``\\|`` is not an escape inside ``(...)`` and a bare ``)``
+    Markdown link TARGET - ``\|`` is not an escape inside ``(...)`` and a bare ``)``
     still closes the link. Targets go through :func:`cve_link` instead.
 
     Args:
@@ -98,12 +104,12 @@ def escape_cell(text: object) -> str:
 
 
 def cve_link(cve: str) -> str:
-    """Render an advisory id as a Markdown link, but only when it is safe to link.
+    r"""Render an advisory id as a Markdown link, but only when it is safe to link.
 
     ``escape_cell`` protects the link TEXT and nothing else. A hostile advisory id such
     as ``CVE-9999-1|EXTRA) [x](http://evil`` would still shear the table cell and close
     the link early through the *target*, because a Markdown target is not escaped the
-    same way a cell is: ``\\|`` is not an escape inside ``(...)``, and the first ``)``
+    same way a cell is: ``\|`` is not an escape inside ``(...)``, and the first ``)``
     ends the target whatever precedes it. Rather than invent an escaping scheme for a
     field that has exactly one legitimate shape, this allows the shape and prints
     everything else as inert text.
@@ -121,7 +127,7 @@ def cve_link(cve: str) -> str:
     return f"[{text}]({NVD_URL}{cve.lower()})"
 
 
-def _cap_rows(findings: list[dict], cap: int | None) -> tuple[list[dict], int]:
+def _cap_rows(findings: list[dict[str, Any]], cap: int | None) -> tuple[list[dict[str, Any]], int]:
     """Split findings into the ones to render and a count of the ones dropped."""
     if cap is None or len(findings) <= cap:
         return findings, 0
@@ -147,7 +153,7 @@ def _omitted_note(dropped: int) -> list[str]:
     ]
 
 
-def read_json(path: Path | None) -> tuple[dict | None, str]:
+def read_json(path: Path | None) -> tuple[dict[str, Any] | None, str]:
     """Load a scanner report, reporting *why* it is unusable instead of guessing.
 
     Args:
@@ -173,14 +179,15 @@ def read_json(path: Path | None) -> tuple[dict | None, str]:
     return data, ""
 
 
-def read_trivy(path: Path) -> tuple[dict | None, str]:
+def read_trivy(path: Path) -> tuple[dict[str, Any] | None, str]:
     """Load a Trivy JSON report, treating one not laid out as Trivy's as unusable.
 
     :func:`read_json`'s checks, then classify_image_cves.vulnerabilities()'s over the whole
     report: no ``SchemaVersion`` 2 (``{}``, a SARIF file), or a ``Results`` or
     ``Vulnerabilities`` level that is not a list of objects. A missing or null ``Results``
-    or ``Vulnerabilities`` is still an empty report. A classifier that cannot load leaves the
-    layout unchecked, so the report is unusable then too; the traceback goes to stderr.
+    or ``Vulnerabilities`` passes here; :func:`format_report` then decides whether the scan
+    read anything. A classifier that cannot load leaves the layout unchecked, so the report is
+    unusable then too; the traceback goes to stderr.
 
     Args:
         path: The Trivy report path.
@@ -194,9 +201,14 @@ def read_trivy(path: Path) -> tuple[dict | None, str]:
         return None, error
     try:
         classifier = load_classifier()
-    except Exception as exc:  # noqa: BLE001 - any load failure has to become parse_ok=false, never a crash
+    except Exception as exc:  # noqa: BLE001
+        # Any load failure has to become parse_ok=false, never a crash.
         traceback.print_exception(exc)
-        return None, f"{CLASSIFIER.name}, which checks the report's layout, did not load: {type(exc).__name__}: {exc}"
+        reason = (
+            f"{CLASSIFIER.name}, which checks the report's layout, did not load: "
+            f"{type(exc).__name__}: {exc}"
+        )
+        return None, reason
     try:
         list(classifier.vulnerabilities(data, path))
     except classifier.ReportUnreadableError as exc:
@@ -204,7 +216,7 @@ def read_trivy(path: Path) -> tuple[dict | None, str]:
     return data, ""
 
 
-def collect_trivy(data: dict) -> list[dict]:
+def collect_trivy(data: dict[str, Any]) -> list[dict[str, Any]]:
     """Flatten ``Results[].Vulnerabilities[]``, de-duplicating on (package, CVE).
 
     The traversal is classify_image_cves.vulnerabilities(), shape-anchored on purpose. A
@@ -222,7 +234,7 @@ def collect_trivy(data: dict) -> list[dict]:
         classify_image_cves.ReportUnreadableError: ``data`` is not laid out as a Trivy JSON
             report. :func:`read_trivy` refuses such a report before it gets here.
     """
-    findings: dict[tuple[str, str], dict] = {}
+    findings: dict[tuple[str, str], dict[str, Any]] = {}
     for result, vuln in load_classifier().vulnerabilities(data, "the Trivy report"):
         pkg = str(vuln.get("PkgName") or "?")
         cve = str(vuln.get("VulnerabilityID") or "?")
@@ -244,12 +256,12 @@ def collect_trivy(data: dict) -> list[dict]:
     )
 
 
-def _scout_rules(run: dict) -> dict[str, dict]:
+def _scout_rules(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
     driver = (run.get("tool") or {}).get("driver") or {}
     return {r["id"]: r for r in driver.get("rules") or [] if isinstance(r, dict) and r.get("id")}
 
 
-def _scout_severity(rule: dict, result: dict) -> str:
+def _scout_severity(rule: dict[str, Any], result: dict[str, Any]) -> str:
     """Recover a severity name from a SARIF rule, falling back to the result level.
 
     ``security-severity`` is an OPTIONAL SARIF rule property, so absent is a normal case
@@ -283,7 +295,7 @@ def _scout_severity(rule: dict, result: dict) -> str:
     return levels.get(result.get("level") or "", "UNKNOWN")
 
 
-def collect_scout(data: dict) -> list[dict]:
+def collect_scout(data: dict[str, Any]) -> list[dict[str, Any]]:
     """Flatten a Docker Scout SARIF document into one row per rule id (CVE).
 
     Args:
@@ -292,7 +304,7 @@ def collect_scout(data: dict) -> list[dict]:
     Returns:
         Findings sorted by severity, then CVE id.
     """
-    findings: dict[str, dict] = {}
+    findings: dict[str, dict[str, Any]] = {}
     for run in data.get("runs") or []:
         if not isinstance(run, dict):
             continue
@@ -312,7 +324,9 @@ def collect_scout(data: dict) -> list[dict]:
     return sorted(findings.values(), key=lambda f: (SEVERITY_RANK.get(f["severity"], 9), f["cve"]))
 
 
-def tally(trivy_findings: list[dict], scout_findings: list[dict]) -> dict[str, int]:
+def tally(
+    trivy_findings: list[dict[str, Any]], scout_findings: list[dict[str, Any]]
+) -> dict[str, int]:
     """Count findings across both scanners, de-duplicated on CVE id.
 
     The same CVE reported by Trivy and Scout is one problem, not two, and the worse of
@@ -339,7 +353,7 @@ def tally(trivy_findings: list[dict], scout_findings: list[dict]) -> dict[str, i
     }
 
 
-def _trivy_rows(findings: list[dict], cap: int | None = None) -> list[str]:
+def _trivy_rows(findings: list[dict[str, Any]], cap: int | None = None) -> list[str]:
     rows = [
         "| Severity | Package | Installed | CVE | Fixed in | Type |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -355,10 +369,13 @@ def _trivy_rows(findings: list[dict], cap: int | None = None) -> list[str]:
     return rows + _omitted_note(dropped)
 
 
-def _scout_rows(findings: list[dict], cap: int | None = None) -> list[str]:
+def _scout_rows(findings: list[dict[str, Any]], cap: int | None = None) -> list[str]:
     rows = ["| Severity | CVE | Detail |", "| --- | --- | --- |"]
     shown, dropped = _cap_rows(findings, cap)
-    rows += [f"| {escape_cell(f['severity'])} | {cve_link(f['cve'])} | {escape_cell(f['detail'])} |" for f in shown]
+    rows += [
+        f"| {escape_cell(f['severity'])} | {cve_link(f['cve'])} | {escape_cell(f['detail'])} |"
+        for f in shown
+    ]
     return rows + _omitted_note(dropped)
 
 
@@ -366,12 +383,12 @@ def _fold(title: str, rows: list[str]) -> list[str]:
     return ["<details>", f"<summary>{title}</summary>", "", *rows, "", "</details>"]
 
 
-def _split(findings: list[dict]) -> tuple[list[dict], list[dict]]:
+def _split(findings: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     top = [f for f in findings if f["severity"] in BLOCKING_SEVERITIES]
     return top, [f for f in findings if f["severity"] not in BLOCKING_SEVERITIES]
 
 
-def _trivy_section(findings: list[dict], error: str, cap: int | None = None) -> list[str]:
+def _trivy_section(findings: list[dict[str, Any]], error: str, cap: int | None = None) -> list[str]:
     lines = ["### Trivy", ""]
     if error:
         return [*lines, f":x: **Trivy report unavailable.** {error}", ""]
@@ -382,7 +399,9 @@ def _trivy_section(findings: list[dict], error: str, cap: int | None = None) -> 
     return [*lines, ""]
 
 
-def _scout_section(findings: list[dict], error: str, *, requested: bool, cap: int | None = None) -> list[str]:
+def _scout_section(
+    findings: list[dict[str, Any]], error: str, *, requested: bool, cap: int | None = None
+) -> list[str]:
     lines = ["### Docker Scout", ""]
     if not requested:
         return [*lines, "_Docker Scout did not run for this image._", ""]
@@ -399,31 +418,57 @@ def _headline(counts: dict[str, int], trivy_error: str, scout_error: str) -> str
     if trivy_error:
         return ":x: **Scan report could not be parsed - treat this as a FAILURE, not as clean.**"
     if scout_error:
-        return ":x: **Docker Scout results could not be parsed - treat this as a FAILURE, not as clean.**"
+        return (
+            ":x: **Docker Scout results could not be parsed - treat this as a FAILURE, "
+            "not as clean.**"
+        )
     if counts["critical"] or counts["high"]:
-        return f":x: **{counts['critical']} CRITICAL / {counts['high']} HIGH** finding(s) after waivers."
+        return (
+            f":x: **{counts['critical']} CRITICAL / {counts['high']} HIGH** finding(s) "
+            "after waivers."
+        )
     return ":white_check_mark: **No CRITICAL or HIGH findings** after waivers."
 
 
 def _footer(scanners: list[str]) -> list[str]:
     ran = ", ".join(scanners) if scanners else "no scanner"
     line = f"_Scanned by {ran}. Waivers: `.trivyignore.yaml` + `.docker/scout/pdp-v2.vex.json`._"
-    server = os.environ.get("GITHUB_SERVER_URL")
-    repo = os.environ.get("GITHUB_REPOSITORY")
-    run_id = os.environ.get("GITHUB_RUN_ID")
+    server = os.environ.get("GITHUB_SERVER_URL", "")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
     if server and repo and run_id:
         line += f" [View run]({server}/{repo}/actions/runs/{run_id})"
     return ["---", "", line]
 
 
+def scanned_error(trivy: dict[str, Any], scan_class: str) -> str:
+    """Why the report shows Trivy read none of the `scan_class` packages; empty when it did.
+
+    Args:
+        trivy: A parsed Trivy JSON report, as :func:`read_trivy` returns it.
+        scan_class: The `Class` the scan must have produced, one of
+            classify_image_cves.SCANNED_CLASSES.
+
+    Returns:
+        classify_image_cves.require_scanned()'s reason, or ``""``.
+    """
+    classifier = load_classifier()
+    try:
+        classifier.require_scanned(trivy, "the Trivy report", scan_class)
+    except classifier.ReportUnreadableError as exc:
+        return str(exc)
+    return ""
+
+
 def format_report(
-    trivy: dict | None,
-    scout: dict | None,
+    trivy: dict[str, Any] | None,
+    scout: dict[str, Any] | None,
     image: str,
     *,
     trivy_error: str = "",
     scout_error: str = "",
-) -> tuple[str, dict]:
+    scan_class: str = "os-pkgs",
+) -> tuple[str, dict[str, Any]]:
     """Render the sticky-comment body and the counts the workflow gates on.
 
     Args:
@@ -433,15 +478,19 @@ def format_report(
         trivy_error: Why the Trivy report is unusable; empty when it parsed.
         scout_error: Why the Scout SARIF is unusable; empty when it parsed or was
             never requested.
+        scan_class: The Trivy result `Class` the scan must have produced: ``os-pkgs`` for an
+            image, ``lang-pkgs`` for a lockfile. A report without one is unusable.
 
     Returns:
         ``(markdown, counts)``. ``counts`` carries ``critical``, ``high``, ``total``
         and ``parse_ok``. ``parse_ok`` is False whenever a requested report could not
-        be parsed, and the counts are then meaningless by design. The markdown is kept
-        under :data:`MAX_BODY_CHARS` by capping table ROWS only; the counts it reports
-        always cover every finding.
+        be parsed or shows Trivy read none of the `scan_class` packages, and the counts are
+        then meaningless by design. The markdown is kept under :data:`MAX_BODY_CHARS` by
+        capping table ROWS only; the counts it reports always cover every finding.
     """
     trivy_findings = collect_trivy(trivy) if trivy is not None else []
+    if trivy is not None and not trivy_error:
+        trivy_error = scanned_error(trivy, scan_class)
     scout_requested = scout is not None or bool(scout_error)
     scout_findings = collect_scout(scout) if scout is not None else []
     counts = tally(trivy_findings, scout_findings)
@@ -478,16 +527,34 @@ def format_report(
 
 
 def parse_args() -> argparse.Namespace:
+    """Parse the command line."""
     ap = argparse.ArgumentParser(description="Render the unified image-scan PR comment.")
     ap.add_argument("--trivy", required=True, type=Path, help="Trivy JSON report")
     ap.add_argument("--scout-sarif", type=Path, help="Docker Scout SARIF report (optional)")
     ap.add_argument("--image", required=True, help="Image reference that was scanned")
+    # classify_image_cves.SCANNED_CLASSES' keys. Not read from there: the classifier loads on
+    # first use, so that a classifier that does not load still yields a red comment.
+    ap.add_argument(
+        "--require-class",
+        choices=("os-pkgs", "lang-pkgs"),
+        default="os-pkgs",
+        help=(
+            "The Trivy result Class the scan must have produced: os-pkgs (default) for an image, "
+            "lang-pkgs for a filesystem scan of lockfiles. A report without one sets "
+            "parse_ok=false."
+        ),
+    )
     ap.add_argument("--out", type=Path, help="Write the Markdown body here as well as stdout")
     ap.add_argument("--github-output", type=Path, help="Append counts here ($GITHUB_OUTPUT)")
     return ap.parse_args()
 
 
 def main() -> int:
+    """Render the image-scan PR comment and write its counts for the workflow.
+
+    Returns:
+        Always 0; the workflow's fail step gates on the counts it reads from the output.
+    """
     args = parse_args()
     trivy, trivy_error = read_trivy(args.trivy)
     scout, scout_error = (None, "")
@@ -500,6 +567,7 @@ def main() -> int:
         args.image,
         trivy_error=trivy_error,
         scout_error=scout_error,
+        scan_class=args.require_class,
     )
     print(body)
     if args.out:

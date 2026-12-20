@@ -1,12 +1,16 @@
+from typing import TYPE_CHECKING
+
 import pytest
 from aioresponses import aioresponses
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opal_client.client import OpalClient
 from opal_client.config import opal_client_config
 
 from horizon.config import sidecar_config
 from horizon.pdp import PermitPDP
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 
 class MockPermitPDP(PermitPDP):
@@ -29,7 +33,10 @@ sidecar = MockPermitPDP()
 async def test_list_role_assignments() -> None:
     _client = TestClient(sidecar._app)
     with aioresponses() as m:
-        opa_url = f"{opal_client_config.POLICY_STORE_URL}/v1/data/permit/api/role_assignments/list_role_assignments"
+        opa_url = (
+            f"{opal_client_config.POLICY_STORE_URL}"
+            "/v1/data/permit/api/role_assignments/list_role_assignments"
+        )
 
         # Test valid response from OPA
         m.post(

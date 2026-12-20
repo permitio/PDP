@@ -47,20 +47,20 @@ class ListRoleAssignmentsPDPBody(BaseSchema):
     pagination: ListRoleAssignmentsPagination = Field(..., description="The pagination settings")
 
     @field_serializer("filters")
-    def _omit_unset_filters(self, filters: ListRoleAssignmentsFilters) -> dict:
+    def _omit_unset_filters(self, filters: ListRoleAssignmentsFilters) -> dict[str, Any]:
         # The policy reads an absent filter as "no filter"; a null one is not the same thing.
         return filters.model_dump(exclude_none=True)
 
 
 class RoleAssignment(BaseSchema):
-    """
-    The format of a role assignment
-    """
+    """The format of a role assignment"""
 
     user: str = Field(..., description="the user the role is assigned to")
     role: str = Field(..., description="the role that is assigned")
     tenant: str = Field(..., description="the tenant the role is associated with")
-    resource_instance: str | None = Field(None, description="the resource instance the role is associated with")
+    resource_instance: str | None = Field(
+        None, description="the resource instance the role is associated with"
+    )
 
     model_config = ConfigDict(
         json_schema_extra={

@@ -116,9 +116,7 @@ impl PDPConfig {
                         ttl: 60,
                         store: CacheStore::None,
                         memory: InMemoryConfig { capacity: 128 },
-                        redis: RedisConfig {
-                            url: "".to_string(),
-                        },
+                        redis: RedisConfig { url: String::new() },
                     }),
             }
         });
@@ -312,7 +310,7 @@ mod tests {
                 assert_eq!(config.port, 7777);
                 assert_eq!(config.debug, Some(true));
                 assert!(config.use_new_authorized_users);
-                assert_eq!(config.healthcheck_timeout, 2.5);
+                assert!((config.healthcheck_timeout - 2.5).abs() < f64::EPSILON);
                 assert!(config.allow_unauthenticated_trino);
 
                 // Test cache config

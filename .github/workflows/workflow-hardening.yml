@@ -9,30 +9,166 @@ on:
 permissions:
   contents: read
 
+# Pull requests cancel their superseded runs. Pushes to main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
 jobs:
   # Lints every workflow with actionlint and zizmor (online audits on, the action's
-  # default), and goes red on any finding from either. Advisory only: it is not a required
-  # status check on main, so a red run blocks nothing until someone adds `Workflow
-  # Hardening` to the main branch ruleset.
+  # default), and goes red on any finding from either.
   workflow-hardening:
     name: Workflow Hardening
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # No inputs: the repository has no action.yml, so the runner builds its
-      # Dockerfile and runs actionlint with no arguments. actionlint exits 1
-      # on any finding, and a non-zero container exit fails the step.
+      # actionlint's published v1.7.12 image (it bundles shellcheck), from Google's public mirror
+      # of Docker Hub: the rhysd/actionlint action builds its Dockerfile on the runner and pulls
+      # the base images from Docker Hub, which refuses pulls from throttled GitHub-hosted runner
+      # IPs. actionlint checks every workflow under .github/workflows, exits 1 on any finding,
+      # and a non-zero exit fails the step.
       - name: actionlint
-        uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+        run: >-
+          docker run --rm --volume "${GITHUB_WORKSPACE}:/repo" --workdir /repo
+          mirror.gcr.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          -color
 
       - name: zizmor
-        uses: zizmorcore/zizmor-action@cc914d7f3750a2d13d75c7f184a1060aa0e9d482 # v0.6.4
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
+          # Same version as the zizmor hook in .pre-commit-config.yaml.
+          version: 1.33.1
           # Findings are uploaded to code scanning by default, which needs
           # Advanced Security. Keep it to the job log and the exit code.
           advanced-security: false
           persona: regular
+
+  # Posts to R&D when this check fails or is cancelled on a push to main
+  # (.github/scripts/gate-alert-slack.ts, GATE_ALERT workflow-hardening), so a broken workflow
+  # on main is seen without opening the Actions tab. Pull requests are left to their own red
+  # check. always() first, as in every notify job: without a status function the job would
+  # run only when the check passed. Pushes to main are never cancelled by concurrency, so a
+  # `cancelled` check ran past its time limit or was cancelled by hand, and either way the
+  # check did not pass.
+  notify-hardening-failure:
+    needs: workflow-hardening
+    if: >-
+      ${{ always() && github.event_name == 'push'
+      && (needs.workflow-hardening.result == 'failure'
+      || needs.workflow-hardening.result == 'cancelled') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        if: ${{ always() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        if: ${{ always() }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # A post Slack rejects fails the job, and so does a missing
+      # PERMITIO_RND_SLACK_WEBHOOK_URL, an organization secret, on permitio/PDP.
+      - name: Post the Workflow Hardening alert to Slack
+        id: post
+        if: ${{ always() }}
+        env:
+          GATE_ALERT: workflow-hardening
+          GATES: ${{ toJSON(needs) }}
+          PERMITIO_RND_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+        run: node .github/scripts/gate-alert-slack.ts
+
+      # The post above did not succeed: the checkout or Node failed, the script could not
+      # build or post the alert, or the run was cancelled. This posts that the run failed,
+      # with its link, from this step alone, so it needs nothing the checkout brings. Its bash
+      # is the same as the last step of every other Slack notify job
+      # (horizon/tests/test_slack_workflows.py checks that, and runs it, and
+      # run-failed-step.test.ts checks what it posts with validatePayload). It sets no
+      # RESULT_OF: the job runs only when the check failed or was cancelled, as DETAIL says.
+      - name: Post that the run failed
+        if: ${{ always() && steps.post.outcome != 'success' }}
+        env:
+          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          SECRET_NAME: PERMITIO_RND_SLACK_WEBHOOK_URL
+          TITLE: ":rotating_light: Workflow Hardening alert: the check failed or was cancelled"
+          DETAIL: >-
+            Workflow Hardening failed or was cancelled on ${{ github.ref_name }}, and the alert
+            that says so could not be posted.
+        run: |
+          set -euo pipefail
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          webhook=""
+          read -r webhook <<<"${WEBHOOK}" || true
+          not_set="${SECRET_NAME} is not set, so Slack was not told that this run failed."
+          if [[ -z ${webhook} ]]; then
+            if [[ ${GITHUB_REPOSITORY} == "permitio/PDP" && ${GITHUB_EVENT_NAME} != pull_request* ]]; then
+              echo "::error title=Slack not configured::${not_set}"
+              exit 1
+            fi
+            echo "::notice title=Slack not configured::${not_set}"
+            exit 0
+          fi
+          if [[ ! ${webhook} =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
+            echo "::error title=Slack post failed::${SECRET_NAME} is not an https://hooks.slack.com/services/ URL."
+            exit 1
+          fi
+          payload="${RUNNER_TEMP}/slack-run-failed.json"
+          detail=${DETAIL}
+          # RESULT_OF names a job whose result, RESULT, the message gives in words.
+          if [[ -n ${RESULT_OF:-} ]]; then
+            case ${RESULT:-} in
+              success) ended="passed" ;;
+              failure) ended="failed" ;;
+              cancelled) ended="was cancelled" ;;
+              skipped) ended="did not run" ;;
+              *) ended="has no result" ;;
+            esac
+            detail="${detail} ${RESULT_OF} ${ended}."
+          fi
+          # DETAIL can hold a tag or a branch name. As escapeMrkdwn in slack.ts does, it is
+          # kept on one line, and can neither ping, link nor format itself. It is cut after
+          # escaping, to 1400 characters, so it fits in Slack's 3000 even when each
+          # character is an emoji, which counts as two.
+          jq -n --arg title "${TITLE}" --arg detail "${detail}" --arg run "${run_url}" '
+            def inert:
+              gsub("[\t\n\r\u000b\u000c]+"; " ") | gsub("[[:cntrl:]]|\\p{Cf}"; "")
+              | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
+              | gsub("@(?<m>channel|here|everyone)"; "@" + ([8203] | implode) + .m; "i")
+              | gsub("`"; [8217] | implode) | gsub("\\*"; [8727] | implode)
+              | gsub("_"; [65343] | implode) | gsub("~"; [65374] | implode);
+            def fit:
+              if length > 1400 then (.[:1399] | sub("&[a-z]*$"; "")) + ([8230] | implode)
+              else . end;
+            {
+              text: $title,
+              blocks: [
+                {type: "header", text: {type: "plain_text", text: $title, emoji: true}},
+                {type: "section", text: {type: "mrkdwn", text: ($detail | inert | fit)}},
+                {type: "context", elements: [{type: "mrkdwn", text: "<\($run)|View the run>"}]}
+              ],
+              unfurl_links: false,
+              unfurl_media: false
+            }' >"${payload}"
+          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
+            --header 'Content-Type: application/json' --data-binary "@${payload}" \
+            "${webhook}" >/dev/null; then
+            echo "::error title=Slack post failed::Slack did not take the message that this run failed. Check the ${SECRET_NAME} secret."
+            exit 1
+          fi
+          echo "Posted that the run failed to Slack."

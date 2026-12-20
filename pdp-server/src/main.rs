@@ -40,7 +40,7 @@ async fn main() {
         }
     };
     // Initialize application state
-    let state = match AppState::with_existing_cache(&config, cache).await {
+    let state = match AppState::with_existing_cache(&config, cache) {
         Ok(state) => state,
         Err(e) => {
             error!("Failed to initialize application state: {e}");
@@ -49,7 +49,7 @@ async fn main() {
     };
 
     // Create application & Initialize PDPEngine
-    let app = create_app(state).await;
+    let app = create_app(state);
 
     let host = config.host.parse::<IpAddr>().unwrap_or_else(|e| {
         error!("Invalid host: {} ({})", config.host, e);
@@ -83,7 +83,7 @@ async fn main() {
 }
 
 /// Create a new application instance with a given state
-pub async fn create_app(state: AppState) -> Router {
+pub fn create_app(state: AppState) -> Router {
     // Create OpenAPI documentation
     let openapi_router = OpenApiRouter::with_openapi(openapi::ApiDoc::openapi());
 
@@ -115,10 +115,10 @@ async fn shutdown_signal() {
     let terminate = std::future::pending::<()>();
 
     tokio::select! {
-        _ = ctrl_c => {
+        () = ctrl_c => {
             info!("Received Ctrl+C, shutting down");
         },
-        _ = terminate => {
+        () = terminate => {
             info!("Received SIGTERM, shutting down");
         }
     }

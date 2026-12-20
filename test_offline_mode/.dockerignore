@@ -1,0 +1,9 @@
+# Secrets and keys, at any depth (.dockerignore patterns are anchored at the context root)
+**/.env*
+!.env.example
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/credentials*
+**/*.tfstate*
