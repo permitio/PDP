@@ -1093,6 +1093,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_action_search_with_abac_fails_when_the_tenant_entry_query_fails() {
+        let fixture = TestFixture::new().await;
+        let resource_answer = entries_answer(&json!({
+            "doc:d1": tenant_role_entry("t1", &["doc:read"])
+        }));
+        let tenant_answer = ResponseTemplate::new(500);
+        mock_resource_and_tenant_entry_answers(&fixture, resource_answer, tenant_answer).await;
+
+        let response = fixture
+            .post("/access/v1/search/action", &abac_flag_request(&json!(true)))
+            .await;
+
+        response.assert_status(http::StatusCode::INTERNAL_SERVER_ERROR);
+        fixture.opa_mock.verify().await;
+    }
+
+    #[tokio::test]
+    async fn test_action_search_with_abac_and_no_known_tenant_counts_no_tenant_entry() {
+        let fixture = TestFixture::new().await;
+        let permissions = json!({"result": {"permissions": {
+            "doc:d1": tenant_role_entry("t1", &["doc:read"]),
+            "__tenant:t1": tenant_role_entry("t1", &["doc:write"])
+        }}});
+        mock_user_permissions(&fixture, permissions, 1).await;
+        let request = json!({
+            "subject": {"type": "user", "id": "alice"},
+            "resource": {"type": "doc"},
+            "context": {"enable_abac_user_permissions": true}
+        });
+
+        let response = fixture.post("/access/v1/search/action", &request).await;
+
+        assert_eq!(action_names(&response), vec!["doc:read"]);
+        assert_eq!(user_permissions_inputs(&fixture).await.len(), 1);
+    }
+
+    #[tokio::test]
     async fn test_action_search_on_a_tenant_sends_no_abac_flag() {
         let fixture = TestFixture::new().await;
         let permissions = json!({"result": {"permissions": {
