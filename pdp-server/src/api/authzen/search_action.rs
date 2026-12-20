@@ -895,12 +895,13 @@ mod tests {
             }
             let permissions = json!({"result": {"permissions": {
                 "__tenant:t1": tenant_role_entry("t1", &["doc:read"]),
-                "doc:d-secret": abac_entry
+                "doc:d1": abac_entry
             }}});
-            mock_user_permissions(&fixture, permissions, 1).await;
+            mock_user_permissions(&fixture, permissions, 2).await;
 
-            let resource = json!({"type": "doc", "id": "d-secret", "properties": {"tenant": "t1"}});
-            let response = search_alice_actions(&fixture, resource).await;
+            let response = fixture
+                .post("/access/v1/search/action", &abac_flag_request(&json!(true)))
+                .await;
 
             assert_eq!(
                 action_names(&response),
@@ -978,6 +979,41 @@ mod tests {
         assert_eq!(action_names(&response), vec!["doc:read"]);
 
         fixture.opa_mock.verify().await;
+    }
+
+    #[tokio::test]
+    async fn test_action_search_with_an_id_that_holds_no_key_lists_nothing() {
+        // An id that is empty or only the type's prefix still limits the search to one resource,
+        // so the entries of others don't count.
+        for (resource_type, id) in [
+            ("doc", ""),
+            ("doc", "doc:"),
+            ("__tenant", ""),
+            ("__tenant", "__tenant:"),
+        ] {
+            let fixture = TestFixture::new().await;
+            mock_unsynced_instance(&fixture).await;
+            let permissions = json!({"result": {"permissions": {
+                "doc:d1": tenant_role_entry("t1", &["doc:read"]),
+                "__tenant:t1": tenant_role_entry("t1", &["doc:write"])
+            }}});
+            mock_user_permissions(&fixture, permissions, 1).await;
+
+            let resource = json!({"type": resource_type, "id": id});
+            let response = search_alice_actions(&fixture, resource.clone()).await;
+
+            assert_eq!(
+                action_names(&response),
+                Vec::<String>::new(),
+                "resource {resource}"
+            );
+            let inputs = user_permissions_inputs(&fixture).await;
+            assert_eq!(
+                inputs[0]["resources"],
+                json!([format!("{resource_type}:")]),
+                "resource {resource}"
+            );
+        }
     }
 
     /// Mounts mock OPA `user_permissions` answers for an action search on doc:d1 in tenant t1
@@ -1090,6 +1126,30 @@ mod tests {
             inputs[0]["context"],
             json!({"enable_abac_user_permissions": false, "region": "eu"})
         );
+    }
+
+    #[tokio::test]
+    async fn test_action_search_fails_when_the_resource_entry_query_fails() {
+        for flag in [json!(false), json!(true)] {
+            let fixture = TestFixture::new().await;
+            // With ABAC on, the tenant's query is not sent after the resource's has failed.
+            fixture
+                .add_opa_mock(
+                    http::Method::POST,
+                    "/v1/data/permit/user_permissions",
+                    json!({}),
+                    http::StatusCode::INTERNAL_SERVER_ERROR,
+                    1,
+                )
+                .await;
+
+            let response = fixture
+                .post("/access/v1/search/action", &abac_flag_request(&flag))
+                .await;
+
+            response.assert_status(http::StatusCode::INTERNAL_SERVER_ERROR);
+            fixture.opa_mock.verify().await;
+        }
     }
 
     #[tokio::test]
