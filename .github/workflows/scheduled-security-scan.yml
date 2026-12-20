@@ -435,7 +435,7 @@ jobs:
       - name: Validate the alert feed
         run: |
           set -euo pipefail
-          uv run --no-project --with pyyaml==6.0.3 \
+          uv run --no-project --with pyyaml==6.0.4 \
             python .github/scripts/check_dependabot_alerts.py \
             --alerts dependabot-alerts.json --all
 
@@ -790,7 +790,7 @@ jobs:
         env:
           WAIVERS_FILE: ${{ runner.temp }}/waivers.json
         run: |
-          uv run --no-project --with pyyaml==6.0.3 \
+          uv run --no-project --with pyyaml==6.0.4 \
             python .github/scripts/check_waiver_parity.py --warn-days 30 --json "${WAIVERS_FILE}"
 
       - name: Read the open code scanning alerts

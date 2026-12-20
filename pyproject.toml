@@ -33,7 +33,7 @@ dependencies = [
     # (negative chunk sizes in chunked responses) and CVE-2026-141415 (brotlicffi streaming
     # loop), all fixed in 2.8.1: `uv lock` can never go back to a version below it.
     "urllib3>=2.8.1,<3",
-    "gunicorn>=23.0.0,<27",
+    "gunicorn>=23.0.0,<28",
     "tenacity>=8.0.1,<9",
     "typer>=0.27.2,<1",
     "uvicorn[standard]>=0.54.0,<1",
@@ -53,15 +53,15 @@ dependencies = [
     # dns.name.from_wire_parser), fixed in 2.9.0 (PER-17853), and CVE-2026-128089 (uncontrolled
     # resource consumption), fixed in 2.9.2 (PER-19768).
     "dnspython>=2.9.2",
-    "scalar-fastapi==1.13.2",
+    "scalar-fastapi==1.14.0",
     "httpx>=0.27.0,<1",
     # TODO: switch regex matching to google-re2 once it builds on Alpine (C++ library issues).
     "protobuf>=7.36.2", # floor clears CVE-2026-0994
     # Floor 50.0.0 clears CVE-2026-69249 and CVE-2026-69247 (and the earlier GHSA-537c-gmf6-5ccf,
-    # CVE-2026-26007). Nothing else bounds cryptography (opal-common takes it unpinned), so the <51
+    # CVE-2026-26007). Nothing else bounds cryptography (opal-common takes it unpinned), so the <52
     # cap is ours, to keep a major out of a lock refresh. musllinux wheels exist for x86_64 and
     # aarch64, so the Alpine build needs no Rust toolchain for it.
-    "cryptography>=50.0.0,<51",
+    "cryptography>=50.0.0,<52",
     # The floor clears the five starlette CVEs 0.50.0 carried: CVE-2026-48710 (fixed in 1.0.1),
     # CVE-2026-48817 and CVE-2026-48818 (1.1.0), CVE-2026-54282 (1.3.0) and CVE-2026-54283 (1.3.1).
     # opal-common/opal-client 0.10 require >=1.3.1; 0.9.6 capped starlette<1, which is why
@@ -115,7 +115,7 @@ dev = [
     # loads at collection time, and by horizon/tests/test_helm_chart.py, so a missing PyYAML fails
     # the whole pytests job. A test and CI-tooling dependency only; no runtime code imports it.
     # The same version as the `waiver-parity` hook's and the scheduled workflows' pyyaml pin.
-    "PyYAML==6.0.3",
+    "PyYAML==6.0.4",
     # Runs .pre-commit-config.yaml (`uv run --locked prek run`); keep it at that file's
     # minimum_prek_version or above.
     "prek==0.6.1",
@@ -124,7 +124,7 @@ dev = [
     # lock refresh must not turn the required `pre-commit` check red on its own. Dependabot
     # still proposes each bump, in its own `ty` group (.github/dependabot.yml) so a release
     # that reports new diagnostics fails only that PR; fix what it reports there.
-    "ty==0.0.113",
+    "ty==1.4.0",
 ]
 
 [tool.uv]
@@ -149,7 +149,7 @@ exclude-newer-package = { "urllib3" = "2026-12-15T07:00:00Z", "starlette" = "202
 # note at the opal-client pin once an opal-client admits aiofiles>=24.1.0. PER-16234,
 # permitio/PDP#340.
 override-dependencies = [
-    "aiofiles==24.1.0",
+    "aiofiles==25.1.0",
 ]
 
 [tool.pytest.ini_options]
