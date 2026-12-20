@@ -24,13 +24,7 @@ yanked = "deny"
 # passes, the finding fails the check again. A waiver that no longer matches anything is
 # reported as unused. A yanked-crate waiver (`crate = ...`) cannot expire: cargo deny reads
 # only its `crate` and `reason` and silently ignores an `expiry`, so fix a yanked crate with
-# `cargo update -p <crate>` instead of waiving it.
-[[advisories.ignore]]
-id = "RUSTSEC-2026-0543"
-expiry = "2027-03-08"
-reason = """
-chrono is unmaintained, with no successor release. pdp-server uses it for header dates, \
-and replacing it is a code change (PER-21381)."""
+# `cargo update -p <crate>` instead of waiving it. There are none now.
 
 [licenses]
 confidence-threshold = 0.93
