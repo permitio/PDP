@@ -44,6 +44,9 @@ dependencies = [
     # only patch(), tracer.configure(trace_processors=...), tracer.trace/wrap, TraceFilter and
     # Span.get_tag, and horizon/pdp.py only patch() and config.fastapi: none of them changed in
     # 4.x (see the v4.0.0 upgrade notes). PER-17853.
+    # uv.lock stays on 4.16.0: from 4.17 it raises on import, so the PDP does not start, with
+    # OTEL_TRACES_EXPORTER=otlp, the grpc protocol and an endpoint that is https:// or has no
+    # scheme.
     "ddtrace>=4.8.2,<5",
     # Transitive via ddtrace. The floor clears CVE-2026-114603 (unbounded tracestate parsing),
     # fixed in 1.45.1 (PER-17853), and CVE-2026-126360 (inefficient regex), fixed in 1.45.2
