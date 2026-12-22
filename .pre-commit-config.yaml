@@ -21,7 +21,7 @@ repos:
       - id: check-toml
       - id: check-yaml
         # pnpm writes its lock file as more than one YAML document; pnpm reads it in CI.
-        exclude: "^(charts/.*|\\.github/scripts/pnpm-lock\\.yaml)$"
+        exclude: "^(charts/.*|pnpm-lock\\.yaml)$"
       - id: check-xml
       - id: check-merge-conflict
       - id: mixed-line-ending

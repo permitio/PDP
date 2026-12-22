@@ -1748,10 +1748,9 @@ jobs:
 
   # The Slack scripts' type check and tests (.github/scripts/*-slack.ts, slack.ts and the
   # previews in testdata/slack-previews), which every Slack post in the workflows goes
-  # through. `node --test ./*.test.ts` runs every test file there, so a new script's tests
-  # run without an edit here. TypeScript and the Node types come from
-  # .github/scripts/pnpm-lock.yaml, installed with no install scripts
-  # (.github/scripts/pnpm-workspace.yaml).
+  # through. `node --test .github/scripts/*.test.ts` runs every test file there, so a new
+  # script's tests run without an edit here. TypeScript and the Node types come from
+  # pnpm-lock.yaml, installed with no install scripts (pnpm-workspace.yaml).
   slack-scripts-test:
     name: Slack Script Tests
     runs-on: ubuntu-24.04
@@ -1762,9 +1761,6 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: .github/scripts
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1784,10 +1780,10 @@ jobs:
           pnpm install --frozen-lockfile
 
       - name: Type-check
-        run: pnpm exec tsc -p .
+        run: pnpm exec tsc -p .github/scripts
 
       - name: Run the tests
-        run: node --test ./*.test.ts
+        run: node --test .github/scripts/*.test.ts
 
   # Decides whether this pull request changes the chart. helm_test runs only when it does, so
   # the chart gate costs nothing on PRs that leave charts/pdp alone. A failed fetch or diff
