@@ -28,7 +28,7 @@ container runs three processes:
 | `charts/pdp/` | The Helm chart |
 | `Dockerfile`, `Makefile`, `build_opal_bundle.sh` | The image build and the local run targets |
 | `.github/workflows/` | `tests.yml` (CI, also called by the release), `release.yml`, `helm_release.yml`, `api_reference.yml` (the API reference on `gh-pages`), `workflow-hardening.yml`, the scheduled security scan and the daily sweep of leftover scratch environments (`scratch-env-sweep.yml`) |
-| `.github/scripts/` | The scripts the workflows call, tested from `horizon/tests/`. The Slack messages are TypeScript (`slack.ts`, `*-slack.ts`), which Node 24 runs as they are, with their tests and golden previews beside them |
+| `.github/scripts/` | The scripts the workflows call, tested from `horizon/tests/`. The Slack messages are TypeScript (`slack.ts`, `*-slack.ts`), which Node 26 runs as they are, with their tests and golden previews beside them |
 | `docs/` | `releasing.md`, `image-vulnerability-management.md` and the API reference's Redoc page (`api-reference/redoc/index.html`) |
 | `test_offline_mode/` | A docker-compose end-to-end test of offline mode |
 | `.cursor/rules/` | Cursor rules: `overview.mdc` (architecture), `authzen.mdc` (the AuthZEN spec) and style rules for Python, Horizon and Rust |
