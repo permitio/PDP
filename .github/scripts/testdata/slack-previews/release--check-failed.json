@@ -18,7 +18,7 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "*permitio/pdp-v2:0.9.17 was not released*: check-release failed. The tag is not semver, its pre-release flag does not match its -rc or -beta suffix, or its commit is not on main. Nothing was built, published or deployed."
+          "text": "*permitio/pdp-v2:0.9.17 was not released*: check-release failed. The tag is not semver, its pre-release flag does not match its -rc or -beta suffix, or its commit is not on main. Nothing was built or published."
         }
       },
       {

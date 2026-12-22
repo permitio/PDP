@@ -72,7 +72,6 @@ ALWAYS = {
         "every notify job's if: calls always(); it reads the check's result itself (NOTIF-2)"
     ),
     ("release.yml", "notify"): "a failed or cancelled release still posts its outcome (NOTIF-5)",
-    ("release.yml", "notify-deploy"): "an interrupted production redeploy is reported (NOTIF-5)",
     ("scheduled-security-scan.yml", "notify"): (
         "a cancelled or failed scan still posts its security message, or that it failed (NOTIF-1)"
     ),
@@ -100,7 +99,6 @@ WRITE_GRANTS = {
     ("release.yml", "publish-pdp-release", "artifact-metadata"),
     ("release.yml", "publish-pdp-release", "attestations"),
     ("release.yml", "publish-pdp-release", "id-token"),
-    ("release.yml", "update-pdp-api-ecs-service", "id-token"),
     ("scheduled-security-scan.yml", "scan", "security-events"),
     ("scheduled-security-scan.yml", "scout-latest", "id-token"),
     ("scheduled-security-scan.yml", "scout-latest", "security-events"),
@@ -181,7 +179,7 @@ def test_pushes_run_on_main_only(name: str) -> None:
 
 @pytest.mark.parametrize("name", [name for name in DOCS if "release" in _triggers(name)])
 def test_release_workflows_run_only_when_a_release_is_published(name: str) -> None:
-    """A bare `release:` would also publish and deploy when a release is edited or deleted."""
+    """A bare `release:` would also publish when a release is edited or deleted."""
     assert _triggers(name)["release"] == {"types": ["published"]}
 
 

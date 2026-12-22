@@ -125,8 +125,8 @@ PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload --port=7000
   notify job (`notify` or `notify-*`) whose `if:` and steps all start with `always()` and whose
   last step is the "Post that the run failed" fallback (`horizon/tests/test_slack_workflows.py`
   checks them). The security message, and where the secret scan's verified secrets are, post to
-  `PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL`; everything else (the release, the redeploy, the
-  gate alerts on `main` and the scratch environment sweep) to `PERMITIO_RND_SLACK_WEBHOOK_URL`.
+  `PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL`; everything else (the release, the gate alerts on
+  `main` and the scratch environment sweep) to `PERMITIO_RND_SLACK_WEBHOOK_URL`.
   Both are organization secrets. After changing a message, run
   `node .github/scripts/slack-previews.ts` and review the diff of its golden files.
 - **This repository is public.** Never commit a secret, an internal hostname, the name of a

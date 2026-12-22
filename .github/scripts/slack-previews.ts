@@ -15,7 +15,6 @@ import { mkdir, mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { main as deployMain } from "./deploy-slack.ts";
 import { main as gateAlertMain } from "./gate-alert-slack.ts";
 import { main as releaseMain } from "./release-slack.ts";
 import { runFailedStep } from "./run-failed-step.ts";
@@ -500,64 +499,6 @@ const RELEASE_PREVIEW: PreviewMessage = {
 };
 
 // ---------------------------------------------------------------------------
-// The production redeploy's message (deploy-slack.ts)
-
-const DEPLOY_PREVIEW: PreviewMessage = {
-  message: "deploy",
-  channel: "rnd",
-  secretName: "PERMITIO_RND_SLACK_WEBHOOK_URL",
-  main: deployMain,
-  env: {
-    GITHUB_EVENT_NAME: "release",
-    GITHUB_REF_NAME: "0.9.17",
-    DEPLOY_RESULT: "success",
-    RELEASE_TAG: "0.9.17",
-  },
-  cases: [
-    {
-      case: "passed",
-      when:
-        "A stable release was published and verified, and the production ECS redeploy " +
-        "passed.",
-    },
-    {
-      case: "post-refused",
-      when:
-        "Slack refuses the notice that the redeploy passed, so the notify-deploy job fails; " +
-        "the redeploy is done.",
-      slackAnswer: { status: 404, body: "no_service" },
-    },
-    {
-      case: "failed",
-      when: "The production ECS redeploy of a published and verified stable release failed.",
-      env: { DEPLOY_RESULT: "failure" },
-    },
-    {
-      case: "cancelled",
-      when: "The production ECS redeploy was cancelled, or ran past its timeout.",
-      env: { DEPLOY_RESULT: "cancelled" },
-    },
-    {
-      case: "worst-case",
-      when: "A test of the limits, not a real run: the longest tag, on a redeploy that failed.",
-      env: {
-        GITHUB_REF_NAME: "v400.1000.20000-beta.123",
-        RELEASE_TAG: "v400.1000.20000-beta.123",
-        DEPLOY_RESULT: "failure",
-      },
-    },
-    {
-      case: "fallback",
-      when:
-        "The redeploy's outcome was not posted, here because Node could not be set up after " +
-        "the redeploy failed, so the job's last step posts this with bash, jq and curl.",
-      env: { DEPLOY_RESULT: "failure" },
-      main: runFailedStep("release.yml", "notify-deploy"),
-    },
-  ],
-};
-
-// ---------------------------------------------------------------------------
 // The gate alerts on main (gate-alert-slack.ts)
 
 /** GATES as `toJSON(needs)` gives it: each gate with its result. */
@@ -849,7 +790,6 @@ const SCRATCH_ENV_SWEEP_PREVIEW: PreviewMessage = {
 export const MESSAGES: readonly PreviewMessage[] = [
   SECURITY_PREVIEW,
   RELEASE_PREVIEW,
-  DEPLOY_PREVIEW,
   GATE_ALERT_PREVIEW,
   SCRATCH_ENV_SWEEP_PREVIEW,
 ];

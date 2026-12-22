@@ -4,21 +4,20 @@ on:
   release:
     types: [published]
   # A PR that changes the release path runs the build and the scan, which never push. Every
-  # job that publishes, verifies, deploys or notifies is gated to `release` events.
+  # job that publishes, verifies or notifies is gated to `release` events.
   pull_request:
     paths:
       - .github/workflows/release.yml
       - Dockerfile
 
 # Read-only by default. `id-token: write` is granted only to the jobs that exchange a GitHub
-# ID token - pdp-tests (Scout's Docker Hub pull login), scan-pdp-release (the same pull login),
-# publish-pdp-release (the push login and the attestations) and update-pdp-api-ecs-service (the
-# AWS role) - rather than to every job.
+# ID token - pdp-tests (Scout's Docker Hub pull login), scan-pdp-release (the same pull login)
+# and publish-pdp-release (the push login and the attestations) - rather than to every job.
 permissions:
   contents: read
 
 # A push to a PR cancels that PR's older build of the release path. Release runs are never
-# cancelled: a publish or a deploy must not stop half done.
+# cancelled: a publish must not stop half done.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -26,9 +25,6 @@ concurrency:
 env:
   IMAGE: permitio/pdp-v2
   REGISTRY: docker.io
-  AWS_REGION: us-east-1
-  ECS_CLUSTER: public-pdps-us-east-1
-  ECS_SERVICE: pdp-general-redoc-service-731a74c
 
 defaults:
   run:
@@ -36,7 +32,7 @@ defaults:
 
 jobs:
   # FIRST GATE. A release must be a semver tag whose commit is an ancestor of main; nothing
-  # else builds, tests, scans, publishes or deploys. Pre-releases are held to the same rule.
+  # else builds, tests, scans or publishes. Pre-releases are held to the same rule.
   check-release:
     if: github.event_name == 'release'
     runs-on: ubuntu-24.04
@@ -573,9 +569,9 @@ jobs:
           sbom-path: ${{ runner.temp }}/sbom/pdp-sbom-arm64.cdx.json
           push-to-registry: true
 
-  # Consumes the published release as a user would, from Docker Hub. A miss fails the release
-  # before ECS is redeployed; the image is already public at that point, so the failure is
-  # reported as published-but-unverified.
+  # Consumes the published release as a user would, from Docker Hub. A miss fails the release;
+  # the image is already public at that point, so the failure is reported as
+  # published-but-unverified.
   verify-pdp-release:
     needs: publish-pdp-release
     if: github.event_name == 'release'
@@ -610,49 +606,12 @@ jobs:
               --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
           done
 
-  update-pdp-api-ecs-service:
-    # Needs the publish, which needs the scan - so a release whose image has unwaived
-    # CRITICAL/HIGH findings is neither published nor rolled out to the public PDP fleet. It
-    # also needs the verify, so a release whose attestations do not check is not rolled out.
-    needs: [publish-pdp-release, verify-pdp-release]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    # A deploy environment has a tag policy and no reviewers (repo standard section 4).
-    environment: production
-    if: ${{ github.event_name == 'release' && !github.event.release.prerelease }}
-    permissions:
-      # AWS OIDC role assumption, below. Granted here rather than workflow-wide.
-      id-token: write
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
-        with:
-          role-to-assume: ${{ secrets.PDP_CICD_AWS_ROLE }}
-          aws-region: ${{ env.AWS_REGION }}
-          # The shortest session AWS allows (the default is an hour). The redeploy is one call.
-          role-duration-seconds: 900
-          # Off by default. The ARNs the ECS call prints carry the account ID, and masking the
-          # role secret alone does not hide it there.
-          mask-aws-account-id: true
-
-      - name: Redeploy ECS service - pdp-general-redoc-service
-        run: |
-          # Prints the rollout state only. Without the query the CLI prints the whole service,
-          # whose ARNs carry the AWS account ID, into this public repository's log.
-          aws ecs update-service \
-            --cluster "$ECS_CLUSTER" \
-            --service "$ECS_SERVICE" \
-            --force-new-deployment \
-            --query 'service.deployments[0].rolloutState' \
-            --output text
-
-  # The release's outcome, to the R&D channel (PERMITIO_RND_SLACK_WEBHOOK_URL), once every job
-  # before the production redeploy has ended: the announcement when the image is published and
-  # its attestations verified (a stable release adds the reminder to bump charts/pdp's
-  # appVersion), or the alert that names every job that stopped and what that means for the
-  # release (.github/scripts/release-slack.ts). Every step runs whatever ended before it, and
-  # the last one posts that the run failed when the message did not go out. The redeploy
-  # posts its own message (notify-deploy).
+  # The release's outcome, to the R&D channel (PERMITIO_RND_SLACK_WEBHOOK_URL), once every other
+  # job has ended: the announcement when the image is published and its attestations verified
+  # (a stable release adds the reminder to bump charts/pdp's appVersion), or the alert that
+  # names every job that stopped and what that means for the release
+  # (.github/scripts/release-slack.ts). Every step runs whatever ended before it, and the last
+  # one posts that the run failed when the message did not go out.
   notify:
     name: Notify Slack
     needs:
@@ -719,124 +678,6 @@ jobs:
             result.
           RESULT_OF: The publish-pdp-release job
           RESULT: ${{ needs.publish-pdp-release.result }}
-        run: |
-          set -euo pipefail
-          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          webhook=""
-          read -r webhook <<<"${WEBHOOK}" || true
-          not_set="${SECRET_NAME} is not set, so Slack was not told that this run failed."
-          if [[ -z ${webhook} ]]; then
-            if [[ ${GITHUB_REPOSITORY} == "permitio/PDP" && ${GITHUB_EVENT_NAME} != pull_request* ]]; then
-              echo "::error title=Slack not configured::${not_set}"
-              exit 1
-            fi
-            echo "::notice title=Slack not configured::${not_set}"
-            exit 0
-          fi
-          if [[ ! ${webhook} =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
-            echo "::error title=Slack post failed::${SECRET_NAME} is not an https://hooks.slack.com/services/ URL."
-            exit 1
-          fi
-          payload="${RUNNER_TEMP}/slack-run-failed.json"
-          detail=${DETAIL}
-          # RESULT_OF names a job whose result, RESULT, the message gives in words.
-          if [[ -n ${RESULT_OF:-} ]]; then
-            case ${RESULT:-} in
-              success) ended="passed" ;;
-              failure) ended="failed" ;;
-              cancelled) ended="was cancelled" ;;
-              skipped) ended="did not run" ;;
-              *) ended="has no result" ;;
-            esac
-            detail="${detail} ${RESULT_OF} ${ended}."
-          fi
-          # DETAIL can hold a tag or a branch name. As escapeMrkdwn in slack.ts does, it is
-          # kept on one line, and can neither ping, link nor format itself. It is cut after
-          # escaping, to 1400 characters, so it fits in Slack's 3000 even when each
-          # character is an emoji, which counts as two.
-          jq -n --arg title "${TITLE}" --arg detail "${detail}" --arg run "${run_url}" '
-            def inert:
-              gsub("[\t\n\r\u000b\u000c]+"; " ") | gsub("[[:cntrl:]]|\\p{Cf}"; "")
-              | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
-              | gsub("@(?<m>channel|here|everyone)"; "@" + ([8203] | implode) + .m; "i")
-              | gsub("`"; [8217] | implode) | gsub("\\*"; [8727] | implode)
-              | gsub("_"; [65343] | implode) | gsub("~"; [65374] | implode);
-            def fit:
-              if length > 1400 then (.[:1399] | sub("&[a-z]*$"; "")) + ([8230] | implode)
-              else . end;
-            {
-              text: $title,
-              blocks: [
-                {type: "header", text: {type: "plain_text", text: $title, emoji: true}},
-                {type: "section", text: {type: "mrkdwn", text: ($detail | inert | fit)}},
-                {type: "context", elements: [{type: "mrkdwn", text: "<\($run)|View the run>"}]}
-              ],
-              unfurl_links: false,
-              unfurl_media: false
-            }' >"${payload}"
-          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
-            --header 'Content-Type: application/json' --data-binary "@${payload}" \
-            "${webhook}" >/dev/null; then
-            echo "::error title=Slack post failed::Slack did not take the message that this run failed. Check the ${SECRET_NAME} secret."
-            exit 1
-          fi
-          echo "Posted that the run failed to Slack."
-
-  # The production redeploy's outcome, to the R&D channel (PERMITIO_RND_SLACK_WEBHOOK_URL):
-  # that the ECS redeploy of permitio/pdp-v2:<tag> passed, or that it failed, or was cancelled
-  # or timed out (.github/scripts/deploy-slack.ts). It runs once the redeploy has ended,
-  # whatever its result, on a stable release whose redeploy ran; a prerelease never redeploys,
-  # and when a job before the redeploy stopped, notify's alert says so. Every step runs
-  # whatever ended before it, and the last one posts that the run failed when the message did
-  # not go out. No job needs this one.
-  notify-deploy:
-    name: Notify Slack of the redeploy
-    needs: update-pdp-api-ecs-service
-    if: ${{ always() && github.event_name == 'release' && !github.event.release.prerelease && needs.update-pdp-api-ecs-service.result != 'skipped' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout code
-        if: ${{ always() }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node
-        if: ${{ always() }}
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-
-      # A post Slack rejects fails the job, and so does a missing PERMITIO_RND_SLACK_WEBHOOK_URL
-      # on permitio/PDP. A fork without it posts nothing and logs a notice.
-      - name: Post the redeploy's outcome to Slack
-        id: post
-        if: ${{ always() }}
-        env:
-          DEPLOY_RESULT: ${{ needs.update-pdp-api-ecs-service.result }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          PERMITIO_RND_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
-        run: node .github/scripts/deploy-slack.ts
-
-      # The post above did not succeed: the checkout or Node failed, the script could not
-      # build or post the message, or the run was cancelled. This posts that the run failed,
-      # with its link and how the redeploy ended, in words, from this step alone. Its bash is
-      # the same as the notify job's last step above (horizon/tests checks that).
-      - name: Post that the run failed
-        if: ${{ always() && steps.post.outcome != 'success' }}
-        env:
-          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
-          SECRET_NAME: PERMITIO_RND_SLACK_WEBHOOK_URL
-          TITLE: ":x: Deploy alert: the release workflow failed"
-          DETAIL: >-
-            The release workflow for ${{ github.event.release.tag_name }} could not post the
-            production redeploy's result.
-          RESULT_OF: The update-pdp-api-ecs-service job
-          RESULT: ${{ needs.update-pdp-api-ecs-service.result }}
         run: |
           set -euo pipefail
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
