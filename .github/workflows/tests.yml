@@ -945,9 +945,9 @@ jobs:
           # Accept CVEs marked not_affected in the OpenVEX doc (see
           # .docker/scout/pdp-v2.vex.json) so the gate does not fail on
           # vulnerabilities whose code path the PDP never executes and for which
-          # no usable fix is available. The doc holds no statements since PER-16197
-          # (the starlette waivers went with OPAL 0.10); it stays wired so the next
-          # waiver needs no workflow change.
+          # no usable fix is available. The starlette waivers went with OPAL 0.10
+          # (PER-16197); the doc stays wired whatever it holds, so a waiver needs no
+          # workflow change.
           #
           # NOTE: this gate reads packages, so it does not flag the CPython interpreter
           # itself the way a CPE-based scanner does - CPython CVEs can pass this gate
@@ -1451,13 +1451,14 @@ jobs:
         with:
           fail-on-severity: high
           show-patched-versions: true
-          # No allow-ghsas: nothing is waived in .trivyignore.yaml or
-          # .docker/scout/pdp-v2.vex.json since PER-16197. This action reads neither file,
-          # so a waiver added there needs its GHSA id here too (`allow-ghsas:`, comma-separated),
-          # or a PR that touches the package fails here on a CVE every other gate treats as
-          # waived. The waiver-parity hook holds the two together: each allowed GHSA needs a
+          # This action reads neither .trivyignore.yaml nor .docker/scout/pdp-v2.vex.json, so
+          # a waiver added there needs its GHSA id here too (comma-separated), or a PR that
+          # touches the package fails here on a CVE every other gate treats as waived. The
+          # waiver-parity hook holds the two together: each allowed GHSA needs a
           # .trivyignore.yaml entry naming it (as `id:` or `ghsa:`) with a statement and an
           # unexpired expired_at, and each entry that names a GHSA needs it allowed here.
+          # These are the three orjson advisories in .github/pdp-tester/requirements.txt.
+          allow-ghsas: GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86, GHSA-gxwc-9pfr-x84p
           # This action posts its own sticky comment under its own marker, so it needs
           # none of the github-script plumbing the image report above does. `on-failure`
           # keeps a clean PR silent. `never` on fork and Dependabot PRs, where

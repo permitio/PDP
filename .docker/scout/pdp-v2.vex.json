@@ -2,7 +2,92 @@
   "@context": "https://openvex.dev/ns/v0.2.0",
   "@id": "https://openvex.dev/docs/permitio-pdp/pdp-v2-cve-waivers",
   "author": "Permit.io",
-  "timestamp": "2026-10-27T00:00:00Z",
-  "version": 21,
-  "statements": []
+  "timestamp": "2026-12-22T00:00:00Z",
+  "version": 22,
+  "statements": [
+    {
+      "vulnerability": {
+        "name": "CVE-2026-120506"
+      },
+      "products": [
+        {
+          "@id": "pkg:docker/permitio/pdp-v2@next",
+          "subcomponents": [
+            { "@id": "pkg:pypi/orjson@3.13.0" }
+          ]
+        },
+        {
+          "@id": "pkg:docker/permitio/pdp-v2@latest",
+          "subcomponents": [
+            { "@id": "pkg:pypi/orjson@3.13.0" }
+          ]
+        },
+        {
+          "@id": "pkg:docker/permitio/pdp-v2@release-scan",
+          "subcomponents": [
+            { "@id": "pkg:pypi/orjson@3.13.0" }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "component_not_present",
+      "impact_statement": "CVE-2026-120506 (GHSA-x24x-6cph-g679): orjson's compact serializer can write past its output buffer when closing nested arrays. orjson is not in the pdp-v2 image, and uv.lock does not include it. It is only in .github/pdp-tester/requirements.txt, the end-to-end tester's hash-locked CI dependencies, which the pdp-tester jobs install into their own virtual environment on the runner and which the python-audit job's Trivy filesystem scan reads. No orjson release fixes it yet (3.13.0, the pinned version, is the latest). This statement exists because .trivyignore.yaml waives the CVE for that scan and the waiver-parity check requires both files to waive the same CVEs; Docker Scout finds no orjson in the image, so it suppresses nothing there. Temporary: the .trivyignore.yaml entry expires on 2027-01-05. Remove both when orjson ships a fix and the tester's requirements move to it."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-111182"
+      },
+      "products": [
+        {
+          "@id": "pkg:docker/permitio/pdp-v2@next",
+          "subcomponents": [
+            { "@id": "pkg:pypi/orjson@3.13.0" }
+          ]
+        },
+        {
+          "@id": "pkg:docker/permitio/pdp-v2@latest",
+          "subcomponents": [
+            { "@id": "pkg:pypi/orjson@3.13.0" }
+          ]
+        },
+        {
+          "@id": "pkg:docker/permitio/pdp-v2@release-scan",
+          "subcomponents": [
+            { "@id": "pkg:pypi/orjson@3.13.0" }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "component_not_present",
+      "impact_statement": "CVE-2026-111182 (GHSA-8w9h-qcf8-jg86): orjson can reuse the wrong JSON object key after a hash collision. orjson is not in the pdp-v2 image, and uv.lock does not include it. It is only in .github/pdp-tester/requirements.txt, the end-to-end tester's hash-locked CI dependencies, which the pdp-tester jobs install into their own virtual environment on the runner and which the python-audit job's Trivy filesystem scan reads. No orjson release fixes it yet (3.13.0, the pinned version, is the latest). This statement exists because .trivyignore.yaml waives the CVE for that scan and the waiver-parity check requires both files to waive the same CVEs; Docker Scout finds no orjson in the image, so it suppresses nothing there. Temporary: the .trivyignore.yaml entry expires on 2027-01-05. Remove both when orjson ships a fix and the tester's requirements move to it."
+    },
+    {
+      "vulnerability": {
+        "name": "CVE-2026-111186"
+      },
+      "products": [
+        {
+          "@id": "pkg:docker/permitio/pdp-v2@next",
+          "subcomponents": [
+            { "@id": "pkg:pypi/orjson@3.13.0" }
+          ]
+        },
+        {
+          "@id": "pkg:docker/permitio/pdp-v2@latest",
+          "subcomponents": [
+            { "@id": "pkg:pypi/orjson@3.13.0" }
+          ]
+        },
+        {
+          "@id": "pkg:docker/permitio/pdp-v2@release-scan",
+          "subcomponents": [
+            { "@id": "pkg:pypi/orjson@3.13.0" }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "component_not_present",
+      "impact_statement": "CVE-2026-111186 (GHSA-gxwc-9pfr-x84p): heap buffer overflow in orjson.dumps() when serializing strings followed by numbers. orjson is not in the pdp-v2 image, and uv.lock does not include it. It is only in .github/pdp-tester/requirements.txt, the end-to-end tester's hash-locked CI dependencies, which the pdp-tester jobs install into their own virtual environment on the runner and which the python-audit job's Trivy filesystem scan reads. No orjson release fixes it yet (3.13.0, the pinned version, is the latest). This statement exists because .trivyignore.yaml waives the CVE for that scan and the waiver-parity check requires both files to waive the same CVEs; Docker Scout finds no orjson in the image, so it suppresses nothing there. Temporary: the .trivyignore.yaml entry expires on 2027-01-05. Remove both when orjson ships a fix and the tester's requirements move to it."
+    }
+  ]
 }
