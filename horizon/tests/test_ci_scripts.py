@@ -2954,38 +2954,34 @@ def test_release_yml_builds_only_after_the_gate_and_publishes_only_on_a_release(
     assert "needs.check-release.result == 'success'" in build["if"]
     assert "needs.pdp-tests.result == 'success'" in build["if"]
     assert "!= 'failure'" not in build["if"]
-    for job in (
-        "pdp-tests",
-        "publish-pdp-release",
-        "verify-pdp-release",
-        "notify",
-        "update-pdp-api-ecs-service",
-    ):
+    for job in ("pdp-tests", "publish-pdp-release", "verify-pdp-release", "notify"):
         assert "github.event_name == 'release'" in jobs[job]["if"], job
-    assert "verify-pdp-release" in jobs["update-pdp-api-ecs-service"]["needs"]
-    assert jobs["update-pdp-api-ecs-service"]["environment"] == "production"
 
 
 def test_release_yml_jobs_that_run_on_a_pull_request_have_explicit_conditions() -> None:
-    """A PR run reaches the scan, the Dependabot build and the notices through explicit gates."""
+    """A PR run reaches the build, the scan and the notices through explicit gates.
+
+    A same-repository PR builds, Dependabot's included: Dependabot's secret store holds the clone
+    App secrets the build reads. A fork's PR gets no secrets and is skipped.
+    """
     jobs = _workflow_jobs("release.yml")
     build_if = jobs["build-pdp-release"]["if"]
-    assert "github.actor != 'dependabot[bot]'" in build_if
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in build_if
+    assert "dependabot" not in build_if
+    build_secrets = set(re.findall(r"secrets\.(\w+)", str(jobs["build-pdp-release"])))
+    assert build_secrets == {"CLONE_APP_CLIENT_ID", "CLONE_APP_PRIVATE_KEY"}
+    assert "secrets." not in str(jobs["scan-pdp-release"])
     scan_if = jobs["scan-pdp-release"]["if"]
     assert "!cancelled()" in scan_if
     assert "needs.build-pdp-release.result == 'success'" in scan_if
-    deploy_if = jobs["notify-deploy"]["if"]
-    assert "github.event_name == 'release'" in deploy_if
-    assert "!github.event.release.prerelease" in deploy_if
     assert "check-release" in jobs["notify"]["needs"]
     assert jobs["notify"]["if"] == "${{ always() && github.event_name == 'release' }}"
 
 
 def test_a_release_job_that_times_out_alerts_once() -> None:
-    """A timed-out job ends `cancelled`, which notify reports; the redeploy has its own notice.
+    """A timed-out job ends `cancelled`, which notify reports.
 
-    notify waits for every job before the redeploy and runs whatever their results.
-    notify-deploy waits for the redeploy, runs whatever its result, and posts it with the tag.
+    notify waits for every other job and runs whatever their results.
     """
     jobs = _workflow_jobs("release.yml")
     notify = jobs["notify"]
@@ -2997,43 +2993,8 @@ def test_a_release_job_that_times_out_alerts_once() -> None:
         "publish-pdp-release",
         "verify-pdp-release",
     }
+    assert set(notify["needs"]) == set(jobs) - {"notify"}
     assert "always()" in notify["if"]
-    deploy = jobs["notify-deploy"]
-    assert deploy["needs"] == "update-pdp-api-ecs-service"
-    assert "always()" in deploy["if"]
-    assert "needs.update-pdp-api-ecs-service.result != 'skipped'" in deploy["if"]
-    (post,) = [step for step in deploy["steps"] if step.get("id") == "post"]
-    assert post["env"]["DEPLOY_RESULT"] == "${{ needs.update-pdp-api-ecs-service.result }}"
-    assert post["env"]["RELEASE_TAG"] == "${{ github.event.release.tag_name }}"
-
-
-def test_release_yml_keeps_the_account_id_and_the_service_description_out_of_the_log() -> None:
-    """The public release log shows neither the AWS account ID nor the whole ECS service object."""
-    jobs = _workflow_jobs("release.yml")
-    [configure] = [
-        step
-        for step in jobs["update-pdp-api-ecs-service"]["steps"]
-        if str(step.get("uses", "")).startswith("aws-actions/configure-aws-credentials@")
-    ]
-    assert configure["with"]["mask-aws-account-id"] is True
-    [redeploy] = [
-        step
-        for step in jobs["update-pdp-api-ecs-service"]["steps"]
-        if "update-service" in step.get("run", "")
-    ]
-    assert "--output text" in redeploy["run"]
-    assert "--query" in redeploy["run"]
-
-
-def test_release_yml_ecs_redeploy_session_lasts_15_minutes() -> None:
-    """The ECS redeploy asks AWS for the shortest role session, not the default hour."""
-    jobs = _workflow_jobs("release.yml")
-    [configure] = [
-        step
-        for step in jobs["update-pdp-api-ecs-service"]["steps"]
-        if str(step.get("uses", "")).startswith("aws-actions/configure-aws-credentials@")
-    ]
-    assert configure["with"]["role-duration-seconds"] == 900
 
 
 def test_release_scan_uploads_overwrite_so_a_re_run_leg_can_upload_again() -> None:

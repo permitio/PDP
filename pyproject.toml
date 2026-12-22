@@ -11,22 +11,29 @@ description = "The Python side of the Permit.io PDP: OPAL client, policy-store s
 requires-python = "==3.13.*"
 dependencies = [
     "aiohttp>=3.14.3,<4",
-    # Floor 0.135.0 is opal-common/opal-client 0.10's own fastapi floor.
-    # It also keeps the contract the route-auth audit depends on: get_flat_dependant propagates
-    # sub-dependants into flat_dependant.dependencies from 0.124.0, which _route_auth_gates in
-    # horizon/tests/test_route_auth_audit.py reads. See PER-15249, PER-16197.
-    # Capped <0.137: 0.137.0 stopped flattening include_router() into app.router.routes (it keeps
-    # _IncludedRouter wrappers, and upstream now calls router.routes internal). _remove_opal_trigger_routes
-    # in horizon/pdp.py finds OPAL's trigger routes by walking that list, so on 0.137+ it finds none
-    # and refuses to start, as designed; the route-auth audit walks it too. Lift the cap only with a
-    # rework of both that does not depend on router.routes.
-    "fastapi>=0.135.0,<0.137",
+    # The floor clears CVE-2026-155328 (GHSA-f56c-v883-vx8r, quadratic processing of request
+    # parameters, HIGH), fixed in 0.163.2 (PER-17864). opal-common/opal-client 0.10's own floor is
+    # 0.135.0. From 0.137.0, app.router.routes keeps each include_router() as a nested router
+    # instead of a flat list of routes: _remove_opal_trigger_routes in horizon/pdp.py walks into
+    # them, and the route-auth audit (horizon/tests/test_route_auth_audit.py) reads routes through
+    # fastapi.routing.iter_route_contexts. See PER-15249, PER-16197.
+    # Capped a minor at a time: minors break things here (0.137 the route tree, later ones removed
+    # helpers and changed request parsing). The removal edits FastAPI's router tree, which FastAPI
+    # does not document. Before raising the cap, read the release notes from the cap up and run
+    # test_route_auth_audit.py and test_opal_trigger_auth.py on the new version.
+    "fastapi>=0.163.2,<0.169",
     "Jinja2>=3.1.2,<4",
     # opal-common/opal-client 0.10 are pydantic 2 (their floor is 2.9.0). PER-16197.
-    "pydantic[email]>=2.9.0,<3",
+    # The floor clears CVE-2026-133424 and CVE-2026-133429 (keys that fail validation kept as extra
+    # data), fixed in 2.14.2. PER-21353.
+    "pydantic[email]>=2.14.2,<3",
     "requests>=2.32.4,<3",
-    "urllib3>=2.8.0,<3",
-    "gunicorn>=23.0.0,<27",
+    # The floor clears CVE-2026-141412 (proxy headers disclosed through tunnels on low-level
+    # redirects), CVE-2026-141413 (multi-member gzip streaming repeats data), CVE-2026-141414
+    # (negative chunk sizes in chunked responses) and CVE-2026-141415 (brotlicffi streaming
+    # loop), all fixed in 2.8.1: `uv lock` can never go back to a version below it.
+    "urllib3>=2.8.1,<3",
+    "gunicorn>=23.0.0,<28",
     "tenacity>=8.0.1,<9",
     "typer>=0.27.2,<1",
     "uvicorn[standard]>=0.54.0,<1",
@@ -46,25 +53,31 @@ dependencies = [
     # dns.name.from_wire_parser), fixed in 2.9.0 (PER-17853), and CVE-2026-128089 (uncontrolled
     # resource consumption), fixed in 2.9.2 (PER-19768).
     "dnspython>=2.9.2",
-    "scalar-fastapi==1.8.2",
+    "scalar-fastapi==1.14.0",
     "httpx>=0.27.0,<1",
     # TODO: switch regex matching to google-re2 once it builds on Alpine (C++ library issues).
     "protobuf>=7.36.2", # floor clears CVE-2026-0994
     # Floor 50.0.0 clears CVE-2026-69249 and CVE-2026-69247 (and the earlier GHSA-537c-gmf6-5ccf,
-    # CVE-2026-26007). Nothing else bounds cryptography (opal-common takes it unpinned), so the <51
+    # CVE-2026-26007). Nothing else bounds cryptography (opal-common takes it unpinned), so the <52
     # cap is ours, to keep a major out of a lock refresh. musllinux wheels exist for x86_64 and
     # aarch64, so the Alpine build needs no Rust toolchain for it.
-    "cryptography>=50.0.0,<51",
+    "cryptography>=50.0.0,<52",
     # The floor clears the five starlette CVEs 0.50.0 carried: CVE-2026-48710 (fixed in 1.0.1),
     # CVE-2026-48817 and CVE-2026-48818 (1.1.0), CVE-2026-54282 (1.3.0) and CVE-2026-54283 (1.3.1).
-    # opal-common/opal-client 0.10 require the same floor; 0.9.6 capped starlette<1, which is why
+    # opal-common/opal-client 0.10 require >=1.3.1; 0.9.6 capped starlette<1, which is why
     # four of them used to be waived. PER-16197.
-    "starlette>=1.3.1,<2",
+    # It also clears CVE-2026-155725 (denial of service through a multipart charset, 1.11.0),
+    # CVE-2026-155940 (a path ending in a newline matches a route, 1.11.1), and CVE-2026-156195
+    # and CVE-2026-152758 (1.11.2). PER-21353.
+    "starlette>=1.11.2,<2",
     # Pinned exactly because nothing else bounds it (OPAL allows >=10.3) and it sits on the OPAL
-    # pub/sub path: during #329 a rebuild would have taken a new major hours after validation. 17.0
-    # is the version pdp-tester validated. Bump it deliberately and watch pdp-tester's run on main
-    # after the merge (it skips PRs) - a lock refresh must not pick a major on its own. PER-15358.
-    "websockets==17.0",
+    # pub/sub path: during #329 a rebuild would have taken a new major hours after validation.
+    # Bump it deliberately and watch pdp-tester's run on main after the merge (it skips PRs) - a
+    # lock refresh must not pick a major on its own. PER-15358. 17.4 (from 17.0) clears
+    # GHSA-6m5v-9gmr-5665: recv() now rejects a message split into more than 4096 fragments
+    # (WEBSOCKETS_MAX_FRAGMENTS), where earlier versions buffered empty fragments without a
+    # bound. 17.1 to 17.4 list no backward-incompatible changes.
+    "websockets==17.4",
     # OPAL's pub/sub transport. horizon/facts/update_subscriber.py imports exception classes from
     # both, to tell a facts update the PDP could not publish from a bug, so they are declared here
     # rather than left to opal-client. OPAL 0.10 only bounds them (<2 and <1); pinned exactly at
@@ -93,7 +106,7 @@ dependencies = [
 # Every tool is pinned exactly, so the lock cannot move one on its own; bump them deliberately.
 dev = [
     "pytest==9.2.0",
-    "pytest-asyncio==1.4.0",
+    "pytest-asyncio==1.5.0",
     # Provides @pytest.mark.timeout and the `timeout` setting below; strict = true rejects both
     # without it.
     "pytest-timeout==2.4.0",
@@ -102,16 +115,16 @@ dev = [
     # loads at collection time, and by horizon/tests/test_helm_chart.py, so a missing PyYAML fails
     # the whole pytests job. A test and CI-tooling dependency only; no runtime code imports it.
     # The same version as the `waiver-parity` hook's and the scheduled workflows' pyyaml pin.
-    "PyYAML==6.0.3",
+    "PyYAML==6.0.4",
     # Runs .pre-commit-config.yaml (`uv run --locked prek run`); keep it at that file's
     # minimum_prek_version or above.
-    "prek==0.5.12",
+    "prek==0.6.1",
     # Here, unlike ruff, because it types third-party imports from the project's .venv; the
     # `ty-check` hook runs it with `uv run`. Pinned exactly: every ty release adds checks, so a
     # lock refresh must not turn the required `pre-commit` check red on its own. Dependabot
     # still proposes each bump, in its own `ty` group (.github/dependabot.yml) so a release
     # that reports new diagnostics fails only that PR; fix what it reports there.
-    "ty==0.0.113",
+    "ty==1.4.0",
 ]
 
 [tool.uv]
@@ -124,6 +137,11 @@ required-version = ">=0.12.19"
 # than that takes a per-package bypass, removed once the release is 7 days old:
 # exclude-newer-package = { "<package>" = "<a timestamp after the fix was uploaded>" }
 exclude-newer = "7 days"
+# urllib3 2.8.1 (uploaded 2026-12-15T06:58Z) fixes CVE-2026-141412 to -141415, three of them
+# HIGH; the release gates fail without it (PER-21353). Remove after 2026-12-22.
+# starlette 1.11.2 (uploaded 2026-12-19T14:19Z) fixes four CVEs published on 2026-12-18 and
+# 2026-12-19, one of them HIGH (PER-21353). Remove after 2026-12-26.
+exclude-newer-package = { "urllib3" = "2026-12-15T07:00:00Z", "starlette" = "2026-12-19T14:30:00Z" }
 # opal-client 0.10.0rc2 (like 0.10.0rc1 and 0.9.6) caps aiofiles<1, which admits only 0.8.0 (Nov 2021). Its tempfile shim
 # raises AttributeError on CPython >= 3.12, so OPAL's offline-mode backup_store() silently stops
 # updating the backup. 24.1.0 is the first release tested on 3.13 (23.2.0, the first with the
@@ -131,7 +149,7 @@ exclude-newer = "7 days"
 # note at the opal-client pin once an opal-client admits aiofiles>=24.1.0. PER-16234,
 # permitio/PDP#340.
 override-dependencies = [
-    "aiofiles==24.1.0",
+    "aiofiles==25.1.0",
 ]
 
 [tool.pytest.ini_options]

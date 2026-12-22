@@ -32,7 +32,6 @@ const EXPRESSIONS: Readonly<Record<string, string>> = {
   "github.ref_name": "GITHUB_REF_NAME",
   "github.event.release.tag_name": "RELEASE_TAG",
   "needs.publish-pdp-release.result": "PUBLISH_RESULT",
-  "needs.update-pdp-api-ecs-service.result": "DEPLOY_RESULT",
   "needs.sweep.result": "SWEEP_RESULT",
   "secrets.PERMITIO_RND_SLACK_WEBHOOK_URL": "PERMITIO_RND_SLACK_WEBHOOK_URL",
   "secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL":

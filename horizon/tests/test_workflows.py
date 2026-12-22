@@ -21,6 +21,7 @@ STRICT_BASH = "bash --noprofile --norc -euo pipefail {0}"
 # Every workflow and the events that start it. A new workflow or a new trigger has to be added
 # here, which is where a reviewer sees it.
 TRIGGERS = {
+    "api_reference.yml": {"release", "workflow_dispatch"},
     "helm_release.yml": {"push"},
     "release.yml": {"release", "pull_request"},
     "scheduled-security-scan.yml": {"schedule", "workflow_dispatch"},
@@ -71,7 +72,6 @@ ALWAYS = {
         "every notify job's if: calls always(); it reads the check's result itself (NOTIF-2)"
     ),
     ("release.yml", "notify"): "a failed or cancelled release still posts its outcome (NOTIF-5)",
-    ("release.yml", "notify-deploy"): "an interrupted production redeploy is reported (NOTIF-5)",
     ("scheduled-security-scan.yml", "notify"): (
         "a cancelled or failed scan still posts its security message, or that it failed (NOTIF-1)"
     ),
@@ -89,6 +89,7 @@ GATE_ALERTS = {
 
 # Every write permission a job holds. Workflows default to read-only; a new grant goes here.
 WRITE_GRANTS = {
+    ("api_reference.yml", "publish", "contents"),
     ("helm_release.yml", "helm-release", "contents"),
     ("release.yml", "pdp-tests", "id-token"),
     ("release.yml", "pdp-tests", "pull-requests"),
@@ -98,7 +99,6 @@ WRITE_GRANTS = {
     ("release.yml", "publish-pdp-release", "artifact-metadata"),
     ("release.yml", "publish-pdp-release", "attestations"),
     ("release.yml", "publish-pdp-release", "id-token"),
-    ("release.yml", "update-pdp-api-ecs-service", "id-token"),
     ("scheduled-security-scan.yml", "scan", "security-events"),
     ("scheduled-security-scan.yml", "scout-latest", "id-token"),
     ("scheduled-security-scan.yml", "scout-latest", "security-events"),
@@ -177,9 +177,20 @@ def test_pushes_run_on_main_only(name: str) -> None:
     assert _triggers(name)["push"] == expected
 
 
-def test_the_release_workflow_runs_only_when_a_release_is_published() -> None:
-    """A bare `release:` would also publish and deploy when a release is edited or deleted."""
-    assert _triggers("release.yml")["release"] == {"types": ["published"]}
+@pytest.mark.parametrize("name", [name for name in DOCS if "release" in _triggers(name)])
+def test_release_workflows_run_only_when_a_release_is_published(name: str) -> None:
+    """A bare `release:` would also publish when a release is edited or deleted."""
+    assert _triggers(name)["release"] == {"types": ["published"]}
+
+
+def test_the_api_reference_publishes_only_from_a_release_or_main() -> None:
+    """A run started by hand from another branch builds the spec but never pushes to gh-pages.
+
+    Without the condition, any branch's copy of the publish scripts would run with the write token.
+    """
+    publish = _jobs("api_reference.yml")["publish"]
+    assert publish["if"] == "github.event_name == 'release' || github.ref == 'refs/heads/main'"
+    assert publish["permissions"] == {"contents": "write"}
 
 
 @pytest.mark.parametrize("name", list(DOCS))

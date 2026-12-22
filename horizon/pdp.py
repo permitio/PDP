@@ -1,15 +1,16 @@
 import logging
 import math
 import os
+import re
 import sys
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, override
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import aiohttp
-from fastapi import Depends, FastAPI, HTTPException, status
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, status
+from fastapi.routing import APIRoute, iter_route_contexts
 from loguru import logger
 from logzio.handler import LogzioHandler
 from opal_client.client import OpalClient
@@ -27,11 +28,14 @@ from opal_common.fetcher.providers.http_fetch_provider import (
     HttpMethods,
 )
 from opal_common.logging_utils.formatter import Formatter
+from opal_common.logging_utils.scrubbing import CredentialScrubbingStream
 from pydantic import BaseModel, ConfigDict, Field
 from scalar_fastapi import get_scalar_api_reference
+from tenacity import RetryCallState, stop_all
+from tenacity.stop import stop_base
 
 from horizon.authentication import enforce_pdp_token
-from horizon.config import IGNORED_CALLBACK_URLS_SETTING, sidecar_config
+from horizon.config import IGNORED_CALLBACK_URLS_SETTING, OpaPlugins, sidecar_config
 from horizon.connectivity.api import init_connectivity_router
 from horizon.debounce import MAX_DEBOUNCE_SECONDS, DebouncedTrigger, clamp_window, resolve_window
 from horizon.enforcer.api import (
@@ -55,6 +59,29 @@ from horizon.system.api import init_system_api_router
 from horizon.system.consts import GUNICORN_EXIT_APP
 
 OPA_LOGGER_MODULE = "opal_client.opa.logger"
+
+# The control plane registers this default data-update callback. Calling it has OPA rebuild the
+# ReBAC cache that the permit_rebac builtins read. The permit_graph OPA plugin keeps that cache
+# current by itself; without the plugin, this callback is the only thing that fills it.
+REBAC_CACHE_REBUILD_CALLBACK_URL = "http://localhost:8181/v1/data/permit/rebac/cache_rebuild"
+PERMIT_GRAPH_PLUGIN = "permit_graph"
+# The OPA config template writes each plugin setting unquoted, as str() of its value, and the OPA
+# build reads the file as YAML 1.1. These are the values YAML 1.1 reads as false.
+YAML_FALSE_SCALARS = frozenset(
+    {"n", "N", "no", "No", "NO", "false", "False", "FALSE", "off", "Off", "OFF"}
+)
+
+
+def _permit_graph_runs(plugins: OpaPlugins) -> bool:
+    """Whether OPA runs the permit_graph plugin with these OPA_PLUGINS.
+
+    The OPA build reads the plugin's ``enabled`` setting as a bool that defaults to true, so the
+    plugin is off when it is not listed, or when ``enabled`` is written as a YAML 1.1 false.
+    """
+    if PERMIT_GRAPH_PLUGIN not in plugins:
+        return False
+    return str(plugins[PERMIT_GRAPH_PLUGIN].get("enabled", True)) not in YAML_FALSE_SCALARS
+
 
 # The range nice(2) accepts on Linux.
 MIN_NICENESS = -20
@@ -286,18 +313,17 @@ def _remove_opal_trigger_routes(app: FastAPI) -> None:
     Remove-then-add, never add-only: Starlette matches routes first-match-wins, so a lingering
     OPAL route would shadow the replacement AND stay ungated + un-debounced.
 
-    Fails loud (``SystemExit``) if either path is missing - e.g. an OPAL upgrade renamed a route.
-    A silently-skipped removal would leave the original ungated, un-debounced OPAL handler in
-    place, reopening exactly the amplification/auth hole this replacement closes.
-    """
-    removed: set[str] = set()
-    # Iterate over a copy: we mutate app.router.routes inside the loop.
-    for route in list(app.router.routes):
-        if isinstance(route, APIRoute) and route.path in OPAL_TRIGGER_ROUTE_PATHS:
-            app.router.routes.remove(route)
-            removed.add(route.path)
+    OpalClient mounts each route through ``include_router()``, and from FastAPI 0.137 the app
+    keeps an included router as a nested node of ``app.router.routes`` rather than copying its
+    routes in, so the removal walks into every included router.
 
-    missing = OPAL_TRIGGER_ROUTE_PATHS - removed
+    Fails loud (``SystemExit``) if either path is missing - e.g. an OPAL upgrade renamed a route
+    - or if FastAPI still serves one after the removal. FastAPI documents no way to remove a
+    route, so the result is checked through ``iter_route_contexts``, its supported view of the
+    routes as served. A silently-skipped removal would leave the original ungated, un-debounced
+    OPAL handler in place, reopening exactly the amplification/auth hole this replacement closes.
+    """
+    missing = OPAL_TRIGGER_ROUTE_PATHS - _remove_api_routes(app.router, OPAL_TRIGGER_ROUTE_PATHS)
     if missing:
         logger.critical(
             "Could not find OPAL trigger route(s) {} to replace - not found on the app. Refusing "
@@ -305,6 +331,40 @@ def _remove_opal_trigger_routes(app: FastAPI) -> None:
             ", ".join(sorted(missing)),
         )
         raise SystemExit(GUNICORN_EXIT_APP)
+
+    still_served = {
+        context.path
+        for context in iter_route_contexts(app.router.routes)
+        if isinstance(context.route, APIRoute) and context.path in OPAL_TRIGGER_ROUTE_PATHS
+    }
+    if still_served:
+        logger.critical(
+            "OPAL trigger route(s) {} are still served after their removal. Refusing to start "
+            "with potentially unauthenticated, un-debounced update-trigger endpoints.",
+            ", ".join(sorted(still_served)),
+        )
+        raise SystemExit(GUNICORN_EXIT_APP)
+
+
+def _remove_api_routes(router: APIRouter, paths: frozenset[str]) -> set[str]:
+    """Remove the APIRoutes at ``paths`` from ``router`` and the routers it includes.
+
+    A route's path is matched as its own router declares it, without the prefix of an
+    ``include_router()``: OpalClient includes its routers without one.
+
+    Returns:
+        The paths of the routes removed.
+    """
+    removed: set[str] = set()
+    # Iterate over a copy: the loop removes from router.routes.
+    for route in list(router.routes):
+        if isinstance(route, APIRoute) and route.path in paths:
+            router.routes.remove(route)
+            removed.add(route.path)
+        included_router = getattr(route, "original_router", None)
+        if isinstance(included_router, APIRouter):
+            removed |= _remove_api_routes(included_router, paths)
+    return removed
 
 
 def _warn_if_opal_verifier_disabled(opal_client: OpalClient) -> None:
@@ -324,6 +384,58 @@ def _warn_if_opal_verifier_disabled(opal_client: OpalClient) -> None:
             "effectively UNAUTHENTICATED. This is expected in local/dev but must never "
             "happen in a managed PDP - set OPAL_AUTH_PUBLIC_KEY."
         )
+
+
+# OPAL's policy fetcher gives a bad status only in this ValueError's message
+# (opal_common.utils.throw_if_bad_status_code). Should OPAL reword it, no status matches, and every
+# bad status gets the attempt limit again.
+_BAD_BUNDLE_STATUS = re.compile(r"unexpected response code while fetching bundle: (\d{3})")
+_RETRIED_BUNDLE_STATUSES = frozenset({status.HTTP_409_CONFLICT, status.HTTP_429_TOO_MANY_REQUESTS})
+_SERVER_ERROR_STATUSES = range(500, 600)
+
+
+def _is_transient_bundle_fetch_failure(error: BaseException | None) -> bool:
+    """Whether a policy bundle fetch that failed with ``error`` may succeed when tried again.
+
+    True for a connection error or timeout, and for a 409 (the OPAL server cannot resolve the
+    scope's policy branch yet), a 429, or a 5xx other than 501 (the scope's policy source is not
+    supported). A 401, 403 or 404, a malformed bundle and anything else are not transient.
+    """
+    if isinstance(error, aiohttp.ClientConnectionError | TimeoutError):
+        return True
+    if not isinstance(error, ValueError):
+        return False
+    bad_status = _BAD_BUNDLE_STATUS.fullmatch(str(error))
+    if bad_status is None:
+        return False
+    status_code = int(bad_status[1])
+    if status_code in _RETRIED_BUNDLE_STATUSES:
+        return True
+    return status_code in _SERVER_ERROR_STATUSES and status_code != status.HTTP_501_NOT_IMPLEMENTED
+
+
+class _StopOnPermanentFailure(stop_base):
+    """A tenacity stop condition that holds when the last attempt's failure is not transient."""
+
+    @override
+    def __call__(self, retry_state: RetryCallState) -> bool:
+        outcome = retry_state.outcome
+        return outcome is None or not _is_transient_bundle_fetch_failure(outcome.exception())
+
+
+class PolicyFetchRetryOptions(ConnRetryOptions):
+    """OPAL's policy bundle fetch retry, without an attempt limit for a transient failure.
+
+    ``attempts`` bounds only a failure that is not transient: OPAL's fetcher stops when it has
+    made that many attempts and the last one failed for good.
+    """
+
+    @override
+    def toTenacityConfig(self) -> dict[str, Any]:
+        """OPAL's tenacity settings, with the attempt limit applied to permanent failures only."""
+        config = super().toTenacityConfig()
+        config["stop"] = stop_all(config["stop"], _StopOnPermanentFailure())
+        return config
 
 
 class PermitPDP:
@@ -378,6 +490,7 @@ class PermitPDP:
         self._configure_inline_opa_config()
 
         self._configure_opal_data_updater()
+        self._configure_opal_policy_updater()
         self._configure_opal_offline_mode()
         self._configure_opal_server_connectivity()
 
@@ -426,9 +539,10 @@ class PermitPDP:
         """Until final config is set, we need to make sure sane defaults are in place."""
         # Clean slate
         logger.remove()
-        # Logger configuration
+        # Until OpalClient configures logging, this is the only sink: it masks URL userinfo,
+        # token query params and Authorization values the way OPAL's own sink does.
         logger.add(
-            sys.stdout,
+            CredentialScrubbingStream(sys.stdout),
             format=sidecar_config.TEMP_LOG_FORMAT,
             level="INFO",
             backtrace=False,
@@ -496,17 +610,20 @@ class PermitPDP:
 
     @staticmethod
     def _configure_inline_opa_config():
-        """Pass OPAL the inline OPA config that decision logs, plugins and bearer auth need.
+        """Pass OPAL the inline OPA config that OPA's config file and bearer auth need.
 
-        OPA reads decision log (upload or console) and plugin settings only from its config file,
-        so the file is written whenever any of them is on. A different ``config_file`` already in
-        the inline config is replaced, with a warning. With none of them on and no bearer token
-        required, the inline config is left as it is.
+        OPA reads decision log (upload or console), plugin and Policy API settings only from its
+        config file, so the file is written whenever any of them is on. OPAL's healthcheck policy
+        needs the file because OPA 1.23.3 and later refuse it through the Policy API unless its
+        package is allowed there. A different ``config_file`` already in the inline config is
+        replaced, with a warning. With none of them on and no bearer token required, the inline
+        config is left as it is.
         """
         config_file_needed = (
             sidecar_config.OPA_DECISION_LOG_ENABLED
             or sidecar_config.OPA_DECISION_LOG_CONSOLE
             or bool(sidecar_config.OPA_PLUGINS)
+            or opal_client_config.OPA_HEALTH_CHECK_POLICY_ENABLED
         )
         if not (config_file_needed or sidecar_config.OPA_BEARER_TOKEN_REQUIRED):
             return
@@ -566,12 +683,34 @@ class PermitPDP:
                 opal_common_config.LOG_MODULE_EXCLUDE_LIST = exclude_list
 
     def _configure_opal_data_updater(self):
-        # Retry 10 times with (random) exponential backoff (wait times up to 1, 2, 4, 6, 8, 16, 32,
-        # 64, 128, 256 secs), and overall timeout of 64 seconds
+        # Each data source fetch gets 14 attempts with random exponential backoff. The wait after
+        # attempt n is random between 0 and min(2**(n-1), 60) s: at most 1, 2, 4, 8, 16 and 32 s,
+        # then 60 s for the last 7, so the 13 waits come to at most 483 s (about 8 min). Without
+        # max_wait, OPAL's cap is effectively unlimited: the last wait could reach 4096 s (about
+        # 68 min) and the 13 together 8191 s (about 2.3 h) (PER-21373).
         opal_client_config.DATA_UPDATER_CONN_RETRY = ConnRetryOptions(
             wait_strategy="random_exponential",
             attempts=14,
             wait_time=1,
+            max_wait=60,
+        )
+
+    def _configure_opal_policy_updater(self) -> None:
+        """Retry a policy bundle fetch that fails for a transient reason until it succeeds.
+
+        OPAL gives the fetch POLICY_UPDATER_CONN_RETRY's attempts (5 by default, at most 15 s)
+        and then fetches nothing until the next policy update, reconnect or OPA restart. The OPAL
+        server answers 409 while it cannot resolve the scope's policy branch, which for a new
+        environment can last longer than that and left the PDP without a policy (PER-21372).
+        This keeps OPAL's defaults, random exponential backoff with at most 10 s between attempts
+        and 5 attempts, but the 5 bound only a failure that will not pass by itself (a 401, 403
+        or 404, say); a 409, 429, 5xx, connection error or timeout is retried until it succeeds.
+        """
+        opal_client_config.POLICY_UPDATER_CONN_RETRY = PolicyFetchRetryOptions(
+            wait_strategy="random_exponential",
+            wait_time=1,
+            max_wait=10,
+            attempts=5,
         )
 
     def _configure_data_update_reports(self) -> None:
@@ -1033,16 +1172,33 @@ class PermitPDP:
             register.put(entry.url, entry.config, entry.key)
 
     def _remove_ignored_default_callbacks_urls(self) -> None:
+        """Drop the registered callbacks whose URL IGNORE_DEFAULT_DATA_UPDATE_CALLBACKS_URLS lists.
+
+        The ReBAC cache rebuild callback is kept while OPA_PLUGINS leaves permit_graph off: without
+        that plugin nothing else fills OPA's ReBAC cache, and every ReBAC check is denied.
+        """
         ignored_urls = sidecar_config.IGNORE_DEFAULT_DATA_UPDATE_CALLBACKS_URLS
         if not ignored_urls:
             return
         register = self._opal._callbacks_register
         # a list, because the loop removes entries from the register it would otherwise iterate
         callbacks = list(register.all())
-        for callback in callbacks:
-            if callback.url in ignored_urls:
-                logger.info(f"Removing callback '{callback.url}' from the register")
-                register.remove(callback.key)  # ty: ignore[invalid-argument-type]  # all() builds each entry from its key
+        dropped = [callback for callback in callbacks if callback.url in ignored_urls]
+        if not _permit_graph_runs(sidecar_config.OPA_PLUGINS) and any(
+            callback.url == REBAC_CACHE_REBUILD_CALLBACK_URL for callback in dropped
+        ):
+            logger.info(
+                f"Keeping the data-update callback {REBAC_CACHE_REBUILD_CALLBACK_URL!r} although "
+                f"{IGNORED_CALLBACK_URLS_SETTING} lists it: PDP_OPA_PLUGINS leaves "
+                f"{PERMIT_GRAPH_PLUGIN} off, so this callback is what fills OPA's ReBAC cache, "
+                "and without it every ReBAC check is denied."
+            )
+            dropped = [
+                callback for callback in dropped if callback.url != REBAC_CACHE_REBUILD_CALLBACK_URL
+            ]
+        for callback in dropped:
+            logger.info(f"Removing callback '{callback.url}' from the register")
+            register.remove(callback.key)  # ty: ignore[invalid-argument-type]  # all() builds each entry from its key
         _report_unmatched_ignored_callback_urls(
             ignored_urls, [callback.url for callback in callbacks]
         )

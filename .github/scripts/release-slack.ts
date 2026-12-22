@@ -1,15 +1,13 @@
 // Posts a release's outcome to the R&D channel: the notify job of
-// .github/workflows/release.yml runs `node .github/scripts/release-slack.ts` once every job
-// before the production redeploy has ended, whatever their results, and posts through slack.ts.
+// .github/workflows/release.yml runs `node .github/scripts/release-slack.ts` once every other
+// job has ended, whatever their results, and posts through slack.ts.
 // - When every job passed, Docker Hub has permitio/pdp-v2:<tag> and its attestations verified.
 //   The announcement gives the tag, the release's name and link, the Docker Hub link, the
 //   image index digest, and whether `latest` moved to it (a stable release) or not (a
 //   pre-release). A stable release also carries the reminder to bump charts/pdp's appVersion.
 // - Otherwise the release failed. The alert names the tag, says what the first job that
-//   stopped means for the release (nothing published, ECS not touched ...), links the release
+//   stopped means for the release (nothing built, nothing published ...), links the release
 //   and the run, and marks each job that failed, was cancelled or did not run with :x:.
-// The production redeploy that follows a stable release posts its own message
-// (deploy-slack.ts, from the notify-deploy job).
 //
 // Input, through the environment:
 // - PERMITIO_RND_SLACK_WEBHOOK_URL: the R&D channel's incoming webhook,
@@ -77,40 +75,36 @@ export const RELEASE_JOBS = [
     name: "check-release",
     stopped:
       "The tag is not semver, its pre-release flag does not match its -rc or -beta suffix, " +
-      "or its commit is not on main. Nothing was built, published or deployed.",
+      "or its commit is not on main. Nothing was built or published.",
   },
   {
     variable: "TESTS_RESULT",
     name: "pdp-tests",
-    stopped:
-      "The release tests did not pass. Nothing was built or published, and ECS was not touched.",
+    stopped: "The release tests did not pass. Nothing was built or published.",
   },
   {
     variable: "BUILD_RESULT",
     name: "build-pdp-release",
-    stopped:
-      "The image did not build. Nothing was scanned or published, and ECS was not touched.",
+    stopped: "The image did not build. Nothing was scanned or published.",
   },
   {
     variable: "SCAN_RESULT",
     name: "scan-pdp-release",
     stopped:
-      "The pre-publish scan did not pass. Nothing reached Docker Hub, and ECS was not " +
-      "touched. The run says which platform failed and why.",
+      "The pre-publish scan did not pass. Nothing reached Docker Hub. The run says which " +
+      "platform failed and why.",
   },
   {
     variable: "PUBLISH_RESULT",
     name: "publish-pdp-release",
     stopped:
       "The image passed its scan, but the push to Docker Hub did not finish. Check the OIDC " +
-      "exchange under Docker Home, OIDC connections, Failures. ECS was not touched.",
+      "exchange under Docker Home, OIDC connections, Failures.",
   },
   {
     variable: "VERIFY_RESULT",
     name: "verify-pdp-release",
-    stopped:
-      "The image was pushed, but its attestations did not verify against Docker Hub. ECS " +
-      "was not touched.",
+    stopped: "The image was pushed, but its attestations did not verify against Docker Hub.",
   },
 ] as const;
 
@@ -206,7 +200,7 @@ export function buildReleasePayload(release: Release): SlackPayload {
 
 // A release tag as check_release_tag.sh accepts it: X.Y.Z with an optional `v`, then
 // optionally -rcN or -betaN (with or without a dot before N).
-export const TAG = /^v?[0-9]+\.[0-9]+\.[0-9]+(?:-(?:rc|beta)\.?[0-9]+)?$/;
+const TAG = /^v?[0-9]+\.[0-9]+\.[0-9]+(?:-(?:rc|beta)\.?[0-9]+)?$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 
 function readBoolean(env: Env, name: string): boolean {

@@ -15,7 +15,6 @@ import { mkdir, mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { main as deployMain } from "./deploy-slack.ts";
 import { main as gateAlertMain } from "./gate-alert-slack.ts";
 import { main as releaseMain } from "./release-slack.ts";
 import { runFailedStep } from "./run-failed-step.ts";
@@ -102,7 +101,6 @@ function securityFiles(run: "clean" | "notice" | "alert"): CaseEnv {
     WAIVERS_FILE: join(dir, "waivers.json"),
     CARGO_DENY_FILE: join(dir, "cargo-deny.json"),
     CODE_SCANNING_FILE: join(dir, "code-scanning.json"),
-    SECRET_SCANNING_FILE: join(dir, "secret-scanning.json"),
     ZIZMOR_FILE: join(dir, "zizmor.json"),
   };
 }
@@ -226,7 +224,6 @@ const SECURITY_PREVIEW: PreviewMessage = {
     SUMMARY_OUTCOME: "success",
     WAIVERS_OUTCOME: "success",
     CODE_SCANNING_OUTCOME: "success",
-    SECRET_SCANNING_OUTCOME: "success",
     ...securityFiles("clean"),
     GITLEAKS_FINDINGS: "0",
     TRUFFLEHOG_VERIFIED: "0",
@@ -251,8 +248,8 @@ const SECURITY_PREVIEW: PreviewMessage = {
     {
       case: "alert",
       when:
-        "The scan finds HIGH or CRITICAL advisories, a cargo deny error, an open secret, a " +
-        "high CodeQL alert, a High zizmor finding and a broken waiver.",
+        "The scan finds HIGH or CRITICAL advisories, a cargo deny error, a high CodeQL " +
+        "alert, a High zizmor finding and a broken waiver.",
       env: securityFiles("alert"),
     },
     {
@@ -296,7 +293,6 @@ const SECURITY_PREVIEW: PreviewMessage = {
         SUMMARY_OUTCOME: "skipped",
         WAIVERS_OUTCOME: "skipped",
         CODE_SCANNING_OUTCOME: "failure",
-        SECRET_SCANNING_OUTCOME: "skipped",
         GITLEAKS_FINDINGS: "",
         TRUFFLEHOG_VERIFIED: "",
         TRUFFLEHOG_LOCATIONS_POST: "",
@@ -329,13 +325,6 @@ const SECURITY_PREVIEW: PreviewMessage = {
           bans: { errors: 4, warnings: 9, notes: 0, helps: 0 },
           licenses: { errors: 2, warnings: 0, notes: 0, helps: 207 },
           sources: { errors: 1, warnings: 3, notes: 0, helps: 0 },
-        }),
-        SECRET_SCANNING_FILE: JSON.stringify({
-          alerts: Array.from({ length: 9 }, (_, index) => ({
-            type: `A secret type ${SPECIAL}`,
-            validity: ["active", "unknown", "inactive"][index % 3],
-            url: `https://github.com/permitio/PDP/security/secret-scanning/${index}`,
-          })),
         }),
         ZIZMOR_FILE: JSON.stringify({
           findings: Array.from({ length: 14 }, (_, index) => ({
@@ -505,64 +494,6 @@ const RELEASE_PREVIEW: PreviewMessage = {
         "The release's outcome was not posted, here because the checkout failed after the " +
         "publish, so the job's last step posts this with bash, jq and curl.",
       main: runFailedStep("release.yml"),
-    },
-  ],
-};
-
-// ---------------------------------------------------------------------------
-// The production redeploy's message (deploy-slack.ts)
-
-const DEPLOY_PREVIEW: PreviewMessage = {
-  message: "deploy",
-  channel: "rnd",
-  secretName: "PERMITIO_RND_SLACK_WEBHOOK_URL",
-  main: deployMain,
-  env: {
-    GITHUB_EVENT_NAME: "release",
-    GITHUB_REF_NAME: "0.9.17",
-    DEPLOY_RESULT: "success",
-    RELEASE_TAG: "0.9.17",
-  },
-  cases: [
-    {
-      case: "passed",
-      when:
-        "A stable release was published and verified, and the production ECS redeploy " +
-        "passed.",
-    },
-    {
-      case: "post-refused",
-      when:
-        "Slack refuses the notice that the redeploy passed, so the notify-deploy job fails; " +
-        "the redeploy is done.",
-      slackAnswer: { status: 404, body: "no_service" },
-    },
-    {
-      case: "failed",
-      when: "The production ECS redeploy of a published and verified stable release failed.",
-      env: { DEPLOY_RESULT: "failure" },
-    },
-    {
-      case: "cancelled",
-      when: "The production ECS redeploy was cancelled, or ran past its timeout.",
-      env: { DEPLOY_RESULT: "cancelled" },
-    },
-    {
-      case: "worst-case",
-      when: "A test of the limits, not a real run: the longest tag, on a redeploy that failed.",
-      env: {
-        GITHUB_REF_NAME: "v400.1000.20000-beta.123",
-        RELEASE_TAG: "v400.1000.20000-beta.123",
-        DEPLOY_RESULT: "failure",
-      },
-    },
-    {
-      case: "fallback",
-      when:
-        "The redeploy's outcome was not posted, here because Node could not be set up after " +
-        "the redeploy failed, so the job's last step posts this with bash, jq and curl.",
-      env: { DEPLOY_RESULT: "failure" },
-      main: runFailedStep("release.yml", "notify-deploy"),
     },
   ],
 };
@@ -859,7 +790,6 @@ const SCRATCH_ENV_SWEEP_PREVIEW: PreviewMessage = {
 export const MESSAGES: readonly PreviewMessage[] = [
   SECURITY_PREVIEW,
   RELEASE_PREVIEW,
-  DEPLOY_PREVIEW,
   GATE_ALERT_PREVIEW,
   SCRATCH_ENV_SWEEP_PREVIEW,
 ];

@@ -178,8 +178,8 @@ describe("buildFailurePayload", () => {
     assert.ok(
       texts.includes(
         "*permitio/pdp-v2:0.9.17 was not released*: scan-pdp-release failed. The pre-publish " +
-          "scan did not pass. Nothing reached Docker Hub, and ECS was not touched. The run says " +
-          "which platform failed and why.",
+          "scan did not pass. Nothing reached Docker Hub. The run says which platform failed " +
+          "and why.",
       ),
       texts.join("\n"),
     );

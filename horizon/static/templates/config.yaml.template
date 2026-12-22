@@ -31,3 +31,11 @@ plugins:
     {% endfor %}
 {% endfor %}
 {% endif %}
+
+{% if policy_api_allowed_package %}
+server:
+  apis:
+    policy:
+      allowed_packages:
+        - {{ policy_api_allowed_package }}
+{% endif %}

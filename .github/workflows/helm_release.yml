@@ -8,6 +8,9 @@ on:
 
 permissions: {}
 
+env:
+  IMAGE: permitio/pdp-v2
+
 defaults:
   run:
     shell: bash --noprofile --norc -euo pipefail {0}
@@ -39,7 +42,7 @@ jobs:
       # its image would leave default installs unable to pull it.
       - name: Check the appVersion image is on Docker Hub
         run: |
-          image="permitio/pdp-v2:$(yq '.appVersion' charts/pdp/Chart.yaml)"
+          image="${IMAGE}:$(yq '.appVersion' charts/pdp/Chart.yaml)"
           if ! docker buildx imagetools inspect "$image" >/dev/null; then
             echo "::error file=charts/pdp/Chart.yaml::Cannot read ${image} on Docker Hub (above)."
             echo "::error::Publish that PDP release first, or set appVersion to a published one."

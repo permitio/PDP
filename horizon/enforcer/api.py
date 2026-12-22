@@ -160,9 +160,8 @@ def log_query_result(query: BaseSchema, response: Response):
             allow_output = allowed
             if allowed:
                 color = "<green>"
-        elif isinstance(allowed, list):
-            if any(a.get("allow", False) for a in allowed):
-                color = "<green>"
+        elif isinstance(allowed, list) and any(a.get("allow", False) for a in allowed):
+            color = "<green>"
 
         if allowed is None:
             allowed_tenants = result["allowed_tenants"]

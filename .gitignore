@@ -172,5 +172,5 @@ trivy-*.sarif
 *.tfstate*
 credentials*
 
-# The Slack scripts' type-check packages (.github/scripts/package.json)
-.github/scripts/node_modules/
+# The Slack scripts' type-check packages (package.json)
+node_modules/
