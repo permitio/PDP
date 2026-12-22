@@ -410,10 +410,6 @@ COPY kong_routes.json /config/kong_routes.json
 # hex digits in the temp dir on import (ddtrace/internal/ipc.py), so the checks run with TMPDIR
 # set to a directory this step then removes. The last step fails the build if this layer leaves
 # anything in /tmp besides its own bind mounts (PER-17255).
-#
-# BuildKit sets OTEL_TRACES_EXPORTER=otlp and a unix:// gRPC endpoint in a RUN step when it
-# traces the build. ddtrace 4.17 raises on that endpoint when it is imported, so the check that
-# imports opal_client turns the exporter off. The image itself does not set these variables.
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
     --mount=type=bind,source=pyproject.toml,target=/tmp/project/pyproject.toml \
@@ -430,7 +426,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     rm -r "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"])')/ensurepip" && \
     apk del .build-deps && \
     checks_tmp="$(mktemp -d)" && \
-    OTEL_TRACES_EXPORTER=none TMPDIR="$checks_tmp" python /tmp/check_aiofiles_override.py && \
+    TMPDIR="$checks_tmp" python /tmp/check_aiofiles_override.py && \
     TMPDIR="$checks_tmp" python /tmp/check_trust_store.py && \
     rm -r "$checks_tmp" && \
     left="$(find /tmp -mindepth 1 -maxdepth 1 ! -name project \
