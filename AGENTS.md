@@ -33,6 +33,7 @@ container runs three processes:
 | `test_offline_mode/` | A docker-compose end-to-end test of offline mode |
 | `.cursor/rules/` | Cursor rules: `overview.mdc` (architecture), `authzen.mdc` (the AuthZEN spec) and style rules for Python, Horizon and Rust |
 | `.trivyignore.yaml`, `.docker/scout/pdp-v2.vex.json`, `.cargo/audit.toml`, `deny.toml` | Vulnerability waivers |
+| `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` | The packages of the Slack scripts' type check. They stay out of `.github/`, where GitHub refuses npm pull requests from Dependabot |
 
 ## Commands
 
@@ -46,8 +47,8 @@ uv run --locked prek install
 # Test
 uv run --locked pytest horizon/tests/
 cargo test --all --locked
-pnpm --dir .github/scripts install --frozen-lockfile    # the Slack scripts' type check and tests
-pnpm --dir .github/scripts exec tsc -p .
+pnpm install --frozen-lockfile    # the Slack scripts' type check and tests
+pnpm exec tsc -p .github/scripts
 node --test .github/scripts/*.test.ts
 
 # Lint and types: every hook, as the `pre-commit` check runs them
