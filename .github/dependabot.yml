@@ -26,6 +26,13 @@ updates:
   # Python dependencies: pyproject.toml and uv.lock (the image installs the lock)
   - package-ecosystem: "uv"
     directory: "/"
+    # An entry scans every file under its directory. The pip entry below owns
+    # test_offline_mode/; without this, this job also read its compiled requirements.txt and
+    # failed on permit (PER-21377). .github/pdp-tester/requirements.txt is regenerated from the
+    # tester commit pinned in tests.yml, as its header says, never bumped on its own.
+    exclude-paths:
+      - "test_offline_mode/**"
+      - ".github/pdp-tester/**"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -53,11 +60,11 @@ updates:
       # release the PDP pins allows tenacity 9.
       - dependency-name: "tenacity"
         versions: [">=9"]
-      # fastapi 0.137.0 stopped flattening included routers into app.router.routes, which the
-      # PDP's OPAL trigger-route swap walks (see the fastapi note in pyproject.toml). A PR past
-      # the cap would fail the resolve; drop this with the cap.
+      # fastapi is capped a minor at a time in pyproject.toml, because its minors have broken
+      # the PDP's OPAL trigger-route swap and route-auth audit (see the fastapi note there). A PR
+      # past the cap would fail the resolve; move this with the cap.
       - dependency-name: "fastapi"
-        versions: [">=0.137.0"]
+        versions: [">=0.169.0"]
       # websockets is pinned exactly and bumped BY HAND on purpose. pyproject.toml
       # records why: during review of #329 the validated build shipped 16.1.1 and 17.0
       # published hours later, so the next rebuild would have carried an unvalidated
@@ -111,13 +118,14 @@ updates:
       prefix: "deps"
       prefix-development: "deps-dev"
 
-  # The type check's packages for the Slack scripts (.github/scripts/package.json):
+  # The type check's packages for the Slack scripts in .github/scripts (package.json):
   # TypeScript and the Node types, in one pull request. The npm ecosystem covers pnpm: it
   # updates package.json and pnpm-lock.yaml. A security update can lock a version younger
-  # than minimumReleaseAge (.github/scripts/pnpm-workspace.yaml), which pnpm install then
-  # rejects until the version is 7 days old.
+  # than minimumReleaseAge (pnpm-workspace.yaml), which pnpm install then rejects until the
+  # version is 7 days old. The project is at the root because GitHub refuses a Dependabot
+  # pull request that changes files under .github/, except for github-actions.
   - package-ecosystem: "npm"
-    directory: "/.github/scripts"
+    directory: "/"
     schedule:
       interval: "weekly"
       day: "monday"

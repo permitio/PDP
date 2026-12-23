@@ -18,7 +18,7 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "*permitio/pdp-v2:0.9.17 was not released*: publish-pdp-release failed. The image passed its scan, but the push to Docker Hub did not finish. Check the OIDC exchange under Docker Home, OIDC connections, Failures. ECS was not touched."
+          "text": "*permitio/pdp-v2:0.9.17 was not released*: publish-pdp-release failed. The image passed its scan, but the push to Docker Hub did not finish. Check the OIDC exchange under Docker Home, OIDC connections, Failures."
         }
       },
       {

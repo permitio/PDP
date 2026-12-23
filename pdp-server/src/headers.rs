@@ -1,5 +1,6 @@
+use std::time::SystemTime;
+
 use axum::http::HeaderValue;
-use chrono::{DateTime, Utc};
 use http::header::{CACHE_CONTROL, EXPIRES, PRAGMA};
 use log::warn;
 
@@ -108,7 +109,7 @@ impl CacheControl {
 #[derive(Debug, Clone, Default)]
 pub struct CacheHeaders {
     cache_control: CacheControl,
-    expires: Option<DateTime<Utc>>,
+    expires: Option<SystemTime>,
 }
 
 impl CacheHeaders {
@@ -124,7 +125,7 @@ impl CacheHeaders {
     }
 
     /// Set expires header
-    pub fn expires(mut self, expires: DateTime<Utc>) -> Self {
+    pub fn expires(mut self, expires: SystemTime) -> Self {
         self.expires = Some(expires);
         self
     }
@@ -143,7 +144,7 @@ impl CacheHeaders {
 
         // Set Expires header
         if let Some(expires) = self.expires {
-            match HeaderValue::from_str(&expires.to_rfc2822()) {
+            match HeaderValue::from_str(&httpdate::fmt_http_date(expires)) {
                 Ok(expires_value) => {
                     headers.insert(EXPIRES, expires_value);
                 }
@@ -158,15 +159,20 @@ impl CacheHeaders {
 
 /// Common cache control presets
 pub mod presets {
-    use super::{CacheControl, CacheHeaders, Utc};
-    use chrono::Duration;
+    use std::time::{Duration, SystemTime};
+
+    use super::{CacheControl, CacheHeaders};
 
     /// No caching allowed
     #[allow(dead_code)]
     pub fn no_cache() -> CacheHeaders {
         CacheHeaders::new()
             .cache_control(CacheControl::new().no_cache().no_store().must_revalidate())
-            .expires(Utc::now() - Duration::hours(1)) // Set to past date
+            .expires(
+                SystemTime::now()
+                    .checked_sub(Duration::from_secs(3600))
+                    .unwrap_or(SystemTime::UNIX_EPOCH),
+            )
     }
 
     /// Public caching with max age
@@ -174,14 +180,14 @@ pub mod presets {
     pub fn public_cache(max_age_seconds: u32) -> CacheHeaders {
         CacheHeaders::new()
             .cache_control(CacheControl::new().public().max_age(max_age_seconds))
-            .expires(Utc::now() + Duration::seconds(i64::from(max_age_seconds)))
+            .expires(SystemTime::now() + Duration::from_secs(u64::from(max_age_seconds)))
     }
 
     /// Private caching with max age
     pub fn private_cache(max_age_seconds: u32) -> CacheHeaders {
         CacheHeaders::new()
             .cache_control(CacheControl::new().private().max_age(max_age_seconds))
-            .expires(Utc::now() + Duration::seconds(i64::from(max_age_seconds)))
+            .expires(SystemTime::now() + Duration::from_secs(u64::from(max_age_seconds)))
     }
 }
 
@@ -220,5 +226,58 @@ impl ClientCacheControl {
     /// Check if caching is allowed based on the directives
     pub fn should_use_cache(&self) -> bool {
         !self.no_cache && !self.no_store && self.max_age.unwrap_or(1) > 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use axum::response::Response;
+    use http::header::EXPIRES;
+
+    use super::{presets, CacheHeaders};
+
+    fn expires_header(headers: &CacheHeaders) -> String {
+        let mut response = Response::new(());
+        headers.apply(&mut response);
+        response
+            .headers()
+            .get(EXPIRES)
+            .expect("Expires header is set")
+            .to_str()
+            .expect("Expires header is ASCII")
+            .to_owned()
+    }
+
+    #[test]
+    fn expires_is_an_imf_fixdate() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(784_111_777);
+        let headers = CacheHeaders::new().expires(at);
+        assert_eq!(expires_header(&headers), "Sun, 06 Nov 1994 08:49:37 GMT");
+    }
+
+    #[test]
+    fn private_cache_expires_after_max_age() {
+        let before = SystemTime::now();
+        let header = expires_header(&presets::private_cache(120));
+        let Ok(expires) = httpdate::parse_http_date(&header) else {
+            panic!("Expires is not an HTTP date: {header:?}");
+        };
+        let earliest = before + Duration::from_secs(119);
+        let latest = before + Duration::from_secs(122);
+        assert!(
+            earliest <= expires && expires <= latest,
+            "Expires {header} is not now + 120 s"
+        );
+    }
+
+    #[test]
+    fn no_cache_expires_in_the_past() {
+        let header = expires_header(&presets::no_cache());
+        let Ok(expires) = httpdate::parse_http_date(&header) else {
+            panic!("Expires is not an HTTP date: {header:?}");
+        };
+        assert!(expires < SystemTime::now());
     }
 }

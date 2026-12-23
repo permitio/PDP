@@ -29,7 +29,7 @@ Leave real API keys, tokens and user data out of the report.
 
 ## Disclosure timeline
 
-- We acknowledge a report within 5 business days.
+- We acknowledge a report within 7 business days.
 - We confirm or rule out the issue and keep you updated while we work on a fix.
 - Within 90 days of the report we release a fix or publish a GitHub security advisory, on a
   disclosure date agreed with you.

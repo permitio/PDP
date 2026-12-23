@@ -192,7 +192,7 @@ def test_release_tag_off_main_is_refused(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("tag", ["1.2.3-rc.1", "1.2.3-beta2"])
 def test_prerelease_tag_on_a_stable_release_is_refused(tmp_path: Path, tag: str) -> None:
-    """An -rc or -beta tag without the prerelease flag would move `latest` and redeploy ECS."""
+    """An -rc or -beta tag without the prerelease flag would move `latest`."""
     repo, on_main, _, _ = _release_repo(tmp_path)
     env = _env(tmp_path, RELEASE_TAG=tag, PRERELEASE="false", GITHUB_SHA=on_main)
     result = _run("check_release_tag.sh", repo, env)

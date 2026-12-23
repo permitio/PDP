@@ -1,12 +1,11 @@
 """The rules every Slack post in the workflows follows (repo standard NOTIF-2).
 
-The security scan, the release, the production redeploy and the sweep of leftover scratch
-environments post through a TypeScript script in .github/scripts
-(`node .github/scripts/<message>-slack.ts`), from a notify job (`notify` or `notify-*`) that runs
-whatever ended before it. The job's last step, "Post that the run
-failed", is bash that posts with curl when the script's post did not succeed; it is the same in
-every notify job, and these tests run it with a stand-in curl. The gate alerts on main post the
-same way, through gate-alert-slack.ts. No step posts with the Slack action.
+The security scan, the release and the sweep of leftover scratch environments post through a
+TypeScript script in .github/scripts (`node .github/scripts/<message>-slack.ts`), from a notify
+job (`notify` or `notify-*`) that runs whatever ended before it. The job's last step, "Post that
+the run failed", is bash that posts with curl when the script's post did not succeed; it is the
+same in every notify job, and these tests run it with a stand-in curl. The gate alerts on main
+post the same way, through gate-alert-slack.ts. No step posts with the Slack action.
 """
 
 import json
@@ -32,7 +31,6 @@ SLACK_SCRIPT = re.compile(r"\bnode \.github/scripts/(?P<script>[\w-]+-slack\.ts)
 NOTIFY_JOBS = {
     ("scheduled-security-scan.yml", "notify"): "PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL",
     ("release.yml", "notify"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
-    ("release.yml", "notify-deploy"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
     ("tests.yml", "notify-gate-failure"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
     ("tests.yml", "notify-ci-failure"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
     ("workflow-hardening.yml", "notify-hardening-failure"): "PERMITIO_RND_SLACK_WEBHOOK_URL",
@@ -44,7 +42,6 @@ NOTIFY_JOB = re.compile(r"notify(?:-[\w-]+)?")
 SCRIPT_SECRETS = {
     "security-slack.ts": "PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL",
     "release-slack.ts": "PERMITIO_RND_SLACK_WEBHOOK_URL",
-    "deploy-slack.ts": "PERMITIO_RND_SLACK_WEBHOOK_URL",
     "gate-alert-slack.ts": "PERMITIO_RND_SLACK_WEBHOOK_URL",
     "scratch-env-sweep-slack.ts": "PERMITIO_RND_SLACK_WEBHOOK_URL",
 }
@@ -135,9 +132,9 @@ def test_every_slack_post_is_a_script_that_fails_its_job_when_slack_rejects_it()
                     assert "continue-on-error" not in job, where
                     scripts.append(where)
     assert actions == set(), "post through a *-slack.ts script, not the Slack action"
-    # The security message, where verified secrets are, the release's outcome, the
-    # redeploy's, the three gate alerts on main, and the scratch environment sweep's result.
-    assert len(scripts) >= 8, f"expected at least 8 Slack scripts in the workflows: {scripts}"
+    # The security message, where verified secrets are, the release's outcome, the three gate
+    # alerts on main, and the scratch environment sweep's result.
+    assert len(scripts) >= 7, f"expected at least 7 Slack scripts in the workflows: {scripts}"
 
 
 def test_every_slack_notify_job_runs_after_anything_and_says_when_it_did_not_post() -> None:

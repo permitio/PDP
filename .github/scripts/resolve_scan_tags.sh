@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Resolve which published permitio/pdp-v2 tags the scheduled security scan covers, as the
-# `{"tag": [...]}` matrix its scan job runs over. Fails when no tag resolves.
+# `{"include": [{"tag": ..., "category": ...}]}` matrix its scan job runs over. Fails when no
+# tag resolves.
 #
 # Inputs (environment): INPUT_TAGS (space-separated tags from workflow_dispatch; empty on the
 # schedule), REPO, GH_TOKEN. Writes `matrix` to GITHUB_OUTPUT.
 set -euo pipefail
 
+release=""
 if [ -n "${INPUT_TAGS:-}" ]; then
   tags="$INPUT_TAGS"
 else
@@ -13,18 +15,30 @@ else
   # release tag is what a customer who pinned a version is running, and once a
   # newer release ships it is no longer `latest`, so scanning only `latest`
   # would miss it.
-  newest="$(gh release list --repo "$REPO" --limit 30 \
+  release="$(gh release list --repo "$REPO" --limit 30 \
     --exclude-drafts --exclude-pre-releases \
     --json tagName --jq '.[0].tagName // empty')"
-  tags="latest ${newest}"
+  tags="latest ${release}"
 fi
 # `read -a` splits on IFS without glob-expanding, which leaving $tags unquoted
 # would do. `sed '/^$/d'` drops the empty field present when the repo has no
-# non-prerelease release yet (newest="").
+# non-prerelease release yet (release="").
+#
+# Each tag's code scanning category names its role, not the tag (PER-21375). A
+# category named after a release tag is never uploaded again once a newer
+# release replaces it, so its alerts stayed open forever. With
+# `published-image-release`, the next release's upload replaces the old one and
+# alerts it no longer has close as fixed. Any other tag, from a dispatch, gets
+# "" and uploads nothing, so it cannot overwrite either role.
 read -r -a tag_list <<<"$tags"
-matrix="$(printf '%s\n' "${tag_list[@]}" | sed '/^$/d' |
-  sort -u | jq -R . | jq -cs '{tag: .}')"
-if [ "$(printf '%s' "$matrix" | jq -r '.tag | length')" -eq 0 ]; then
+matrix="$(printf '%s\n' "${tag_list[@]}" | sed '/^$/d' | sort -u |
+  jq -R --arg release "$release" '{
+    tag: .,
+    category: (if . == "latest" then "published-image-latest"
+      elif . == $release then "published-image-release"
+      else "" end)
+  }' | jq -cs '{include: .}')"
+if [ "$(printf '%s' "$matrix" | jq -r '.include | length')" -eq 0 ]; then
   echo "::error::no tags resolved to scan"
   exit 1
 fi

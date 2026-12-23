@@ -87,7 +87,7 @@ jobs:
           path: ~/.cache/prek
           key: prek|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml', 'uv.lock') }}
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.19'
           enable-cache: false
@@ -173,7 +173,7 @@ jobs:
       # cache-poisoning surface there. `uv sync --locked` fails if uv.lock and pyproject.toml
       # disagree, and otherwise installs exactly uv.lock.
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.19'
           enable-cache: false
@@ -280,7 +280,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: permitio/permit-opa
-          ref: 287b0f7e7e4505d2bbe591574df9f2e4307954f9  # OPA build repo main with golang.org/x/net 0.65.0 (GO-2026-7051, GO-2026-7052)
+          ref: 82659413e2203386d0d612d32deb048cecbbff20  # OPA build repo main: merge of its PR 81, OPA 1.23.3 (GHSA-3286-9922-cjp3 and seven more)
           path: './permit-opa'
           token: ${{ steps.permit-opa-token.outputs.token }}
           # Nothing after the clone needs the token; don't leave it in .git/config.
@@ -550,7 +550,7 @@ jobs:
 
       # No uv cache: this workflow also runs on releases.
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.19'
           enable-cache: false
@@ -753,7 +753,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.19'
           enable-cache: false
@@ -945,9 +945,9 @@ jobs:
           # Accept CVEs marked not_affected in the OpenVEX doc (see
           # .docker/scout/pdp-v2.vex.json) so the gate does not fail on
           # vulnerabilities whose code path the PDP never executes and for which
-          # no usable fix is available. The doc holds no statements since PER-16197
-          # (the starlette waivers went with OPAL 0.10); it stays wired so the next
-          # waiver needs no workflow change.
+          # no usable fix is available. The starlette waivers went with OPAL 0.10
+          # (PER-16197); the doc stays wired whatever it holds, so a waiver needs no
+          # workflow change.
           #
           # NOTE: this gate reads packages, so it does not flag the CPython interpreter
           # itself the way a CPE-based scanner does - CPython CVEs can pass this gate
@@ -1129,7 +1129,7 @@ jobs:
 
       - name: Upload SARIF report
         if: ${{ !cancelled() }}
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: scout-results.sarif
 
@@ -1451,13 +1451,14 @@ jobs:
         with:
           fail-on-severity: high
           show-patched-versions: true
-          # No allow-ghsas: nothing is waived in .trivyignore.yaml or
-          # .docker/scout/pdp-v2.vex.json since PER-16197. This action reads neither file,
-          # so a waiver added there needs its GHSA id here too (`allow-ghsas:`, comma-separated),
-          # or a PR that touches the package fails here on a CVE every other gate treats as
-          # waived. The waiver-parity hook holds the two together: each allowed GHSA needs a
+          # This action reads neither .trivyignore.yaml nor .docker/scout/pdp-v2.vex.json, so
+          # a waiver added there needs its GHSA id here too (comma-separated), or a PR that
+          # touches the package fails here on a CVE every other gate treats as waived. The
+          # waiver-parity hook holds the two together: each allowed GHSA needs a
           # .trivyignore.yaml entry naming it (as `id:` or `ghsa:`) with a statement and an
           # unexpired expired_at, and each entry that names a GHSA needs it allowed here.
+          # These are the three orjson advisories in .github/pdp-tester/requirements.txt.
+          allow-ghsas: GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86, GHSA-gxwc-9pfr-x84p
           # This action posts its own sticky comment under its own marker, so it needs
           # none of the github-script plumbing the image report above does. `on-failure`
           # keeps a clean PR silent. `never` on fork and Dependabot PRs, where
@@ -1593,9 +1594,9 @@ jobs:
       # than MIN_RUST_TESTS: tests that stop being built or run leave the run without failing it.
       - name: Run tests
         env:
-          # Every test in the workspace, the two Redis ones included: 284 at the last count. A
-          # change that removes tests on purpose lowers this to the new count.
-          MIN_RUST_TESTS: '284'
+          # Every test in the workspace, the Redis ones and the watchdog doctests included: 354 at
+          # the last count. A change that removes tests on purpose lowers this to the new count.
+          MIN_RUST_TESTS: '354'
         run: |
           cargo test --all --locked --verbose -- --include-ignored 2>&1 \
             | tee "$RUNNER_TEMP/cargo-test.log"
@@ -1748,10 +1749,9 @@ jobs:
 
   # The Slack scripts' type check and tests (.github/scripts/*-slack.ts, slack.ts and the
   # previews in testdata/slack-previews), which every Slack post in the workflows goes
-  # through. `node --test ./*.test.ts` runs every test file there, so a new script's tests
-  # run without an edit here. TypeScript and the Node types come from
-  # .github/scripts/pnpm-lock.yaml, installed with no install scripts
-  # (.github/scripts/pnpm-workspace.yaml).
+  # through. `node --test .github/scripts/*.test.ts` runs every test file there, so a new
+  # script's tests run without an edit here. TypeScript and the Node types come from
+  # pnpm-lock.yaml, installed with no install scripts (pnpm-workspace.yaml).
   slack-scripts-test:
     name: Slack Script Tests
     runs-on: ubuntu-24.04
@@ -1762,9 +1762,6 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: .github/scripts
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1777,17 +1774,26 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
 
-      # corepack runs the pnpm package.json pins, checked against its hash.
-      - name: Install the type check's packages
+      # The version is packageManager's in package.json. Take the checksum from the asset's
+      # digest on https://github.com/pnpm/pnpm/releases.
+      - name: Install pnpm
+        env:
+          PNPM_VERSION: 12.29.0
+          PNPM_SHA256: a53b536f534d100d1b1d7e7409495910bd52b2014a73156ae1dd463db8b61eaf
         run: |
-          corepack enable pnpm
-          pnpm install --frozen-lockfile
+          .github/scripts/install-release-binary.sh \
+            "https://github.com/pnpm/pnpm/releases/download/v${PNPM_VERSION}/pnpm-linux-x64.tar.gz" \
+            "${PNPM_SHA256}" pnpm "${RUNNER_TEMP}/bin"
+          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
+
+      - name: Install the type check's packages
+        run: pnpm install --frozen-lockfile
 
       - name: Type-check
-        run: pnpm exec tsc -p .
+        run: pnpm exec tsc -p .github/scripts
 
       - name: Run the tests
-        run: node --test ./*.test.ts
+        run: node --test .github/scripts/*.test.ts
 
   # Decides whether this pull request changes the chart. helm_test runs only when it does, so
   # the chart gate costs nothing on PRs that leave charts/pdp alone. A failed fetch or diff

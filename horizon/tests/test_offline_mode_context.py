@@ -59,3 +59,18 @@ def test_dependabot_updates_the_offline_mode_requirements() -> None:
     }
     assert "/test_offline_mode" in pip_directories
     assert (CONTEXT / "requirements.txt").is_file()
+
+
+def test_the_root_uv_entry_leaves_the_compiled_requirements_alone() -> None:
+    """The uv entry for / skips the offline-mode and pdp-tester requirements (PER-21377)."""
+    config = yaml.safe_load((REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    (root_uv,) = [
+        update
+        for update in config["updates"]
+        if update["package-ecosystem"] == "uv" and update["directory"] == "/"
+    ]
+    excluded = root_uv.get("exclude-paths", [])
+    compiled = ("test_offline_mode/requirements.txt", ".github/pdp-tester/requirements.txt")
+    for requirements in compiled:
+        assert (REPO_ROOT / requirements).is_file(), requirements
+        assert [p for p in excluded if fnmatch.fnmatch(requirements, p)], requirements

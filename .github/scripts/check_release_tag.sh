@@ -15,8 +15,8 @@ if ! [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
   echo "::error::Release tag '${RELEASE_TAG}' is not a valid Docker tag; nothing was built or published."
   exit 1
 fi
-# publish_to_docker_hub.sh moves `latest` and the production deploy runs only when the release is
-# not a prerelease, so the GitHub checkbox must agree with the tag's suffix.
+# publish_to_docker_hub.sh moves `latest` only when the release is not a prerelease, so the
+# GitHub checkbox must agree with the tag's suffix.
 if [[ "$RELEASE_TAG" =~ -(rc|beta) ]] && [ "$PRERELEASE" != "true" ]; then
   echo "::error::Release tag '${RELEASE_TAG}' is a prerelease tag (-rcN or -betaN), but the GitHub release is not marked as a prerelease; nothing was built or published."
   exit 1

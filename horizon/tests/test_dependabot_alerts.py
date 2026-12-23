@@ -265,8 +265,8 @@ def test_quiet_summary_reports_the_waived_count_so_silence_is_explainable():
 
 
 def test_waived_ids_come_from_the_real_trivyignore():
-    # The real list is empty since PER-16197, so this checks only that it parses; the filter is
-    # exercised against a waiver by the CLI test below.
+    # The real list changes and its entries expire, so this checks only that it parses; the
+    # filter is exercised against a waiver by the CLI test below.
     ids = watch.waived_cve_ids()
     assert all(i.startswith(("CVE-", "GHSA-")) for i in ids)
 
@@ -303,8 +303,8 @@ def test_cli_lists_an_unwaived_alert(tmp_path):
 
 
 def test_cli_suppresses_an_alert_waived_in_the_repo_trivyignore(tmp_path):
-    # The script reads the .trivyignore.yaml two levels above itself. The real one is empty since
-    # PER-16197, so the CLI runs from a copy of the layout whose waiver file holds one entry.
+    # The script reads the .trivyignore.yaml two levels above itself. The real one changes and its
+    # entries expire, so the CLI runs from a copy of the layout whose waiver file holds one entry.
     scripts = tmp_path / ".github" / "scripts"
     scripts.mkdir(parents=True)
     for name in ("check_dependabot_alerts.py", "check_waiver_parity.py"):

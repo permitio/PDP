@@ -17,7 +17,43 @@
 # allowed there must belong to an entry here. An entry whose `id` is a GHSA id needs no
 # `ghsa:` key. .github/scripts/check_waiver_parity.py fails on a mismatch either way.
 #
-# Empty since PER-16197. The four starlette waivers (opal-common 0.9.6 capped
-# starlette<1) went when the PDP moved to OPAL 0.10 and starlette 1.x; the ddtrace
-# one went in PER-17853.
-vulnerabilities: []
+# The four starlette waivers (opal-common 0.9.6 capped starlette<1) went in PER-16197, when
+# the PDP moved to OPAL 0.10 and starlette 1.x; the ddtrace one went in PER-17853.
+vulnerabilities:
+  # orjson is not in the pdp-v2 image or in uv.lock. It is only in the end-to-end tester's
+  # CI dependencies, .github/pdp-tester/requirements.txt, which the python-audit job scans.
+  # No orjson release fixes these three yet (3.13.0, the pinned version, is the latest).
+  # Remove them when orjson ships a fix and the tester's requirements move to it.
+  - id: CVE-2026-120506
+    ghsa: GHSA-x24x-6cph-g679
+    # Bound to the pinned version: if the pin moves, Trivy reports the CVE again.
+    purls:
+      - pkg:pypi/orjson@3.13.0
+    statement: >-
+      not_affected / component_not_present. The compact serializer can write past its output
+      buffer when closing nested arrays. orjson is only in the end-to-end tester's CI
+      dependencies (.github/pdp-tester/requirements.txt), not in the pdp-v2 image; no fixed
+      release yet. Remove when orjson ships a fix. See .docker/scout/pdp-v2.vex.json.
+    expired_at: 2027-01-05
+  - id: CVE-2026-111182
+    ghsa: GHSA-8w9h-qcf8-jg86
+    # Bound to the pinned version: if the pin moves, Trivy reports the CVE again.
+    purls:
+      - pkg:pypi/orjson@3.13.0
+    statement: >-
+      not_affected / component_not_present. orjson can reuse the wrong JSON object key after a
+      hash collision. orjson is only in the end-to-end tester's CI dependencies
+      (.github/pdp-tester/requirements.txt), not in the pdp-v2 image; no fixed release yet.
+      Remove when orjson ships a fix. See .docker/scout/pdp-v2.vex.json.
+    expired_at: 2027-01-05
+  - id: CVE-2026-111186
+    ghsa: GHSA-gxwc-9pfr-x84p
+    # Bound to the pinned version: if the pin moves, Trivy reports the CVE again.
+    purls:
+      - pkg:pypi/orjson@3.13.0
+    statement: >-
+      not_affected / component_not_present. Heap buffer overflow in orjson.dumps() when
+      serializing strings followed by numbers. orjson is only in the end-to-end tester's CI
+      dependencies (.github/pdp-tester/requirements.txt), not in the pdp-v2 image; no fixed
+      release yet. Remove when orjson ships a fix. See .docker/scout/pdp-v2.vex.json.
+    expired_at: 2027-01-05

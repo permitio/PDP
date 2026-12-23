@@ -21,25 +21,25 @@ repos:
       - id: check-toml
       - id: check-yaml
         # pnpm writes its lock file as more than one YAML document; pnpm reads it in CI.
-        exclude: "^(charts/.*|\\.github/scripts/pnpm-lock\\.yaml)$"
+        exclude: "^(charts/.*|pnpm-lock\\.yaml)$"
       - id: check-xml
       - id: check-merge-conflict
       - id: mixed-line-ending
         args: [--fix=lf]
 
   - repo: https://github.com/scop/pre-commit-shfmt
-    rev: 479be5958357ba5ab65ce47172117348516860e9  # frozen: v3.14.1-1
+    rev: f610ff2b04f2e83e576ee003a985cff981e338fe  # frozen: v3.15.0-1
     hooks:
       - id: shfmt
         args: ["-i", "2", "-w"]
 
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: 745eface02aef23e168a8afb6b5737818efbea95  # frozen: v0.11.0.1
+    rev: a6564f5d57444e123433a5c9af733e3975c77229  # frozen: v0.11.0.1-1
     hooks:
       - id: shellcheck
 
   - repo: https://github.com/crate-ci/typos
-    rev: 276087d9a4f06398b3e04825487805e2d7375888  # frozen: v1.52.2
+    rev: 530a344fe896d73d3051f14d9985d10463c95fba  # frozen: v1.53.0
     hooks:
       - id: typos
 
@@ -58,7 +58,7 @@ repos:
         args: [--no-progress, --offline]
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: a56c0b927e6465d37cae3e97d35d4d18ab2b96cd  # frozen: v0.16.9
+    rev: 38633d9dcfcefeec97cfd6ca7d3466f08dd696d4  # frozen: v0.17.7
     hooks:
       - id: ruff-check
         args: [--fix]
@@ -99,7 +99,7 @@ repos:
         # system interpreter is not guaranteed to have. pre-commit builds an isolated env
         # from additional_dependencies, so the hook works on a bare checkout.
         language: python
-        additional_dependencies: ["pyyaml==6.0.3"]
+        additional_dependencies: ["pyyaml==6.0.4"]
         pass_filenames: false
         files: ^(\.trivyignore\.yaml|\.docker/scout/pdp-v2\.vex\.json|\.github/workflows/tests\.yml|\.cargo/audit\.toml)$
 

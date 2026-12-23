@@ -192,8 +192,9 @@ class SidecarConfig(Confi):
         ),
     )
 
-    # access token to perform system control operations
-    CONTAINER_CONTROL_KEY = confi.str("CONTAINER_CONTROL_KEY", MOCK_API_KEY)
+    # access token to perform system control operations. confi redacts a setting whose name
+    # holds TOKEN or API_KEY without the flag; this name needs it.
+    CONTAINER_CONTROL_KEY = confi.str("CONTAINER_CONTROL_KEY", MOCK_API_KEY, sensitive=True)
 
     # if enabled, will output to log more data for each "is allowed" decision
     DECISION_LOG_DEBUG_INFO = confi.bool("DECISION_LOG_DEBUG_INFO", True)
@@ -350,9 +351,14 @@ class SidecarConfig(Confi):
         description="List of plugins to be loaded into OPA, "
         "the key is the plugin name, the value is the plugin config. "
         "notice that the plugin MUST be registered in OPA for it to work, "
-        "if it is not registered, OPA will fail to start",
+        "if it is not registered, OPA will fail to start. "
+        "Without permit_graph, or with its enabled set to false, the PDP keeps the ReBAC "
+        "cache_rebuild data-update callback even if IGNORE_DEFAULT_DATA_UPDATE_CALLBACKS_URLS "
+        "lists it, since that callback then fills OPA's ReBAC cache",
         cast=parse_plugins,
         cast_from_json=parse_plugins,
+        # a plugin's config can hold its own credentials
+        sensitive=True,
     )
 
     # allow access to metrics endpoint without auth
@@ -448,6 +454,8 @@ class SidecarConfig(Confi):
         description="List of callbacks to be triggered when data is updated",
         cast=parse_callbacks,
         cast_from_json=parse_callbacks,
+        # each callback's config can carry an Authorization header
+        sensitive=True,
     )
 
     @staticmethod
@@ -499,7 +507,8 @@ class SidecarConfig(Confi):
         description=(
             "Callback URLs to drop from the defaults, even if the control plane "
             "registers them: a JSON list, or URLs separated by commas. Each URL must "
-            "equal a registered callback URL exactly. Empty drops none."
+            "equal a registered callback URL exactly. Empty drops none. The ReBAC "
+            "cache_rebuild callback is kept while OPA_PLUGINS leaves permit_graph off."
         ),
         cast=parse_url_list,
         cast_from_json=parse_url_list,

@@ -18,7 +18,7 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "*permitio/pdp-v2:0.9.17 was not released*: pdp-tests was cancelled. The release tests did not pass. Nothing was built or published, and ECS was not touched."
+          "text": "*permitio/pdp-v2:0.9.17 was not released*: pdp-tests was cancelled. The release tests did not pass. Nothing was built or published."
         }
       },
       {

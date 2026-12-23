@@ -9,6 +9,11 @@ test* (i.e. CI) instead of silently shipping an unauthenticated endpoint - which
 only thing that makes the allowlist a real fail-closed boundary rather than a convention
 everyone has to remember. This is the test ``PUBLIC_ROUTE_PATHS`` is documented as feeding.
 
+The walk goes through ``fastapi.routing.iter_route_contexts``, FastAPI's supported view of the
+routes as they are served: since 0.137 ``app.routes`` keeps every ``include_router()`` as a
+nested node rather than a flat list of routes, and only a route's context carries the path and
+the dependencies its inclusion adds.
+
 Recognised gates, detected by the presence of the dependency (not by path, so an OPAL
 version bump that renames a route can't quietly slip past):
   * ``enforce_pdp_token``        - PDP API key (tier-1 protected: the PDP's own routes)
@@ -19,12 +24,14 @@ version bump that renames a route can't quietly slip past):
     concern (see ``_warn_if_opal_verifier_disabled`` in horizon/pdp.py).
 """
 
+from collections.abc import Iterator
 from typing import Annotated
 
 import pytest
-from fastapi import APIRouter, Depends, FastAPI
-from fastapi.dependencies.utils import get_flat_dependant
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, Depends, FastAPI, status
+from fastapi.dependencies.models import Dependant
+from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
+from fastapi.testclient import TestClient
 from opal_client.client import OpalClient
 from starlette.routing import Route
 
@@ -67,32 +74,51 @@ def _callable_name(call: object) -> str:
     return name if isinstance(name, str) and name else type(call).__name__
 
 
-def _route_auth_gates(route: APIRoute) -> set[str]:
-    """Names of every dependency callable on a route, flattened across sub-dependencies."""
-    flat = get_flat_dependant(route.dependant)
-    return {_callable_name(dep.call) for dep in flat.dependencies if dep.call is not None}
+def _served_routes(app: FastAPI) -> list[RouteContext]:
+    """Every route the app serves, with the path and dependencies its inclusion gives it."""
+    return list(iter_route_contexts(app.routes))
+
+
+def _api_routes_at(app: FastAPI, path: str) -> list[RouteContext]:
+    return [
+        context
+        for context in _served_routes(app)
+        if isinstance(context.route, APIRoute) and context.path == path
+    ]
+
+
+def _dependency_calls(dependant: Dependant) -> Iterator[object]:
+    for sub_dependant in dependant.dependencies:
+        if sub_dependant.call is not None:
+            yield sub_dependant.call
+        yield from _dependency_calls(sub_dependant)
+
+
+def _route_auth_gates(context: RouteContext) -> set[str]:
+    """Names of every dependency callable on a route, nested sub-dependencies included."""
+    return {_callable_name(call) for call in _dependency_calls(context.dependant)}
 
 
 def _find_unprotected_routes(app: FastAPI) -> list[str]:
     """Return a human-readable description of every route missing an auth gate ([] == good)."""
     unprotected: list[str] = []
-    for route in app.routes:
-        if isinstance(route, APIRoute):
-            if route.path in PUBLIC_ROUTE_PATHS:
+    for context in _served_routes(app):
+        if isinstance(context.route, APIRoute):
+            if context.path in PUBLIC_ROUTE_PATHS:
                 continue  # explicitly public
-            if _route_auth_gates(route) & AUTH_GATE_CALLABLES:
+            if _route_auth_gates(context) & AUTH_GATE_CALLABLES:
                 continue  # carries a recognised gate
-            unprotected.append(f"{sorted(route.methods or [])} {route.path}")
-        elif isinstance(route, Route):
+            unprotected.append(f"{sorted(context.methods or [])} {context.path}")
+        elif isinstance(context.route, Route):
             # Framework routes (Swagger/OpenAPI/redoc) have no dependant, so they can only
             # be justified by the public allowlist.
-            if route.path not in PUBLIC_ROUTE_PATHS:
-                unprotected.append(f"{sorted(route.methods or [])} {route.path} (no dependant)")
+            if context.path not in PUBLIC_ROUTE_PATHS:
+                unprotected.append(f"{sorted(context.methods or [])} {context.path} (no dependant)")
         else:
             # Mounts / sub-apps can't be gated by a route-level dependency at all - a new
             # one must be reviewed explicitly rather than pass through unnoticed.
             unprotected.append(
-                f"{type(route).__name__} {getattr(route, 'path', '?')} (un-gateable mount)"
+                f"{type(context.route).__name__} {context.path or '?'} (un-gateable mount)"
             )
     return unprotected
 
@@ -116,11 +142,7 @@ def test_opal_trigger_route_is_pdp_gated(path: str):
     # Collect ALL routes at this path rather than a dict keyed by path: a dict is last-wins and
     # would happily hide a surviving OPAL duplicate behind the PDP replacement, which is the one
     # failure mode this test exists to catch.
-    matches = [
-        route
-        for route in _sidecar._app.routes
-        if isinstance(route, APIRoute) and route.path == path
-    ]
+    matches = _api_routes_at(_sidecar._app, path)
     assert matches, (
         f"{path} is no longer mounted (OPAL rename?) - _remove_opal_trigger_routes / "
         "_configure_trigger_routes must be updated"
@@ -132,15 +154,70 @@ def test_opal_trigger_route_is_pdp_gated(path: str):
         f"{len(matches)} routes mounted at {path}; _remove_opal_trigger_routes missed one"
     )
 
-    route = matches[0]
+    context = matches[0]
     # ...and the survivor is the PDP's handler, not OPAL's (opal_client.policy.api /
     # opal_client.data.api), so "gated" cannot be satisfied by an OPAL route that merely
     # happens to carry a dependency.
-    assert route.endpoint.__module__ == "horizon.pdp", (
-        f"{path} is served by {route.endpoint.__module__}."
-        f"{_callable_name(route.endpoint)}, not horizon.pdp"
+    assert context.endpoint is not None
+    assert context.endpoint.__module__ == "horizon.pdp", (
+        f"{path} is served by {context.endpoint.__module__}."
+        f"{_callable_name(context.endpoint)}, not horizon.pdp"
     )
-    assert "enforce_pdp_token" in _route_auth_gates(route)
+    assert "enforce_pdp_token" in _route_auth_gates(context)
+
+
+async def _stub() -> dict[str, str]:
+    return {"status": "stub"}
+
+
+def _app_with_opal_style_trigger_routes() -> FastAPI:
+    """Mount the two trigger routes the way OpalClient does: one router each, via include_router.
+
+    The policy router also carries a sibling route, which the removal must leave in place.
+    """
+    policy_router = APIRouter()
+    policy_router.post("/policy-updater/trigger")(_stub)
+    policy_router.get("/policy-updater/sibling")(_stub)
+    data_router = APIRouter()
+    data_router.post("/data-updater/trigger")(_stub)
+
+    app = FastAPI()
+    app.include_router(policy_router, tags=["Policy Updater"])
+    app.include_router(data_router, tags=["Data Updater"])
+    return app
+
+
+def test_remove_opal_trigger_routes_reaches_routes_inside_an_included_router():
+    """OPAL mounts each trigger route through include_router(), so the removal must find it there.
+
+    From FastAPI 0.137 an included router stays a nested node of ``app.routes`` instead of
+    being copied into it, and a walk of the top-level list alone finds neither route.
+    """
+    app = _app_with_opal_style_trigger_routes()
+
+    _remove_opal_trigger_routes(app)
+
+    client = TestClient(app)
+    for path in sorted(OPAL_TRIGGER_ROUTE_PATHS):
+        assert _api_routes_at(app, path) == []
+        assert client.post(path).status_code == status.HTTP_404_NOT_FOUND
+    assert client.get("/policy-updater/sibling").json() == {"status": "stub"}
+
+
+def test_remove_opal_trigger_routes_exits_when_routing_still_serves_a_trigger_route():
+    """The removal is checked against what FastAPI serves, not only against the lists it edits.
+
+    FastAPI caches the routes it resolves inside an included router and refreshes that cache
+    only when a route is added through its own API. Reading the routes before the removal fills
+    the cache, so OPAL's handlers would stay reachable after the lists are edited. The PDP must
+    exit then rather than start with them.
+    """
+    app = _app_with_opal_style_trigger_routes()
+    _served_routes(app)
+
+    with pytest.raises(SystemExit) as exit_info:
+        _remove_opal_trigger_routes(app)
+    assert exit_info.value.code == GUNICORN_EXIT_APP
 
 
 @pytest.mark.parametrize("present", [(), ("/policy-updater/trigger",), ("/data-updater/trigger",)])
@@ -187,6 +264,32 @@ def test_audit_accepts_a_gated_route():
     assert _find_unprotected_routes(app) == []
 
 
+def test_audit_detects_an_ungated_route_inside_an_included_router():
+    router = APIRouter()
+
+    @router.get("/oops-included")
+    async def _oops():
+        return {}
+
+    app = FastAPI()
+    app.include_router(router, prefix="/nested")
+
+    assert _find_unprotected_routes(app) == ["['GET'] /nested/oops-included"]
+
+
+def test_audit_accepts_a_route_gated_by_its_include_router():
+    router = APIRouter()
+
+    @router.get("/guarded")
+    async def _guarded():
+        return {}
+
+    app = FastAPI()
+    app.include_router(router, dependencies=[Depends(enforce_pdp_token)])
+
+    assert _find_unprotected_routes(app) == []
+
+
 def test_audit_flags_a_mounted_subapp():
     """A mounted sub-app bypasses route-level dependencies entirely and must not pass silently."""
     app = FastAPI()
@@ -207,7 +310,7 @@ def test_allowlist_has_no_dead_entries():
     move that registration back in - not to re-introduce an exemption set here, which would
     reopen the blind spot for the next route added beside it.
     """
-    mounted = {getattr(route, "path", None) for route in _sidecar._app.routes}
+    mounted = {context.path for context in _served_routes(_sidecar._app)}
     dead = PUBLIC_ROUTE_PATHS - mounted
     assert dead == set(), (
         f"PUBLIC_ROUTE_PATHS entries that match no route on the audit-built app: {sorted(dead)}. "
@@ -217,19 +320,16 @@ def test_allowlist_has_no_dead_entries():
     )
 
 
-def test_router_level_dependencies_surface_in_flat_dependant():
-    """Empirical FastAPI contract the whole audit rests on (>=0.124.0; proven on 0.125.0).
+def test_router_level_dependencies_surface_in_the_route_dependant():
+    """Empirical FastAPI contract the whole audit rests on.
 
-    The floor is real, not decorative: ``get_flat_dependant`` only began propagating
-    sub-dependants into ``flat_dependant.dependencies`` in 0.124.0, so pyproject.toml pins
-    ``fastapi>=0.124.0`` and this test is what that pin protects.
-
-    The audit detects gates by walking ``get_flat_dependant(route.dependant)``. That only
-    works if a dependency attached at ``include_router(dependencies=[...])`` propagates into
-    each child route's dependant, and if nested sub-dependencies (e.g. OPAL's
-    ``require_listener_token`` wrapping the authenticator) are flattened. If a future FastAPI
-    bump changes that, router-gated routes would read as unprotected and every real run would
-    fail for the wrong reason - so pin the assumption here, where the failure is legible.
+    The audit detects gates by walking the dependant of each route's context, sub-dependencies
+    included. That only works if a dependency attached at ``include_router(dependencies=[...])``
+    reaches the dependant of the route as served, and if nested sub-dependencies (e.g. OPAL's
+    ``require_listener_token`` wrapping the authenticator) are reachable through it. If a
+    future FastAPI bump changes that, router-gated routes would read as unprotected and every
+    real run would fail for the wrong reason - so pin the assumption here, where the failure is
+    legible.
     """
 
     def fake_gate():  # router-level gate
@@ -241,7 +341,7 @@ def test_router_level_dependencies_surface_in_flat_dependant():
     # Annotated-Depends (the repo's own convention, see horizon/authentication.py) keeps the
     # sub-dependency in the annotation rather than the argument default - idiomatic FastAPI and
     # B008-clean. inner_gate is nested one level under wrapper and attached nowhere else, so the
-    # nested-gated assertion genuinely exercises get_flat_dependant's recursion instead of
+    # nested-gated assertion genuinely exercises the audit's recursion instead of
     # passing on a directly-attached copy.
     def wrapper(_: Annotated[None, Depends(inner_gate)] = None):
         pass
@@ -258,17 +358,17 @@ def test_router_level_dependencies_surface_in_flat_dependant():
 
     app = FastAPI()
     app.include_router(router, dependencies=[Depends(fake_gate)])
-    by_path = {route.path: route for route in app.routes if isinstance(route, APIRoute)}
+    by_path = {context.path: context for context in _served_routes(app)}
 
     assert "fake_gate" in _route_auth_gates(by_path["/router-gated"]), (
-        "include_router(dependencies=...) no longer surfaces in get_flat_dependant - the "
+        "include_router(dependencies=...) no longer surfaces in the route's dependant - the "
         "route audit's gate detection is broken for router-level gates; review it before "
         "trusting a green run on this FastAPI version."
     )
     # inner_gate reaches this route ONLY through wrapper (wrapper is the route-level dep;
-    # fake_gate is router-level). If get_flat_dependant stops recursing into sub-dependencies,
+    # fake_gate is router-level). If the dependant stops carrying sub-dependencies,
     # inner_gate drops out and this fails - the exact regression the assertion exists to pin.
     assert {"wrapper", "inner_gate"} <= _route_auth_gates(by_path["/nested-gated"]), (
-        "nested Depends() is no longer flattened by get_flat_dependant - closure-wrapped "
+        "nested Depends() no longer reachable from the route's dependant - closure-wrapped "
         "gates (e.g. OPAL's require_listener_token) would go undetected by the audit."
     )

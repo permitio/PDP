@@ -90,10 +90,6 @@
           {
             "type": "mrkdwn",
             "text": ":white_check_mark: *TruffleHog* · verified secrets, whole history\nNo verified secret in the history."
-          },
-          {
-            "type": "mrkdwn",
-            "text": ":white_check_mark: *GitHub secret scanning* · open alerts\nclean"
           }
         ]
       },

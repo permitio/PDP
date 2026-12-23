@@ -41,6 +41,7 @@ DISABLED_DETAIL = "Data Updater is currently disabled. Dynamic data updates are 
 # The OPAL client settings PermitPDP() writes; each test gets back the values it started with.
 OPAL_CLIENT_SETTINGS_SET_AT_STARTUP = [
     "DATA_UPDATER_CONN_RETRY",
+    "POLICY_UPDATER_CONN_RETRY",
     "OFFLINE_MODE_ENABLED",
     "STORE_BACKUP_PATH",
     "DEFAULT_OPAL_SERVER_CONNECTIVITY_DISABLED",

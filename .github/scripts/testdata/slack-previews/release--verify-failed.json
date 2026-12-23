@@ -18,7 +18,7 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "*permitio/pdp-v2:0.9.17 was not released*: verify-pdp-release failed. The image was pushed, but its attestations did not verify against Docker Hub. ECS was not touched."
+          "text": "*permitio/pdp-v2:0.9.17 was not released*: verify-pdp-release failed. The image was pushed, but its attestations did not verify against Docker Hub."
         }
       },
       {

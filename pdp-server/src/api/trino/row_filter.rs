@@ -1,9 +1,10 @@
 use crate::api::trino::schemas::resource::TrinoResource;
 use crate::api::trino::schemas::row_filter::{TrinoRowFilterQuery, TrinoRowFilterResponse};
+use crate::errors::ApiError;
 use crate::headers::ClientCacheControl;
 use crate::opa_client::allowed::{AllowedQuery, Resource, User};
 use crate::opa_client::cached::query_allowed_bulk_cached;
-use crate::opa_client::{OpaRequest, OpaResponse};
+use crate::opa_client::{ForwardingError, OpaRequest, OpaResponse};
 use crate::openapi::TRINO_TAG;
 use crate::state::AppState;
 use axum::{
@@ -22,7 +23,9 @@ use std::collections::HashMap;
     responses(
         (status = 200, description = "Trino row filter check completed successfully", body = OpaResponse<Vec<TrinoRowFilterResponse>>),
         (status = 422, description = "Invalid request payload"),
-        (status = 500, description = "Internal server error")
+        (status = 500, description = "Internal server error"),
+        (status = 502, description = "The permission check against OPA failed"),
+        (status = 503, description = "The PDP has no API key to present to OPA yet")
     )
 )]
 pub(super) async fn row_filter_handler(
@@ -40,13 +43,24 @@ pub(super) async fn row_filter_handler(
         query.action.resource.to_debug_string(),
     );
 
-    // Get row filter expressions based on user permissions
-    let expressions = get_row_filter_expressions(&state, &query, &cache_control).await;
-
-    let response = OpaResponse {
-        result: expressions,
-    };
-    (StatusCode::OK, Json(response)).into_response()
+    // Get row filter expressions based on user permissions. A failed permission check fails the
+    // request, so Trino fails the query instead of running it without the filters.
+    match get_row_filter_expressions(&state, &query, &cache_control).await {
+        Ok(expressions) => {
+            let response = OpaResponse {
+                result: expressions,
+            };
+            (StatusCode::OK, Json(response)).into_response()
+        }
+        Err(e) => {
+            log::error!(
+                "Error checking row filter permissions for user {}: {}",
+                query.context.identity.user,
+                e
+            );
+            ApiError::from(e).into_response()
+        }
+    }
 }
 
 /// Get the row filter expressions for a given query
@@ -54,14 +68,14 @@ async fn get_row_filter_expressions(
     state: &AppState,
     query: &TrinoRowFilterQuery,
     cache_control: &ClientCacheControl,
-) -> Vec<TrinoRowFilterResponse> {
+) -> Result<Vec<TrinoRowFilterResponse>, ForwardingError> {
     // Extract table from resource, return empty if not a table resource
     let TrinoResource::Table { table } = &query.action.resource else {
         log::warn!(
             "Row filter request for non-table resource: {}",
             query.action.resource.to_debug_string()
         );
-        return vec![];
+        return Ok(vec![]);
     };
 
     // Build resource name using same format as checks.rs
@@ -75,7 +89,7 @@ async fn get_row_filter_expressions(
     // Check if we have a config loaded
     let Some(config) = &state.trino_authz_config else {
         log::info!("No Trino authz config loaded, returning empty filter list");
-        return vec![];
+        return Ok(vec![]);
     };
 
     // Get filters for this resource
@@ -85,7 +99,7 @@ async fn get_row_filter_expressions(
             resource_name,
             query.context.identity.user
         );
-        return vec![];
+        return Ok(vec![]);
     };
 
     if filters.is_empty() {
@@ -94,7 +108,7 @@ async fn get_row_filter_expressions(
             resource_name,
             query.context.identity.user
         );
-        return vec![];
+        return Ok(vec![]);
     }
 
     // Build permission check queries for all filter actions
@@ -112,17 +126,7 @@ async fn get_row_filter_expressions(
         .collect();
 
     // Check permissions for all filters in bulk
-    let allowed_results = match query_allowed_bulk_cached(state, &queries, cache_control).await {
-        Ok(results) => results,
-        Err(e) => {
-            log::error!(
-                "Error checking row filter permissions for user {}: {}",
-                query.context.identity.user,
-                e
-            );
-            return vec![];
-        }
-    };
+    let allowed_results = query_allowed_bulk_cached(state, &queries, cache_control).await?;
 
     // Collect expressions for allowed filters
     let mut expressions = Vec::new();
@@ -148,7 +152,7 @@ async fn get_row_filter_expressions(
             .join(" AND ")
     );
 
-    expressions
+    Ok(expressions)
 }
 
 /// Build an `AllowedQuery` for row filter permission checks
@@ -573,10 +577,8 @@ mod tests {
 
         let response = fixture.post("/trino/row-filter", &test_request).await;
 
-        // Should return empty list on OPA error
-        response.assert_ok();
-        let result: OpaResponse<Vec<TrinoRowFilterResponse>> = response.json_as();
-        assert_eq!(result.result.len(), 0);
+        // An OPA error must fail the request, not return no filters (which shows every row)
+        response.assert_status(StatusCode::BAD_GATEWAY);
 
         fixture.opa_mock.verify().await;
     }

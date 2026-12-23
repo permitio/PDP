@@ -23,12 +23,6 @@ const WORKFLOWS = [
     shows: "RELEASE_TAG",
   },
   {
-    file: "release.yml",
-    job: "notify-deploy",
-    secret: "PERMITIO_RND_SLACK_WEBHOOK_URL",
-    shows: "RELEASE_TAG",
-  },
-  {
     file: "tests.yml",
     job: "notify-gate-failure",
     secret: "PERMITIO_RND_SLACK_WEBHOOK_URL",
@@ -59,7 +53,6 @@ const BASE_ENV = {
   GITHUB_EVENT_NAME: "schedule",
   RELEASE_TAG: "0.9.17",
   PUBLISH_RESULT: "failure",
-  DEPLOY_RESULT: "failure",
   SWEEP_RESULT: "failure",
 };
 
@@ -201,19 +194,6 @@ describe("how the post that the run failed says a job ended", () => {
 
     assert.ok(payloads[0] !== undefined);
     assert.ok(sectionText(payloads[0]).endsWith("The publish-pdp-release job has no result."));
-  });
-
-  it("says how the redeploy ended in the deploy notice's post", async () => {
-    const env = { ...job.env, DEPLOY_RESULT: "cancelled" };
-    const { payloads } = await runStep(job.file, env, "notify-deploy");
-
-    assert.ok(payloads[0] !== undefined);
-    assert.equal(payloads[0].text, ":x: Deploy alert: the release workflow failed");
-    assert.equal(
-      sectionText(payloads[0]),
-      "The release workflow for 0.9.17 could not post the production redeploy's result. " +
-        "The update-pdp-api-ecs-service job was cancelled.",
-    );
   });
 
   it("says how the sweep job ended in the scratch environment sweep's post", async () => {

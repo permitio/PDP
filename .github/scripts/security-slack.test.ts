@@ -31,7 +31,6 @@ const FILES = {
   WAIVERS_FILE: "waivers.json",
   CARGO_DENY_FILE: "cargo-deny.json",
   CODE_SCANNING_FILE: "code-scanning.json",
-  SECRET_SCANNING_FILE: "secret-scanning.json",
   ZIZMOR_FILE: "zizmor.json",
 } as const;
 type FileVariable = keyof typeof FILES;
@@ -54,7 +53,6 @@ const STEP_VARIABLES = [
   "SUMMARY_OUTCOME",
   "WAIVERS_OUTCOME",
   "CODE_SCANNING_OUTCOME",
-  "SECRET_SCANNING_OUTCOME",
 ] as const;
 
 // The fields, in the order the message shows them.
@@ -68,7 +66,6 @@ const PARTS = [
   "Dependabot pull requests",
   "gitleaks",
   "TruffleHog",
-  "GitHub secret scanning",
   "GitHub code scanning",
   "zizmor",
   "Waiver check",
@@ -86,8 +83,6 @@ const ALERT_TEXT = ":rotating_light: Security alert: the security scan of permit
 const NOTICE_TEXT =
   ":information_source: Security notice: the security scan of permitio/PDP (main): ";
 const RUN_URL = "https://github.com/permitio/PDP/actions/runs/42";
-const SECRET_SCANNING_LINK =
-  "<https://github.com/permitio/PDP/security/secret-scanning|Secret scanning>";
 // The reason of the accepted waiver CVE-2026-30002 in the notice and alert runs.
 const BUILD_TOOL_ONLY =
   "Only a build tool uses the affected module, and the image does not ship it.";
@@ -522,12 +517,6 @@ describe("the scan's message: an alert", () => {
       "*Accepted waivers*\n• `CVE-2026-30002` until 2027-06-30, in `.trivyignore.yaml` — " +
         BUILD_TOOL_ONLY,
     );
-    // Each type once, and no link to a single alert: GitHub lists them.
-    assert.equal(
-      field(payload, "GitHub secret scanning").body,
-      "3 open alerts, 1 active: Slack Incoming Webhook URL and GitHub Personal Access " +
-        `Token.\n${SECRET_SCANNING_LINK} lists each one.`,
-    );
     assert.equal(
       field(payload, "GitHub code scanning").body,
       "3 open alerts: 2 critical, 1 high.\n" +
@@ -540,39 +529,6 @@ describe("the scan's message: an alert", () => {
       "2 findings: 1 high, 1 medium.\n" +
         "• <https://docs.zizmor.sh/audits/#known-vulnerable-actions|known-vulnerable-actions>, " +
         "confidence high",
-    );
-  });
-
-  it("counts the open secret scanning alerts and names each type once, at most five", async () => {
-    const alerts = ["A", "B", "A", "C", "D", "E", "F", "G"].map((name, index) => ({
-      type: `Type ${name}`,
-      validity: index < 2 ? "active" : "unknown",
-      url: `https://github.com/permitio/PDP/security/secret-scanning/${index}`,
-    }));
-    const payload = await posts({ files: { SECRET_SCANNING_FILE: { alerts } } });
-    assert.equal(
-      field(payload, "GitHub secret scanning").body,
-      "8 open alerts, 2 active: Type A, Type B, Type C, Type D, Type E and 2 more.\n" +
-        `${SECRET_SCANNING_LINK} lists each one.`,
-    );
-    assert.ok(!JSON.stringify(payload).includes("secret-scanning/0"), "an alert's own link");
-  });
-
-  it("reads a secret scanning report whose alerts have no link", async () => {
-    const payload = await posts({
-      files: {
-        SECRET_SCANNING_FILE: {
-          alerts: [
-            { type: "GitHub Personal Access Token", validity: "inactive" },
-            { type: "Slack Incoming Webhook URL", validity: "unknown" },
-          ],
-        },
-      },
-    });
-    assert.equal(
-      field(payload, "GitHub secret scanning").body,
-      "2 open alerts, none active: GitHub Personal Access Token and Slack Incoming Webhook " +
-        `URL.\n${SECRET_SCANNING_LINK} lists each one.`,
     );
   });
 
@@ -629,20 +585,6 @@ describe("the scan's message: an alert", () => {
       "TruffleHog",
       "1 verified secret",
     ],
-    ...(["active", "unknown", "inactive"] as const).map(
-      (validity): [string, Run, PartName, string] => [
-        `an open ${validity} secret scanning alert`,
-        {
-          files: {
-            SECRET_SCANNING_FILE: {
-              alerts: [{ type: "GitHub Personal Access Token", validity, url: RUN_URL }],
-            },
-          },
-        },
-        "GitHub secret scanning",
-        "1 open secret scanning alert",
-      ],
-    ),
     ...(["advisories", "bans", "licenses", "sources"] as const).map(
       (check): [string, Run, PartName, string] => [
         `a cargo deny error in ${check}`,
@@ -775,7 +717,6 @@ describe("the scan's message: a part with no result", () => {
     WAIVERS_FILE: ["Waiver check"],
     CARGO_DENY_FILE: ["cargo deny"],
     CODE_SCANNING_FILE: ["GitHub code scanning"],
-    SECRET_SCANNING_FILE: ["GitHub secret scanning"],
     ZIZMOR_FILE: ["zizmor"],
   };
   const missingPhrase = (part: PartName) =>
@@ -883,11 +824,6 @@ describe("the scan's message: a part with no result", () => {
       "alerts[0] has no severity of critical, high, error, medium, warning, low, note.",
     ],
     [
-      "SECRET_SCANNING_FILE",
-      { alerts: [{ type: "token", validity: "revoked", url: RUN_URL }] },
-      "alerts[0] has no validity of active, unknown, inactive.",
-    ],
-    [
       "ZIZMOR_FILE",
       { findings: [{ ...zizmorFinding("High"), confidence: "Certain" }] },
       "findings[0] has no confidence of High, Medium, Low, Unknown.",
@@ -915,11 +851,6 @@ describe("the scan's message: a part with no result", () => {
       "CODE_SCANNING_OUTCOME",
       ["GitHub code scanning"],
       "the read of the open code scanning alerts",
-    ],
-    [
-      "SECRET_SCANNING_OUTCOME",
-      ["GitHub secret scanning"],
-      "the read of the open secret scanning alerts",
     ],
   ];
   for (const [variable, parts, step] of steps) {
@@ -1033,7 +964,6 @@ describe("the scan's message: the run failed", () => {
     DOWNLOAD_OUTCOME: "failure",
     SUMMARY_OUTCOME: "skipped",
     CODE_SCANNING_OUTCOME: "failure",
-    SECRET_SCANNING_OUTCOME: "skipped",
     GITLEAKS_FINDINGS: "",
     TRUFFLEHOG_VERIFIED: "",
     TRUFFLEHOG_LOCATIONS_POST: "",
@@ -1097,7 +1027,6 @@ describe("the scan's message: the run failed", () => {
       downloadedOnly(name),
     ]),
     ["the open code scanning alerts", { CODE_SCANNING_OUTCOME: "success" }],
-    ["the open secret scanning alerts", { SECRET_SCANNING_OUTCOME: "success" }],
   ];
   for (const [what, env] of oneResult) {
     it(`does not say the run failed when only ${what} is there`, async () => {
@@ -1501,13 +1430,6 @@ describe("the scan's message: untrusted text", () => {
       url: url(index),
     })),
   };
-  const secretScanning = {
-    alerts: URLS.map((_, index) => ({
-      type: hostile(`type${index}`),
-      validity: "active",
-      url: url(index),
-    })),
-  };
   const zizmor = {
     findings: URLS.map((_, index) => ({
       audit: hostile(`audit${index}`),
@@ -1524,7 +1446,6 @@ describe("the scan's message: untrusted text", () => {
         SUMMARY_FILE: summary,
         WAIVERS_FILE: waivers,
         CODE_SCANNING_FILE: codeScanning,
-        SECRET_SCANNING_FILE: secretScanning,
         ZIZMOR_FILE: zizmor,
       },
     });
@@ -1551,7 +1472,6 @@ describe("the scan's message: untrusted text", () => {
       "date",
       "tool0",
       "rule0",
-      "type0",
       "audit0",
       "branch",
     ]) {
@@ -1664,26 +1584,10 @@ describe("the step", () => {
       TRUFFLEHOG_VERIFIED: "3929",
       TRUFFLEHOG_LOCATIONS_POST: "failure",
     },
-    files: {
-      SECRET_SCANNING_FILE: {
-        alerts: [
-          {
-            type: "MARK-TYPE Token",
-            validity: "active",
-            url: "https://github.com/permitio/PDP/security/secret-scanning/7777",
-          },
-          {
-            type: "MARK-TYPE Key",
-            validity: "inactive",
-            url: "https://github.com/permitio/PDP/security/secret-scanning/7778",
-          },
-        ],
-      },
-    },
   };
-  // Counts, secret types, validity, links and finding ids, from the alert run and FOUND.
+  // Counts, links and finding ids, from the alert run and FOUND.
   const FOUND_DETAILS = [
-    ...["4817", "3929", "MARK-TYPE", "active", "https://", "secret-scanning", "777"],
+    ...["4817", "3929", "https://"],
     ...["CVE-", "GHSA-", "py/path-injection", "known-vulnerable-actions"],
   ];
   const outcomes: [string, Run, number][] = [
@@ -1713,7 +1617,7 @@ describe("the step", () => {
   it("posts what it keeps out of the log to Slack", async () => {
     const posted = JSON.stringify(await posts(FOUND));
     for (const detail of [
-      ...["4817", "3929", "MARK-TYPE", "1 active", "secret-scanning", "CVE-", "GHSA-"],
+      ...["4817", "3929", "CVE-", "GHSA-"],
       ...["py/path-injection", "known-vulnerable-actions"],
     ]) {
       assert.ok(posted.includes(detail), detail);

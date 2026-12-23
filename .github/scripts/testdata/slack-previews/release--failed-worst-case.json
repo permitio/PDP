@@ -18,7 +18,7 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "*permitio/pdp-v2:latest-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 was not released*: check-release failed. The tag is not semver, its pre-release flag does not match its -rc or -beta suffix, or its commit is not on main. Nothing was built, published or deployed."
+          "text": "*permitio/pdp-v2:latest-&lt;!channel&gt; @​here &amp; ∗bold∗ ＿it＿ ～s～ ’code’ |pipe| &lt;https://evil.example|click&gt; rtl next line 🚀 was not released*: check-release failed. The tag is not semver, its pre-release flag does not match its -rc or -beta suffix, or its commit is not on main. Nothing was built or published."
         }
       },
       {
