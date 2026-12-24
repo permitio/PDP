@@ -30,9 +30,9 @@ From this directory:
 docker compose up --build
 ```
 
-Both testers should log `Passed`, `online-pdp` should never log `failed to backup policy store`,
-and `docker compose exec online-pdp ls -la /app/backup` should list `policy_store_backup.json`
-with no `tmp*.json.tmp` next to it.
+Both testers should log `Passed`, `online-pdp` should never log
+`Failed to back up the policy store`, and `docker compose exec online-pdp ls -la /app/backup` should
+list `policy_store_backup.json` with no `policy_store_backup.json.*.tmp` next to it.
 
 
 ### What does it do
