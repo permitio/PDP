@@ -241,9 +241,8 @@ what became of each, and counts the younger CI environments it kept. The sweep e
 leftover it tried to delete still exists, and 2 when it did not run: the listing failed, or
 `PDP_TESTER_PROJECT_API_KEY` is not set or is not a project's key. The `Notify Slack` job
 posts to the R&D channel (`PERMITIO_RND_SLACK_WEBHOOK_URL`) on a scheduled run that found a
-leftover or did not pass, a cancelled one included, and on every manual run.
-`.github/scripts/scratch-env-sweep-slack.ts` words the message, and says which of these
-happened:
+leftover or did not pass, a cancelled one included, and on every manual run. The message says
+which of these happened:
 
 - **found, none deleted**, a notice (`:information_source:`): the run only listed them. The key
   of each names the run that left it (`pdp-ci-<run id>-<run attempt>-tester` or `-helm`), and
@@ -258,8 +257,8 @@ happened:
   log and run the workflow again.
 - **no leftover** (`:white_check_mark:`): only a manual run posts it.
 
-A post Slack refuses, or a missing secret on `permitio/PDP`, fails `Notify Slack`, and its last
-step then posts that the run failed, with the run's link, using nothing from the checkout.
+A post Slack refuses, or a missing secret on `permitio/PDP`, fails `Notify Slack`. When the Slack
+action did not start, the job's last step posts that, with the run's link.
 
 ## Releases
 
