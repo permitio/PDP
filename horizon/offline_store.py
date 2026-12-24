@@ -2,11 +2,13 @@ import asyncio
 import json
 import time
 from asyncio.subprocess import Process
+from collections import Counter
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
 from random import SystemRandom
+from types import CoroutineType
 from typing import TYPE_CHECKING, Any, NamedTuple, cast, override
 
 from opal_client.client import OpalClient
@@ -191,6 +193,7 @@ class LoadedStoreBackupClient(OpalClient):
             self._report_the_health_of_the_running_opa()
             self._follow_the_base_data()
             self._apply_updates_after_the_reload()
+            self._count_the_fetches_under_way()
 
     @override
     async def load_store_from_backup(self) -> None:
@@ -330,6 +333,32 @@ class LoadedStoreBackupClient(OpalClient):
             raise UpdateDroppedError(msg)
         return working.result()
 
+    def _count_the_fetches_under_way(self) -> None:
+        """Count the fetches of the whole policy and of the base data, whoever asked for them.
+
+        OPAL takes a request for the policy off its queue before it fetches the policy, and a data
+        update is a task only once the list of the data sources came.
+        """
+        self._fetches_under_way = Counter[str]()
+        if self.policy_updater is not None:
+            policy = self.policy_updater
+            policy.update_policy = self._counted("policy", policy.update_policy)
+        if self.data_updater is not None:
+            data = self.data_updater
+            data.get_base_policy_data = self._counted("data", data.get_base_policy_data)
+
+    def _counted[**P, T](
+        self, fetch: str, call: Callable[P, Awaitable[T]]
+    ) -> Callable[P, CoroutineType[Any, Any, T]]:
+        async def counted(*args: P.args, **kwargs: P.kwargs) -> T:
+            self._fetches_under_way[fetch] += 1
+            try:
+                return await call(*args, **kwargs)
+            finally:
+                self._fetches_under_way[fetch] -= 1
+
+        return counted
+
     def _apply_updates_after_the_reload(self) -> None:
         """Keep one order for each OPA process: its reload, and then the updates, as they came.
 
@@ -461,11 +490,15 @@ class LoadedStoreBackupClient(OpalClient):
         lacks_data = not self._has_the_base_data()
         if lacks_policy or lacks_data:
             logger.info("OPA still lacks a policy or data from the OPAL server. Asking again.")
-        if policy is not None and lacks_policy and policy._policy_update_queue.empty():  # noqa: SLF001
-            await policy.trigger_update_policy(force_full_update=True)
-        if data is not None and lacks_data and not data._tasks._tasks:  # noqa: SLF001
-            with suppress(Exception):  # OPAL logs it
-                await data.get_base_policy_data(data_fetch_reason="repeated sync")
+        if policy is not None and lacks_policy:
+            asked = not policy._policy_update_queue.empty()  # noqa: SLF001
+            if not asked and not self._fetches_under_way["policy"]:
+                await policy.trigger_update_policy(force_full_update=True)
+        if data is not None and lacks_data:
+            updating = bool(data._tasks._tasks)  # noqa: SLF001
+            if not updating and not self._fetches_under_way["data"]:
+                with suppress(Exception):  # OPAL logs it
+                    await data.get_base_policy_data(data_fetch_reason="repeated sync")
         return lacks_policy or lacks_data
 
     @override

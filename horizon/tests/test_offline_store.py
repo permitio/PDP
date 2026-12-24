@@ -1339,10 +1339,19 @@ class Updaters:
         self._policy_update_queue = asyncio.Queue[object]()
         self._tasks = SimpleNamespace(_tasks=set())
         self.policy_requests: list[bool] = []
+        self.policy_fetches = 0
         self.data_requests = 0
         self.asked = asyncio.Event()
+        # Set to hold the next fetch until the test lets it go on.
+        self.hold: asyncio.Event | None = None
         both: Any = self
         pdp.policy_updater = pdp.data_updater = both
+        pdp._count_the_fetches_under_way()  # noqa: SLF001 - as the PDP does with OPAL's updaters
+
+    async def _held(self) -> None:
+        hold, self.hold = self.hold, None
+        if hold is not None:
+            await hold.wait()
 
     def is_syncing(self, *, underway: bool) -> None:
         """Have a request for the policy and a data update that did not end yet, or neither."""
@@ -1352,16 +1361,25 @@ class Updaters:
             self._policy_update_queue.put_nowait("a request")
 
     async def trigger_update_policy(self, *, force_full_update: bool) -> None:
-        """Ask for the policy."""
+        """Ask for the policy, which is fetched at once."""
         self.policy_requests.append(force_full_update)
-        if len(self.policy_requests) >= self._answered_from:
+        await self.update_policy(None, force_full_update)
+
+    async def update_policy(self, directories: object, force_full_update: bool) -> None:  # noqa: FBT001 - OPAL's signature
+        """Fetch the policy, as OPAL does once it took a request off its queue."""
+        assert directories is None
+        assert force_full_update
+        self.policy_fetches += 1
+        await self._held()
+        if self.policy_fetches >= self._answered_from:
             await self._pdp.sync_policy(NEW_POLICIES)
 
     async def get_base_policy_data(self, *, data_fetch_reason: str) -> None:
-        """Ask for the data."""
+        """Ask for the data: first for the list of the data sources, and then for their data."""
         assert data_fetch_reason
         self.data_requests += 1
         self.asked.set()
+        await self._held()
         if self.data_requests < self._answered_from:
             raise ConnectionError
         await self._pdp.sync_data(NEW_DATA)
@@ -1428,6 +1446,31 @@ async def test_a_sync_that_is_under_way_is_not_asked_for_again(
     await ordered.repeated_sync()
     assert server.policy_requests == [True]
     assert server.data_requests == 1
+
+
+@pytest.mark.parametrize("fetch", ["policy", "data"])
+async def test_a_fetch_that_is_under_way_is_not_asked_for_again(
+    ordered: OrderedPDP, backup: Path, waits: list[float], fetch: str
+) -> None:
+    """Also once OPAL took the request off its queue, or while it waits for the data sources."""
+    _write(backup)
+    server = Updaters(ordered, answered_from=1)
+    server.hold = asyncio.Event()
+    held = server.hold
+    if fetch == "policy":
+        first = asyncio.create_task(server.update_policy(None, force_full_update=True))
+    else:
+        first = asyncio.create_task(server.get_base_policy_data(data_fetch_reason="initial load"))
+    await ordered.load_store_from_backup()
+    await _until(lambda: len(waits) > 3)
+
+    assert server.policy_requests == ([] if fetch == "policy" else [True])
+    assert server.data_requests == 1
+    held.set()
+    await first
+    await ordered.repeated_sync()
+    assert ordered.opa_policies == NEW_POLICIES
+    assert server.policy_fetches == 1
 
 
 @pytest.mark.parametrize("stopped", ["connection", "pdp"])
