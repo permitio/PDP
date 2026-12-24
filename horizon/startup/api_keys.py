@@ -3,7 +3,7 @@ from typing import Any, cast
 
 import requests
 from opal_common.logger import logger
-from tenacity import retry, retry_if_exception, stop, wait
+from tenacity import RetryCallState, retry, retry_if_exception, stop, wait
 
 from horizon.config import MOCK_API_KEY, ApiKeyLevel, sidecar_config
 from horizon.startup.atomic_file import write_owner_only_file_atomically
@@ -24,8 +24,26 @@ def _is_worth_retrying(error: BaseException) -> bool:
     return isinstance(error, Exception) and not isinstance(error, NoRetryError)
 
 
+def _log_the_failed_attempt(state: RetryCallState) -> None:
+    """Log why an attempt failed, before the next one, as the config fetch does for each attempt.
+
+    The cause then shows also when the process is restarted before the last attempt ends. The
+    error names the URL and the status, never the answer's body.
+    """
+    error = state.outcome.exception() if state.outcome is not None else None
+    logger.warning(
+        "API key request attempt {attempt} failed ({error_type}: {error}). "
+        "Retrying in {seconds:.1f}s.",
+        attempt=state.attempt_number,
+        error_type=type(error).__name__,
+        error=error,
+        seconds=state.upcoming_sleep,
+    )
+
+
 DEFAULT_RETRY_CONFIG: dict[str, Any] = {
     "retry": retry_if_exception(_is_worth_retrying),
+    "before_sleep": _log_the_failed_attempt,
     "wait": wait.wait_random_exponential(max=10),
     "stop": stop.stop_after_attempt(10),
     "reraise": True,

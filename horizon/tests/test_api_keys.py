@@ -310,6 +310,13 @@ def test_an_error_answer_exits_the_worker_and_only_a_passing_one_is_retried(
     assert control_plane.requests == [(env_key_url, "org-key")] * attempts
     assert any(f"{env_key_url} returned HTTP {status_code}" in line for line in logged)
     assert not [line for line in logged if "the-error-body" in line]
+    # Each attempt that is followed by another one is logged with its cause, before that one.
+    retried = [line.rstrip() for line in logged if line.startswith("API key request attempt")]
+    assert retried == [
+        f"API key request attempt {attempt} failed (ControlPlaneResponseError: GET {env_key_url} "
+        f"returned HTTP {status_code} {HTTPStatus(status_code).phrase}). Retrying in 0.0s."
+        for attempt in range(1, attempts)
+    ]
 
 
 def test_an_error_answer_for_the_scope_is_not_taken_for_the_scope(keys, control_plane, logged):
