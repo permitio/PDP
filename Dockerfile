@@ -401,9 +401,8 @@ COPY kong_routes.json /config/kong_routes.json
 #
 # check_aiofiles_override.py and check_trust_store.py are bind-mounted, so they never ship,
 # and run after the install: the first fails the build if opal-client leaves the version it
-# expects or the real backup_store() stops working here, the second if certifi's bundle or the
-# system trust store (from the apk layer above) still trusts the compromised eMudhra roots
-# (PER-17672).
+# expects, the second if certifi's bundle or the system trust store (from the apk layer above)
+# still trusts the compromised eMudhra roots (PER-17672).
 #
 # uv leaves an empty /tmp/uv-<hash>.lock (its lock on the environment it installs into) that
 # would otherwise ship. ddtrace, which opal_client imports, touches an empty file named with 16
@@ -448,6 +447,26 @@ USER permit
 
 # Copy the application code
 COPY ./horizon /app/horizon
+
+# The build fails unless the code that ships can write the offline backup into its directory, as
+# `permit` and as a user ID that a cluster assigns, in group 0 (PER-21520). check_offline_backup.py
+# is bind-mounted, so it never ships, and it deletes what it writes. -B keeps bytecode out of
+# /app/horizon, -P keeps /tmp off the import path, and TMPDIR takes what an import leaves; each
+# step then fails if anything else is left in /tmp, as the dependency layer does (PER-17255).
+RUN --mount=type=bind,source=check_offline_backup.py,target=/tmp/check_offline_backup.py \
+    checks_tmp="$(mktemp -d)" && \
+    TMPDIR="$checks_tmp" PYTHONPATH=/app python -B -P /tmp/check_offline_backup.py /app/backup && \
+    rm -r "$checks_tmp" && \
+    left="$(find /tmp -mindepth 1 -maxdepth 1 ! -name check_offline_backup.py)" && \
+    { [ -z "$left" ] || { echo "the backup check left files in /tmp: $left" >&2; exit 1; }; }
+USER 1000680000:0
+RUN --mount=type=bind,source=check_offline_backup.py,target=/tmp/check_offline_backup.py \
+    checks_tmp="$(mktemp -d)" && \
+    TMPDIR="$checks_tmp" PYTHONPATH=/app python -B -P /tmp/check_offline_backup.py /app/backup && \
+    rm -r "$checks_tmp" && \
+    left="$(find /tmp -mindepth 1 -maxdepth 1 ! -name check_offline_backup.py)" && \
+    { [ -z "$left" ] || { echo "the backup check left files in /tmp: $left" >&2; exit 1; }; }
+USER permit
 
 # Version file for the application
 COPY ./permit_pdp_version /app/permit_pdp_version

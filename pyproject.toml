@@ -150,7 +150,8 @@ exclude-newer-package = { "urllib3" = "2026-12-15T07:00:00Z", "starlette" = "202
 # updating the backup. 24.1.0 is the first release tested on 3.13 (23.2.0, the first with the
 # fix, is yanked). Exit: drop this, check_opal_client_pin() in check_aiofiles_override.py and the
 # note at the opal-client pin once an opal-client admits aiofiles>=24.1.0. PER-16234,
-# permitio/PDP#340.
+# permitio/PDP#340. The PDP now writes its offline backup itself, so OPAL's backup_store() no
+# longer runs; whether anything else still needs this is PER-22169.
 override-dependencies = [
     "aiofiles==25.1.0",
 ]
@@ -332,7 +333,6 @@ ignore = [
 ]
 "horizon/tests/test_local_api.py" = ["ANN204", "D101", "D103", "SLF001"]  # PER-20489
 "horizon/tests/test_mapping_rules_utils.py" = ["ANN201", "D103", "D205"]  # PER-20489
-"horizon/tests/test_offline_backup.py" = ["ANN001", "D103", "SLF001"]  # PER-20489
 "horizon/tests/test_opa_config.py" = [  # PER-20489
     "ANN001", "ANN201", "D101", "D102", "D103", "SLF001",
 ]
