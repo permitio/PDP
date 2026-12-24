@@ -1731,8 +1731,8 @@ def test_warn_days_counts_cargo_ignores_too(tmp_path: Path) -> None:
     )
 
 
-def test_json_lists_every_waiver_and_those_expiring_soon(tmp_path: Path) -> None:
-    """`--json` writes each waiver, and the ones inside the window with their days left."""
+def test_json_lists_every_accepted_waiver_with_the_first_to_expire_first(tmp_path: Path) -> None:
+    """`--json` writes each accepted waiver with its reason and its expiry date."""
     root = _waiver_tree(tmp_path, expires="2030-01-01")
     _cargo_audit(root, ['"RUSTSEC-2026-0001",  # needs feature x; expires 2026-10-20'])
     out = tmp_path / "waivers.json"
@@ -1741,32 +1741,21 @@ def test_json_lists_every_waiver_and_those_expiring_soon(tmp_path: Path) -> None
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(out.read_text(encoding="utf-8")) == {
-        "waivers": [
+        "entries": [
             {
                 "id": "RUSTSEC-2026-0001",
-                "where": ".cargo/audit.toml",
-                "expires": "2026-10-20",
-                "accepted": True,
+                "file": ".cargo/audit.toml",
+                "until": "2026-10-20",
                 "reason": "needs feature x",
             },
             {
                 "id": "CVE-2026-1",
-                "where": ".trivyignore.yaml",
-                "expires": "2030-01-01",
-                "accepted": True,
+                "file": ".trivyignore.yaml",
+                "until": "2030-01-01",
                 "reason": "not reachable",
             },
         ],
-        "errors": [],
-        "expiring": [
-            {
-                "id": "RUSTSEC-2026-0001",
-                "where": ".cargo/audit.toml",
-                "expires": "2026-10-20",
-                "days": 19,
-            }
-        ],
-        "warn_days": 30,
+        "problems": [],
     }
 
 
@@ -1777,12 +1766,10 @@ def test_json_carries_the_problems_and_still_exits_zero(tmp_path: Path) -> None:
     result = _run_parity("--root", str(root), "--today", "2026-10-01", "--json", str(out))
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(out.read_text(encoding="utf-8"))
-    [error] = report["errors"]
-    assert "CVE-2026-1" in error
-    [waiver] = report["waivers"]
-    assert (waiver["accepted"], waiver["reason"]) == (False, "not reachable")
-    assert report["expiring"] == []
-    assert report["warn_days"] == 0
+    [problem] = report["problems"]
+    assert list(problem) == ["text"]
+    assert "CVE-2026-1" in problem["text"]
+    assert report["entries"] == []
 
 
 def test_json_accepts_only_the_waivers_no_problem_is_about(tmp_path: Path) -> None:
@@ -1815,26 +1802,17 @@ def test_json_accepts_only_the_waivers_no_problem_is_about(tmp_path: Path) -> No
     result = _run_parity("--root", str(tmp_path), "--today", "2026-10-01", "--json", str(out))
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(out.read_text(encoding="utf-8"))
-    accepted = {waiver["id"]: waiver["accepted"] for waiver in report["waivers"]}
-    assert accepted == {
-        "CVE-2026-1": True,
-        "CVE-2026-2": False,
-        "CVE-2026-3": False,
-        "CVE-2026-4": False,
-        "CVE-2026-5": False,
-        "CVE-2026-6": False,
-        "CVE-2026-7": False,
-        "CVE-2026-8": False,
-        "RUSTSEC-2026-0001": True,
-        "RUSTSEC-2026-0002": False,
+    assert {entry["id"]: entry["reason"] for entry in report["entries"]} == {
+        "CVE-2026-1": "not reachable",
+        "RUSTSEC-2026-0001": "needs feature x",
     }
+    problems = [problem["text"] for problem in report["problems"]]
+    assert len(problems) == 9
+    refused = [entry["id"] for entry in entries[1:]] + ["RUSTSEC-2026-0002"]
+    assert all(any(waived in problem for problem in problems) for waived in refused)
     # The VEX-only id and the GHSA only `allow-ghsas` allows are problems about no waiver.
-    assert len(report["errors"]) == 9
-    assert any(error.startswith(vex_only) for error in report["errors"])
-    assert any(error.startswith(allowed_only) for error in report["errors"])
-    reasons = {waiver["id"]: waiver["reason"] for waiver in report["waivers"]}
-    assert (reasons["CVE-2026-1"], reasons["CVE-2026-2"]) == ("not reachable", "")
-    assert reasons["RUSTSEC-2026-0001"] == "needs feature x"
+    assert any(problem.startswith(vex_only) for problem in problems)
+    assert any(problem.startswith(allowed_only) for problem in problems)
 
 
 def test_parity_break_names_the_cve_and_the_file_to_fix():
@@ -2873,16 +2851,13 @@ def test_docker_scout_checks_the_image_contents_whatever_the_scanners_say() -> N
     assert step["if"] == "${{ !cancelled() }}"
     assert scout["outputs"]["image_contents"] == f"${{{{ steps.{step['id']}.outcome }}}}"
     [post] = [step for step in jobs["notify-gate-failure"]["steps"] if step.get("id") == "post"]
-    assert post["env"]["IMAGE_CONTENTS"] == "${{ needs.docker-scout.outputs.image_contents }}"
     # The report's counts reach the alert with whether the report was read at all.
-    for name, output in {
-        "SCOUT_PARSE_OK": "parse_ok",
-        "SCOUT_CRITICAL": "critical",
-        "SCOUT_HIGH": "high",
-        "SCOUT_TOTAL": "total",
-    }.items():
-        assert post["env"][name] == f"${{{{ needs.docker-scout.outputs.{output} }}}}"
-        assert output in scout["outputs"]
+    [scan, contents] = json.loads(post["with"]["config"])["parts"]
+    assert contents["result"] == "{needs.docker-scout.outputs.image_contents}"
+    given = [scan["result"], *(count["count"] for count in scan["counts"])]
+    outputs = ("parse_ok", "critical", "high", "total")
+    assert given == [f"{{needs.docker-scout.outputs.{output}}}" for output in outputs]
+    assert set(outputs) <= set(scout["outputs"])
 
 
 def _workflow_jobs(workflow: str) -> dict[str, Any]:

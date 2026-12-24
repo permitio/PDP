@@ -609,9 +609,7 @@ jobs:
   # The release's outcome, to the R&D channel (PERMITIO_RND_SLACK_WEBHOOK_URL), once every other
   # job has ended: the announcement when the image is published and its attestations verified
   # (a stable release adds the reminder to bump charts/pdp's appVersion), or the alert that
-  # names every job that stopped and what that means for the release
-  # (.github/scripts/release-slack.ts). Every step runs whatever ended before it, and the last
-  # one posts that the run failed when the message did not go out.
+  # names every job that stopped and what that means for the release.
   notify:
     name: Notify Slack
     needs:
@@ -624,119 +622,56 @@ jobs:
     if: ${{ always() && github.event_name == 'release' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
+    permissions: {}
     steps:
-      - name: Checkout code
-        if: ${{ always() }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node
-        if: ${{ always() }}
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-
-      # A post Slack rejects fails the job, and so does a missing PERMITIO_RND_SLACK_WEBHOOK_URL
-      # on permitio/PDP. A fork without it posts nothing and logs a notice.
       - name: Post the release's outcome to Slack
         id: post
         if: ${{ always() }}
+        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d # v1.0.0
         env:
-          CHECK_RESULT: ${{ needs.check-release.result }}
-          TESTS_RESULT: ${{ needs.pdp-tests.result }}
-          BUILD_RESULT: ${{ needs.build-pdp-release.result }}
-          SCAN_RESULT: ${{ needs.scan-pdp-release.result }}
-          PUBLISH_RESULT: ${{ needs.publish-pdp-release.result }}
-          VERIFY_RESULT: ${{ needs.verify-pdp-release.result }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          RELEASE_NAME: ${{ github.event.release.name }}
-          RELEASE_URL: ${{ github.event.release.html_url }}
-          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
-          INDEX_DIGEST: ${{ needs.publish-pdp-release.outputs.index_digest }}
-          PERMITIO_RND_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
-        run: node .github/scripts/release-slack.ts
+          # check-release proves that the commit is on main. Until then the last line names the tag.
+          BRANCH: ${{ needs.check-release.result == 'success' && 'main' || '' }}
+        with:
+          webhook-url: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          message: release
+          needs: ${{ toJSON(needs) }}
+          config: |
+            {
+              "name": "permitio/pdp-v2",
+              "registry": "Docker Hub",
+              "tag-pattern": "v?[0-9]+[.][0-9]+[.][0-9]+(-(rc|beta)[.]?[0-9]+)?",
+              "branch": "{env.BRANCH}",
+              "digest": "{needs.publish-pdp-release.outputs.index_digest}",
+              "publish-job": "publish-pdp-release",
+              "fields": [
+                { "title": "Docker Hub", "text": "[permitio/pdp-v2:{release.tag}](https://hub.docker.com/r/permitio/pdp-v2/tags?name={release.tag})" }
+              ],
+              "when-released": {
+                "stable": "`latest` now points to it.\n*Next*: bump `charts/pdp` appVersion to `{release.tag}` in a PR.",
+                "pre-release": "`latest` did not move."
+              },
+              "jobs": [
+                { "job": "check-release", "when-failed": "The tag is not semver, its pre-release flag does not match its -rc or -beta suffix, or its commit is not on main. Nothing was built or published." },
+                { "job": "pdp-tests", "when-failed": "The release tests did not pass. Nothing was built or published." },
+                { "job": "build-pdp-release", "when-failed": "The image did not build. Nothing was scanned or published." },
+                { "job": "scan-pdp-release", "when-failed": "The pre-publish scan did not pass. Nothing reached Docker Hub. The run says which platform failed and why." },
+                { "job": "publish-pdp-release", "when-failed": "The image passed its scan, but the push to Docker Hub did not finish. Check the OIDC exchange under Docker Home, OIDC connections, Failures." },
+                { "job": "verify-pdp-release", "when-failed": "The image was pushed, but its attestations did not verify against Docker Hub." }
+              ]
+            }
 
-      # The post above did not succeed: the checkout or Node failed, the script could not
-      # build or post the message, or the run was cancelled. This posts that the run failed,
-      # with its link, from this step alone, so it needs nothing the checkout brings. Its bash
-      # is the same as the last step of scheduled-security-scan.yml's notify job
-      # (horizon/tests checks that, and runs it, and run-failed-step.test.ts checks what it
-      # posts with validatePayload). It adds how the publish job ended, in words, as ended()
-      # in slack.ts says it.
-      - name: Post that the run failed
-        if: ${{ always() && steps.post.outcome != 'success' }}
+      # The action did not start, so nothing was posted: see the last step of
+      # scheduled-security-scan.yml.
+      - name: Post that the message was not posted
+        if: ${{ always() && steps.post.outputs.outcome == '' }}
         env:
           WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
-          SECRET_NAME: PERMITIO_RND_SLACK_WEBHOOK_URL
-          TITLE: ":x: Release alert: the release workflow failed"
-          DETAIL: >-
-            The release workflow for ${{ github.event.release.tag_name }} could not post its
-            result.
-          RESULT_OF: The publish-pdp-release job
-          RESULT: ${{ needs.publish-pdp-release.result }}
+          TEXT: >-
+            :x: Release alert: the release workflow of ${{ github.repository }} could not post its
+            result. The publish-pdp-release job ended with ${{ needs.publish-pdp-release.result }}.
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -euo pipefail
-          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          webhook=""
-          read -r webhook <<<"${WEBHOOK}" || true
-          not_set="${SECRET_NAME} is not set, so Slack was not told that this run failed."
-          if [[ -z ${webhook} ]]; then
-            if [[ ${GITHUB_REPOSITORY} == "permitio/PDP" && ${GITHUB_EVENT_NAME} != pull_request* ]]; then
-              echo "::error title=Slack not configured::${not_set}"
-              exit 1
-            fi
-            echo "::notice title=Slack not configured::${not_set}"
-            exit 0
-          fi
-          if [[ ! ${webhook} =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
-            echo "::error title=Slack post failed::${SECRET_NAME} is not an https://hooks.slack.com/services/ URL."
-            exit 1
-          fi
-          payload="${RUNNER_TEMP}/slack-run-failed.json"
-          detail=${DETAIL}
-          # RESULT_OF names a job whose result, RESULT, the message gives in words.
-          if [[ -n ${RESULT_OF:-} ]]; then
-            case ${RESULT:-} in
-              success) ended="passed" ;;
-              failure) ended="failed" ;;
-              cancelled) ended="was cancelled" ;;
-              skipped) ended="did not run" ;;
-              *) ended="has no result" ;;
-            esac
-            detail="${detail} ${RESULT_OF} ${ended}."
-          fi
-          # DETAIL can hold a tag or a branch name. As escapeMrkdwn in slack.ts does, it is
-          # kept on one line, and can neither ping, link nor format itself. It is cut after
-          # escaping, to 1400 characters, so it fits in Slack's 3000 even when each
-          # character is an emoji, which counts as two.
-          jq -n --arg title "${TITLE}" --arg detail "${detail}" --arg run "${run_url}" '
-            def inert:
-              gsub("[\t\n\r\u000b\u000c]+"; " ") | gsub("[[:cntrl:]]|\\p{Cf}"; "")
-              | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
-              | gsub("@(?<m>channel|here|everyone)"; "@" + ([8203] | implode) + .m; "i")
-              | gsub("`"; [8217] | implode) | gsub("\\*"; [8727] | implode)
-              | gsub("_"; [65343] | implode) | gsub("~"; [65374] | implode);
-            def fit:
-              if length > 1400 then (.[:1399] | sub("&[a-z]*$"; "")) + ([8230] | implode)
-              else . end;
-            {
-              text: $title,
-              blocks: [
-                {type: "header", text: {type: "plain_text", text: $title, emoji: true}},
-                {type: "section", text: {type: "mrkdwn", text: ($detail | inert | fit)}},
-                {type: "context", elements: [{type: "mrkdwn", text: "<\($run)|View the run>"}]}
-              ],
-              unfurl_links: false,
-              unfurl_media: false
-            }' >"${payload}"
-          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
-            --header 'Content-Type: application/json' --data-binary "@${payload}" \
-            "${webhook}" >/dev/null; then
-            echo "::error title=Slack post failed::Slack did not take the message that this run failed. Check the ${SECRET_NAME} secret."
-            exit 1
-          fi
-          echo "Posted that the run failed to Slack."
+          jq -n --arg text "$TEXT <$RUN|View the run>" '{text: $text}' |
+            curl --fail --silent --show-error --proto '=https' --max-time 10 --retry 2 \
+              --header 'Content-Type: application/json' --data-binary @- \
+              --config <(printf 'url = "%s"\n' "$WEBHOOK") >/dev/null

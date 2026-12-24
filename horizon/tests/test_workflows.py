@@ -80,13 +80,6 @@ ALWAYS = {
     ),
 }
 
-# Each gate alert on main and the alert it posts with gate-alert-slack.ts (GATE_ALERT).
-GATE_ALERTS = {
-    ("tests.yml", "notify-gate-failure"): "image-gate",
-    ("tests.yml", "notify-ci-failure"): "ci",
-    ("workflow-hardening.yml", "notify-hardening-failure"): "workflow-hardening",
-}
-
 # Every write permission a job holds. Workflows default to read-only; a new grant goes here.
 WRITE_GRANTS = {
     ("api_reference.yml", "publish", "contents"),
@@ -220,19 +213,6 @@ def test_write_permissions_are_the_known_ones() -> None:
     assert shorthand == []
     assert sorted(granted - WRITE_GRANTS) == [], "new write grants: add them to WRITE_GRANTS"
     assert sorted(WRITE_GRANTS - granted) == [], "grants no longer held: remove them"
-
-
-@pytest.mark.parametrize(("name", "job_id"), sorted(GATE_ALERTS))
-def test_every_gate_alert_reads_only_the_repository_and_names_its_alert(
-    name: str, job_id: str
-) -> None:
-    """A gate alert checks out gate-alert-slack.ts and posts the gates it needs; nothing more."""
-    job = _jobs(name)[job_id]
-    assert job["permissions"] == {"contents": "read"}
-    [post] = [step for step in _steps(job) if step.get("id") == "post"]
-    assert post["run"] == "node .github/scripts/gate-alert-slack.ts"
-    assert post["env"]["GATE_ALERT"] == GATE_ALERTS[(name, job_id)]
-    assert post["env"]["GATES"] == "${{ toJSON(needs) }}"
 
 
 def test_every_qemu_setup_pins_its_binfmt_image_by_digest() -> None:

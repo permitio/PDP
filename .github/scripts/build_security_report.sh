@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Summarise the scheduled security scan's scanner reports under reports/ as JSON, with
-# format_security_report.py, for security-slack.ts to word. Fails only when the formatter
-# does: a missing scanner report is an incomplete source in the summary, not an error here.
+# Write what the scheduled security scan's scanner reports under reports/ found, one file per
+# report, with format_security_report.py, for the scan's Slack message. Fails only when the
+# formatter does: a missing scanner report is an incomplete file, not an error here.
 #
 # Inputs (environment): MATRIX (the resolve-tags job's `{"include": [{"tag": ...}]}`, empty
-# when that job failed), SUMMARY_FILE (where to write the summary).
+# when that job failed), FINDINGS_DIR (where to write the files).
 set -euo pipefail
 
 args=()
@@ -23,4 +23,4 @@ uv run --no-project --with pyyaml==6.0.3 \
   --pip-audit "test_offline_mode/requirements.txt=reports/pip-audit-offline-mode.json" \
   --cargo reports/cargo-audit.json \
   --dependabot reports/dependabot-alerts.json \
-  --json "${SUMMARY_FILE:?SUMMARY_FILE names the summary file to write}"
+  --findings-dir "${FINDINGS_DIR:?FINDINGS_DIR names the directory to write}"

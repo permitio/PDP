@@ -6,8 +6,7 @@
 set -euo pipefail
 
 gates=(changes pre-commit gitleaks pytests build-pdp-image pdp-tester pdp-tester-key-modes
-  docker-scout dependency-review python-audit rust-ci cargo-audit cargo-deny slack-scripts-test
-  helm_test)
+  docker-scout dependency-review python-audit rust-ci cargo-audit cargo-deny helm_test)
 unchecked=$(jq -r 'keys - $ARGS.positional | join(" ")' --args "${gates[@]}" <<<"$NEEDS")
 if [ -n "$unchecked" ]; then
   echo "::error::CI needs '$unchecked' but does not check it. Add it to gates."
