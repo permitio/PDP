@@ -43,8 +43,12 @@ spec:
       {{- end }}
       {{- $podSecurityContext := .Values.pdp.podSecurityContext }}
       {{- if and $persistence.enabled (not .Values.openshift.enabled) }}
-      {{- /* 1001 is the image's group, which must be able to write to the mounted volume. */}}
-      {{- $podSecurityContext = merge (dict) ($podSecurityContext | default dict) (dict "fsGroup" 1001) }}
+      {{- $podSecurityContext = $podSecurityContext | default dict }}
+      {{- /* 1001 is the image's group, which must be able to write to the mounted volume. Not
+      merge's own default: merge takes a fsGroup of 0 for an empty value, and 0 is a valid group. */}}
+      {{- if not (hasKey $podSecurityContext "fsGroup") }}
+      {{- $podSecurityContext = merge (dict "fsGroup" 1001) $podSecurityContext }}
+      {{- end }}
       {{- end }}
       {{- if $podSecurityContext }}
       securityContext:

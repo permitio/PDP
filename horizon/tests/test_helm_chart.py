@@ -710,6 +710,8 @@ def test_an_existing_claim_is_used_instead_of_a_new_one(tmp_path: Path) -> None:
         pytest.param(
             {"pdp": {"podSecurityContext": {"fsGroup": 2000}}}, {"fsGroup": 2000}, id="values-win"
         ),
+        # Group 0, which the image supports. Sprig's merge would take 0 for an empty value.
+        pytest.param({"pdp": {"podSecurityContext": {"fsGroup": 0}}}, {"fsGroup": 0}, id="group-0"),
         # The SCC assigns fsGroup there, and refuses one outside the namespace's range.
         pytest.param(OPENSHIFT, OPENSHIFT_POD_SECURITY_CONTEXT, id="openshift"),
     ],

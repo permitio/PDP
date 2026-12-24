@@ -246,8 +246,9 @@ offlineMode:
   # release with the same name takes it over again: for another one, set existingClaim to
   # permitio-pdp-offline-backup.
   # The chart sets the pod's fsGroup to 1001, the image's group, so that the PDP can write to the
-  # volume. A fsGroup in pdp.podSecurityContext wins, and on OpenShift the SCC assigns it. Some
-  # storage ignores fsGroup (NFS, for example) and must let UID 1000 or GID 1001 write by itself.
+  # volume. A fsGroup in pdp.podSecurityContext wins, 0 included, and on OpenShift the SCC assigns
+  # it. Some storage ignores fsGroup (NFS, for example) and must let UID 1000 or GID 1001 write by
+  # itself.
   # A PDP that cannot write its backup logs an error and runs on without one.
 
 podDisruptionBudget:
