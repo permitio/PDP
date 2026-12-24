@@ -203,7 +203,7 @@ def startup(
     monkeypatch.setattr(api_keys, "_env_api_key", FAKE_ENV_API_KEY)
     monkeypatch.setattr(PersistentStateHandler, "_instance", None)
     monkeypatch.setattr("horizon.startup.remote_config._remote_config", remote_config)
-    monkeypatch.setattr(pdp, "OpalClient", stop_before_opal)
+    monkeypatch.setattr(pdp, "LoadedStoreBackupClient", stop_before_opal)
     # Another test's OpalClient may have installed OPAL's record patcher, which masks some
     # credentials for every sink. At startup the PDP logs before OPAL configures logging.
     logger.configure(patcher=lambda _record: None)

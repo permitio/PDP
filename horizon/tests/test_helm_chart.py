@@ -126,6 +126,16 @@ OPTIONAL_FIELDS = [
     ("securityContext", "container", "securityContext", SECURITY_CONTEXT),
     ("lifecycle", "container", "lifecycle", {"preStop": {"exec": {"command": ["sleep", "15"]}}}),
 ]
+OFFLINE = {"offlineMode": {"enabled": True}}
+PERSISTENCE = {"offlineMode": {"enabled": True, "persistence": {"enabled": True}}}
+SHARED_PERSISTENCE = {
+    "offlineMode": {
+        "enabled": True,
+        "persistence": {"enabled": True, "accessModes": ["ReadWriteMany"]},
+    }
+}
+THRESHOLD = "PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD"
+BACKUP_CLAIM = "permitio-pdp-offline-backup"
 EVERY_OPTIONAL_VALUE = {
     **SCHEDULING,
     "probes": PROBES,
@@ -202,6 +212,9 @@ def _pdp_env(docs: list[dict[str, Any]], *names: str) -> list[dict[str, Any]]:
             },
             id="every-optional-value-openshift",
         ),
+        pytest.param(OFFLINE, id="offline-mode"),
+        pytest.param(PERSISTENCE, id="offline-mode-persistence"),
+        pytest.param({**PERSISTENCE, **OPENSHIFT}, id="offline-mode-persistence-openshift"),
     ],
 )
 def test_chart_lints_clean(tmp_path, values):
@@ -489,3 +502,298 @@ def test_logs_forwarder_image_is_pinned_by_digest(tmp_path: Path) -> None:
     docs = _render(tmp_path, {"pdp": {"logs_forwarder": {"enabled": True}}})
     image = _container(docs, "fluentbit")["image"]
     assert re.fullmatch(r"fluent/fluent-bit:[\w.]+@sha256:[0-9a-f]{64}", image), image
+
+
+# -------------------------------------------------------------------------------- offline mode
+
+
+def _offline_volume(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    """The pod's backup volume, without its name. The PDP must mount it where it writes."""
+    [volume] = [v for v in _pod_spec(docs)["volumes"] if v["name"] == "offline-backup"]
+    mounts = _pdp_container(docs)["volumeMounts"]
+    assert {"name": "offline-backup", "mountPath": "/app/backup"} in mounts
+    return {key: value for key, value in volume.items() if key != "name"}
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param(None, id="defaults"),
+        # What `helm upgrade --reuse-values` passes from a release made before the setting.
+        pytest.param({"offlineMode": None}, id="null"),
+        pytest.param({"offlineMode": {"enabled": True, "persistence": None}}, id="null-section"),
+    ],
+)
+def test_nothing_is_persisted_unless_asked(tmp_path: Path, values: dict[str, Any] | None) -> None:
+    """No claim, no fsGroup and no rollout strategy render without persistence."""
+    docs = _render(tmp_path, values)
+    [deployment] = _of_kind(docs, "Deployment")
+    assert not _of_kind(docs, "PersistentVolumeClaim")
+    assert "strategy" not in deployment["spec"]
+    assert "securityContext" not in _pod_spec(docs)
+
+
+def test_offline_mode_is_off_by_default(tmp_path: Path) -> None:
+    """The default render sets no offline mode variable and mounts no backup volume."""
+    docs = _render(tmp_path)
+    assert not _pdp_env(docs, "PDP_ENABLE_OFFLINE_MODE")
+    assert not _pod_spec(docs)["volumes"]
+    assert not _pdp_container(docs)["volumeMounts"]
+
+
+@pytest.mark.parametrize(
+    ("probes", "expected"),
+    [
+        pytest.param(
+            None,
+            {
+                "httpGet": {"path": "/health", "port": 7000},
+                "periodSeconds": 5,
+                "failureThreshold": 36,
+            },
+            id="default",
+        ),
+        pytest.param({"startup": PROBES["startup"]}, PROBES["startup"], id="startup-in-values"),
+        # The default one could hold back, or fail, a probe that suits this PDP.
+        pytest.param({"liveness": PROBES["liveness"]}, None, id="liveness-in-values"),
+    ],
+)
+def test_offline_mode_gives_the_pdp_time_to_start_from_its_backup(
+    tmp_path: Path, probes: dict[str, Any] | None, expected: dict[str, Any] | None
+) -> None:
+    """The startup probe holds the default liveness probe back until the PDP is up."""
+    container = _pdp_container(_render(tmp_path, {**OFFLINE, "pdp": {"probes": probes}}))
+    assert container.get("startupProbe") == expected
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        pytest.param({}, None, id="off"),
+        pytest.param(OFFLINE, "36", id="on"),
+        pytest.param(
+            {"pdp": {"pdpEnvs": [{"name": THRESHOLD, "value": "60"}]}}, "60", id="off-own"
+        ),
+        pytest.param(
+            {**OFFLINE, "pdp": {"pdpEnvs": [{"name": "A", "value": "b"}]}}, "36", id="on-another"
+        ),
+        pytest.param(
+            {**OFFLINE, "pdp": {"pdpEnvs": [{"name": THRESHOLD, "value": 60}]}}, "60", id="on-own"
+        ),
+        pytest.param(
+            {**OFFLINE, "pdp": {"pdpEnvs": [{"name": THRESHOLD, "value": ""}]}}, "", id="on-empty"
+        ),
+    ],
+)
+def test_offline_mode_gives_the_backup_time_to_load(
+    tmp_path: Path, values: dict[str, Any], expected: str | None
+) -> None:
+    """The variable is set once: of two with the same name, the PDP would get the last."""
+    env = _pdp_env(_render(tmp_path, values), THRESHOLD)
+    assert env == ([] if expected is None else [{"name": THRESHOLD, "value": expected}])
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        pytest.param({}, DEFAULT_LIVENESS, id="off"),
+        pytest.param(OFFLINE, {**DEFAULT_LIVENESS, "failureThreshold": 18}, id="on"),
+        pytest.param(
+            {**OFFLINE, "pdp": {"probes": {"startup": PROBES["startup"]}}},
+            {**DEFAULT_LIVENESS, "failureThreshold": 18},
+            id="on-own-startup",
+        ),
+        pytest.param(
+            {**OFFLINE, "pdp": {"probes": {"liveness": PROBES["liveness"]}}},
+            PROBES["liveness"],
+            id="on-own-liveness",
+        ),
+    ],
+)
+def test_offline_mode_changes_only_the_default_liveness_probe(
+    tmp_path: Path, values: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    """A probe in the values stays as it is, and so does the default readiness probe."""
+    container = _pdp_container(_render(tmp_path, values))
+    assert container["livenessProbe"] == expected
+    assert container["readinessProbe"] == DEFAULT_READINESS
+
+
+def test_offline_mode_alone_keeps_the_backup_for_the_life_of_the_pod(tmp_path: Path) -> None:
+    """An emptyDir outlives a container restart, which the container's own file system does not."""
+    docs = _render(tmp_path, OFFLINE)
+    assert _pdp_env(docs, "PDP_ENABLE_OFFLINE_MODE") == [
+        {"name": "PDP_ENABLE_OFFLINE_MODE", "value": "true"}
+    ]
+    assert _offline_volume(docs) == {"emptyDir": {}}
+
+
+@pytest.mark.parametrize(
+    ("values", "volumes"),
+    [
+        pytest.param({}, ["offline-backup"], id="alone"),
+        pytest.param(
+            {"pdp": {"logs_forwarder": {"enabled": True}}},
+            ["fluent-bit-config", "logs", "offline-backup"],
+            id="logs-forwarder",
+        ),
+        pytest.param(OPENSHIFT, ["tmp-volume", "opa-volume", "offline-backup"], id="openshift"),
+    ],
+)
+def test_persistence_mounts_the_claim_beside_the_other_volumes(
+    tmp_path: Path, values: dict[str, Any], volumes: list[str]
+) -> None:
+    """The backup is in a claim the chart creates, of the default size and storage class."""
+    docs = _render(tmp_path, {**PERSISTENCE, **values})
+    [claim] = _of_kind(docs, "PersistentVolumeClaim")
+    assert claim["metadata"]["name"] == BACKUP_CLAIM
+    assert claim["spec"] == {
+        "accessModes": ["ReadWriteOnce"],
+        "resources": {"requests": {"storage": "1Gi"}},
+    }
+    assert _offline_volume(docs) == {"persistentVolumeClaim": {"claimName": BACKUP_CLAIM}}
+    assert [volume["name"] for volume in _pod_spec(docs)["volumes"]] == volumes
+
+
+def test_the_claim_takes_its_settings_from_values(tmp_path: Path) -> None:
+    """Storage class, size and access modes reach the claim."""
+    persistence = {
+        "enabled": True,
+        "storageClass": "shared",
+        "size": "5Gi",
+        "accessModes": ["ReadWriteMany"],
+    }
+    values = {"offlineMode": {"enabled": True, "persistence": persistence}}
+    [claim] = _of_kind(_render(tmp_path, values), "PersistentVolumeClaim")
+    assert claim["spec"] == {
+        "accessModes": ["ReadWriteMany"],
+        "storageClassName": "shared",
+        "resources": {"requests": {"storage": "5Gi"}},
+    }
+
+
+@pytest.mark.parametrize(
+    ("annotations", "expected"),
+    [
+        pytest.param(None, {"helm.sh/resource-policy": "keep"}, id="none"),
+        pytest.param(
+            {"team": "a"}, {"helm.sh/resource-policy": "keep", "team": "a"}, id="beside-the-values"
+        ),
+    ],
+)
+def test_helm_keeps_the_claim_with_the_backup(
+    tmp_path: Path, annotations: dict[str, str] | None, expected: dict[str, str]
+) -> None:
+    """An uninstalled release, or persistence turned off by mistake, does not cost the backup."""
+    docs = _render(tmp_path, {**PERSISTENCE, "annotations": annotations})
+    [claim] = _of_kind(docs, "PersistentVolumeClaim")
+    assert claim["metadata"]["annotations"] == expected
+
+
+def test_an_existing_claim_is_used_instead_of_a_new_one(tmp_path: Path) -> None:
+    """The chart then creates no claim."""
+    persistence = {"enabled": True, "existingClaim": "my-claim"}
+    docs = _render(tmp_path, {"offlineMode": {"enabled": True, "persistence": persistence}})
+    assert not _of_kind(docs, "PersistentVolumeClaim")
+    assert _offline_volume(docs) == {"persistentVolumeClaim": {"claimName": "my-claim"}}
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        pytest.param({}, {"fsGroup": 1001}, id="default"),
+        pytest.param(
+            {"pdp": {"podSecurityContext": POD_SECURITY_CONTEXT}},
+            {**POD_SECURITY_CONTEXT, "fsGroup": 1001},
+            id="beside-the-values",
+        ),
+        pytest.param(
+            {"pdp": {"podSecurityContext": {"fsGroup": 2000}}}, {"fsGroup": 2000}, id="values-win"
+        ),
+        # Group 0, which the image supports. Sprig's merge would take 0 for an empty value.
+        pytest.param({"pdp": {"podSecurityContext": {"fsGroup": 0}}}, {"fsGroup": 0}, id="group-0"),
+        # The SCC assigns fsGroup there, and refuses one outside the namespace's range.
+        pytest.param(OPENSHIFT, OPENSHIFT_POD_SECURITY_CONTEXT, id="openshift"),
+    ],
+)
+def test_the_image_group_can_write_to_the_claim(
+    tmp_path: Path, values: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    """The mount hides the image's own writable directory, so the pod needs an fsGroup."""
+    docs = _render(tmp_path, {**PERSISTENCE, **values})
+    assert _pod_spec(docs)["securityContext"] == expected
+
+
+def test_a_rollout_adds_no_pod_beside_the_one_that_holds_the_volume(tmp_path: Path) -> None:
+    """With the default surge pod, a rollout to another node waits for the volume forever."""
+    [deployment] = _of_kind(_render(tmp_path, PERSISTENCE), "Deployment")
+    assert deployment["spec"]["strategy"] == {
+        "type": "RollingUpdate",
+        "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1},
+    }
+
+
+def test_several_replicas_can_share_a_read_write_many_claim(tmp_path: Path) -> None:
+    """Such a claim needs no special rollout either."""
+    docs = _render(tmp_path, {**SHARED_PERSISTENCE, "pdp": {"replicas": 3}})
+    [deployment] = _of_kind(docs, "Deployment")
+    assert deployment["spec"]["replicas"] == 3
+    assert "strategy" not in deployment["spec"]
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        pytest.param(
+            {**PERSISTENCE, "pdp": {"replicas": 2}},
+            "offlineMode.persistence keeps one backup, and pdp.replicas is 2. Set pdp.replicas",
+            id="replicas-on-read-write-once",
+        ),
+        pytest.param(
+            {
+                "offlineMode": {
+                    "enabled": True,
+                    "persistence": {"enabled": True, "existingClaim": "my-claim"},
+                },
+                "pdp": {"replicas": 2},
+            },
+            "the access modes of an existing claim cannot be changed",
+            id="replicas-on-an-existing-claim",
+        ),
+        pytest.param(
+            {"offlineMode": {"persistence": {"enabled": True}}},
+            "offlineMode.persistence.enabled needs offlineMode.enabled",
+            id="persistence-without-offline-mode",
+        ),
+        pytest.param(
+            {"offlineMode": {"enabled": "false"}},
+            'offlineMode.enabled must be true or false, got the string "false"',
+            id="enabled-string",
+        ),
+        pytest.param(
+            {"offlineMode": {"enabled": True, "persistence": {"enabled": "false"}}},
+            'offlineMode.persistence.enabled must be true or false, got the string "false"',
+            id="persistence-string",
+        ),
+        pytest.param(
+            {**OFFLINE, "pdp": {"pdpEnvs": [{"name": "PDP_ENABLE_OFFLINE_MODE", "value": "true"}]}},
+            "pdp.pdpEnvs sets PDP_ENABLE_OFFLINE_MODE, which offlineMode.enabled takes care of",
+            id="env-set-twice",
+        ),
+        pytest.param(
+            {
+                **PERSISTENCE,
+                "pdp": {"pdpEnvs": [{"name": "PDP_OFFLINE_MODE_BACKUP_DIR", "value": "/data"}]},
+            },
+            "pdp.pdpEnvs sets PDP_OFFLINE_MODE_BACKUP_DIR, which offlineMode.enabled takes care of",
+            id="another-backup-directory",
+        ),
+    ],
+)
+def test_offline_settings_that_cannot_work_fail_to_render(
+    tmp_path: Path, values: dict[str, Any], message: str
+) -> None:
+    """The render says which setting to change."""
+    result = _helm_run(tmp_path, TEMPLATE, values)
+    assert result.returncode != 0
+    assert message in result.stderr

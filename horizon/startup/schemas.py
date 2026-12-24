@@ -1,9 +1,12 @@
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class RemoteConfig(BaseModel):
+    # An error names the field and what is wrong with it, never the value.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     opal_common: dict[str, Any] = Field(default_factory=dict)
     opal_client: dict[str, Any] = Field(default_factory=dict)
     pdp: dict[str, Any] = Field(default_factory=dict)

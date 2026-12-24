@@ -107,28 +107,30 @@ pdp:
   #       port: 7000
   #     initialDelaySeconds: 10
   #     periodSeconds: 10
+  #     failureThreshold: 18        # only with offlineMode.enabled (see there)
   #   readiness:
   #     httpGet:
   #       path: /healthy
   #       port: 7000
   #     initialDelaySeconds: 10
   #     periodSeconds: 10
-  # startup has no default and renders only when set. While a startup probe has not yet
-  # passed, Kubernetes runs neither of the other two.
+  # startup has no default and renders only when set, or with offlineMode.enabled (see there).
+  # While a startup probe has not yet passed, Kubernetes runs neither of the other two.
   # Both default probes call the PDP's full health check. It fails until the PDP has loaded its
   # policy and its data once, and after that whenever its policy engine or its API process does
-  # not answer, or answers too slowly. It does not fail when a later policy or data update
-  # fails. A failing readiness probe takes the pod out of the Service; a failing liveness probe
-  # restarts it, so a problem that hits every replica at once restarts them all. A lighter
-  # liveness check avoids that, but the PDP still restarts its own policy process after about a
-  # minute of failed checks (below).
+  # not answer, or answers too slowly. With offline mode it also fails after the policy engine
+  # restarted, until the engine has a policy and data again. It does not fail when a later policy
+  # or data update fails. A failing readiness probe takes the pod out of the Service; a failing
+  # liveness probe restarts it, so a problem that hits every replica at once restarts them all. A
+  # lighter liveness check avoids that, but the PDP still restarts its own policy process after
+  # about a minute of failed checks, or three with offlineMode.enabled (below).
   # Example - allow up to 5 minutes (30 x 10s) for a PDP with a large policy to load, and
   # restart a running PDP only when its server stops accepting connections. The PDP also checks
   # itself: it restarts its policy process after PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD
   # failed checks in a row, 5s apart, counted from its start and not from a first success
-  # (default 12, about a minute). A startup probe alone does not hold that off, so raise both
-  # together: 60 x 5s covers the same 5 minutes. The higher limit also applies later, to a policy
-  # process that hangs while running.
+  # (default 12, about a minute; 36 with offlineMode.enabled). A startup probe alone does not hold
+  # that off, so raise both together: 60 x 5s covers the same 5 minutes. The higher limit also
+  # applies later, to a policy process that hangs while running.
   #   pdpEnvs:
   #     - name: PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD
   #       value: "60"
@@ -155,7 +157,7 @@ pdp:
   # The image runs as the user "permit", UID 1000 and GID 1001. It names that user rather than
   # giving its UID, so runAsNonRoot needs runAsUser beside it, or the container is refused at
   # start. On OpenShift, leave out runAsUser and runAsGroup: the SCC assigns them, and refuses a
-  # pod that asks for a UID outside the namespace's range.
+  # pod that asks for a UID outside the namespace's range. The image runs under any UID in group 0.
   # podSecurityContext applies to every container in the pod, the logs-forwarder sidecar
   # (logs_forwarder.enabled) too, which must run as root to write its database under /var/log.
   # So set the user in securityContext, which covers only the PDP container.
@@ -195,6 +197,64 @@ pdp:
   #   terminationGracePeriodSeconds: 45
   lifecycle: {}
   terminationGracePeriodSeconds: null
+
+# Offline mode: the PDP keeps a backup of its configuration, policy and data, and starts from it
+# when it cannot get them from the control plane. An answer without a complete configuration counts
+# as no answer, except a 401, which stops the PDP: its API key was rejected.
+# With a backup, the PDP waits up to 15 seconds for the control plane when it starts. Unless
+# pdp.probes sets startup or liveness, the chart adds a startup probe on /health (36 checks, 5s
+# apart), because the default liveness probe could restart the PDP before it is up.
+# A PDP that started from its backup keeps the configuration in it until its next restart, also
+# once the control plane is back. Its policy and data update as soon as it can connect.
+# The data of a source that adds to the root path comes after the root path's, which replaces it.
+# Until it comes again, the last backup is kept, for 15 minutes at most.
+# Supported from the first stable PDP release after 0.9.17.
+offlineMode:
+  # Sets PDP_ENABLE_OFFLINE_MODE and mounts a volume for the backup at /app/backup. Leave
+  # PDP_ENABLE_OFFLINE_MODE and PDP_OFFLINE_MODE_BACKUP_DIR out of pdp.pdpEnvs. Offline mode needs
+  # an environment's API key: with a project or organization key, every start asks the control
+  # plane for the environment's.
+  # When the policy engine restarts, the PDP loads the backup into it, and its health check fails
+  # until that is done. So the chart also allows 3 minutes of failed checks: it sets
+  # PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD to 36, and failureThreshold to 18 in the default
+  # liveness probe. A backup that takes longer to load needs more in both places: set the variable
+  # in pdp.pdpEnvs and your own pdp.probes.liveness, which the chart uses as they are.
+  # While the PDP can reach the control plane, a policy update, or data that it fetched, waits 60
+  # seconds at most for the backup. The PDP then stops loading the backup and gets the policy and
+  # data from the control plane.
+  enabled: false
+  # Without persistence the backup is in an emptyDir volume: a restarted container finds it, and a
+  # replaced pod (a rollout, an eviction, a drained node) does not. With it, the backup is in a
+  # PersistentVolumeClaim and outlives the pod.
+  # Use persistence with one replica. The backup holds the PDP's instance ID, so replicas that
+  # start from one shared backup report to the control plane as the same instance. The chart
+  # refuses several replicas on a claim without ReadWriteMany, which pods on different nodes
+  # cannot mount, but it cannot see an autoscaler: do not use one with such a claim. Without
+  # persistence each replica has a backup of its own.
+  # Each rollout of a claim without ReadWriteMany removes the old pod first, so there is no PDP
+  # until the new one is ready.
+  persistence:
+    enabled: false
+    # Use this claim, in the release's namespace, instead of creating one. The chart then ignores
+    # storageClass and size. Set accessModes to what the claim has: the replica check and the
+    # rollout strategy read it.
+    existingClaim: ""
+    # Empty uses the cluster's default storage class.
+    storageClass: ""
+    # Room for two copies of the PDP's policy and data: a new backup is written beside the last.
+    size: 1Gi
+    # Kubernetes refuses to change storageClass or accessModes of a claim that exists.
+    accessModes:
+      - ReadWriteOnce
+  # Helm keeps the claim it created, and the backup in it, when the release is uninstalled or
+  # persistence is turned off. Delete the claim yourself once you do not need the backup. Only a
+  # release with the same name takes it over again: for another one, set existingClaim to
+  # permitio-pdp-offline-backup.
+  # The chart sets the pod's fsGroup to 1001, the image's group, so that the PDP can write to the
+  # volume. A fsGroup in pdp.podSecurityContext wins, 0 included, and on OpenShift the SCC assigns
+  # it. Some storage ignores fsGroup (NFS, for example) and must let UID 1000 or GID 1001 write by
+  # itself.
+  # A PDP that cannot write its backup logs an error and runs on without one.
 
 podDisruptionBudget:
   # Automatically enabled when replicas > 1

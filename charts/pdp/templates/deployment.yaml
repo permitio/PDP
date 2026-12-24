@@ -1,5 +1,8 @@
 {{- include "pdp.validateApiKeySource" . }}
 {{- include "pdp.validatePodValues" . }}
+{{- include "pdp.validateOfflineMode" . }}
+{{- $offlineMode := .Values.offlineMode | default dict }}
+{{- $persistence := $offlineMode.persistence | default dict }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -12,6 +15,17 @@ metadata:
   {{- end }}
 spec:
   replicas: {{ .Values.pdp.replicas }}
+  {{- if and $persistence.enabled (ne (include "pdp.offlineBackupIsShared" .) "true") }}
+  # Only one node at a time can mount the offline backup's volume. So remove the old pod rather
+  # than add a new one beside it: on another node, the added pod would wait for the volume, and
+  # the old pod for the added one. The new pod does not wait for the old one to finish. On
+  # another node it starts once the volume is free, and on the same node both can run for a moment.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  {{- end }}
   selector:
     matchLabels:
       {{- include "pdp.selectorLabels" . | nindent 6 }}
@@ -27,9 +41,18 @@ spec:
       {{- if .Values.openshift.enabled }}
       serviceAccountName: {{ .Values.openshift.serviceAccount.name }}
       {{- end }}
-      {{- if .Values.pdp.podSecurityContext }}
+      {{- $podSecurityContext := .Values.pdp.podSecurityContext }}
+      {{- if and $persistence.enabled (not .Values.openshift.enabled) }}
+      {{- $podSecurityContext = $podSecurityContext | default dict }}
+      {{- /* 1001 is the image's group, which must be able to write to the mounted volume. Not
+      merge's own default: merge takes a fsGroup of 0 for an empty value, and 0 is a valid group. */}}
+      {{- if not (hasKey $podSecurityContext "fsGroup") }}
+      {{- $podSecurityContext = merge (dict "fsGroup" 1001) $podSecurityContext }}
+      {{- end }}
+      {{- end }}
+      {{- if $podSecurityContext }}
       securityContext:
-        {{- toYaml .Values.pdp.podSecurityContext | nindent 8 }}
+        {{- toYaml $podSecurityContext | nindent 8 }}
       {{- else if .Values.openshift.enabled }}
       securityContext:
         runAsNonRoot: {{ .Values.openshift.securityContext.runAsNonRoot }}
@@ -91,6 +114,15 @@ spec:
             - name: OPAL_LOG_FILE_RETENTION
               value: "{{ .Values.pdp.logs_forwarder.retention | default "3 days" }}"
             {{- end }}
+            {{- if $offlineMode.enabled }}
+            - name: PDP_ENABLE_OFFLINE_MODE
+              value: "true"
+            {{- if ne (include "pdp.setsFailureThreshold" .) "true" }}
+            # 36 checks, 5 seconds apart: 3 minutes to load the backup when the policy engine restarts.
+            - name: PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD
+              value: "36"
+            {{- end }}
+            {{- end }}
             {{- if .Values.pdp.debug_mode }}
             - name: PDP_DEBUG
               value: "true"
@@ -122,9 +154,18 @@ spec:
             limits:
               memory: "{{ .Values.resources.limits.memory }}"
           {{- $probes := .Values.pdp.probes | default dict }}
-          {{- with $probes.startup }}
+          {{- if $probes.startup }}
           startupProbe:
-            {{- toYaml . | nindent 12 }}
+            {{- toYaml $probes.startup | nindent 12 }}
+          {{- else if and $offlineMode.enabled (not $probes.liveness) }}
+          # A PDP that waits for the control plane before it uses its backup may need longer to
+          # start than the default liveness probe allows, which waits until this one succeeds.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 7000
+            periodSeconds: 5
+            failureThreshold: 36
           {{- end }}
           livenessProbe:
           {{- if $probes.liveness }}
@@ -135,6 +176,9 @@ spec:
               port: 7000
             initialDelaySeconds: 10
             periodSeconds: 10
+            {{- if $offlineMode.enabled }}
+            failureThreshold: 18
+            {{- end }}
           {{- end }}
           readinessProbe:
           {{- if $probes.readiness }}
@@ -160,6 +204,10 @@ spec:
               mountPath: /tmp
             - name: opa-volume
               mountPath: /opa
+          {{- end }}
+          {{- if $offlineMode.enabled }}
+            - name: offline-backup
+              mountPath: /app/backup
           {{- end }}
         {{- if .Values.pdp.logs_forwarder.enabled }}
         - name: fluentbit
@@ -189,6 +237,15 @@ spec:
           emptyDir: {}
         - name: opa-volume
           emptyDir: {}
+      {{- end }}
+      {{- if $offlineMode.enabled }}
+        - name: offline-backup
+          {{- if $persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $persistence.existingClaim | default "permitio-pdp-offline-backup" }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
       {{- end }}
       {{- with .Values.pdp.nodeSelector }}
       nodeSelector:

@@ -25,6 +25,7 @@ from horizon.config import sidecar_config
 from horizon.facts import dependencies
 from horizon.facts.client import CONSISTENT_UPDATE_HEADER, FactsClient, get_facts_client
 from horizon.facts.opal_forwarder import get_opal_data_base_url, get_opal_data_topic
+from horizon.offline_store import LoadedStoreBackupClient
 from horizon.pdp import PermitPDP
 from horizon.startup import api_keys
 from horizon.startup.schemas import RemoteConfig
@@ -45,6 +46,7 @@ OPAL_CLIENT_SETTINGS_SET_AT_STARTUP = [
     "STORE_BACKUP_PATH",
     "DEFAULT_OPAL_SERVER_CONNECTIVITY_DISABLED",
 ]
+ENV_ID = str(uuid4())
 # Startup features that write files, change the process or add log sinks, all off.
 SIDECAR_SETTINGS = {
     "API_KEY_HANDOFF_FILE": None,
@@ -79,7 +81,7 @@ def start_pdp(monkeypatch) -> Iterator[Callable[..., StartedPDP]]:
         context={
             "org_id": str(uuid4()),
             "project_id": str(uuid4()),
-            "env_id": str(uuid4()),
+            "env_id": ENV_ID,
             "client_id": "pdp",
         }
     )
@@ -164,6 +166,16 @@ def test_the_pdp_starts_without_the_data_updater_and_says_so_once(start_pdp, log
         "facts writes are forwarded to the control plane without waiting for them to apply"
         in warning
     )
+
+
+def test_the_pdp_runs_the_opal_client_that_guards_its_policy_backup(start_pdp):
+    opal = start_pdp(data_updater_enabled=True).pdp._opal
+    assert isinstance(opal, LoadedStoreBackupClient)
+    assert opal._env_id == ENV_ID
+    # OPAL's policy store and data updater, as they are, with offline mode off.
+    guarded = {"is_healthy", "transaction_context", "set_policies"}
+    assert not guarded & vars(opal.policy_store).keys()
+    assert not {"get_policy_data_config", "_store_fetched_data"} & vars(opal.data_updater).keys()
 
 
 def test_the_pdp_with_the_data_updater_does_not_say_it_is_disabled(start_pdp, logged_warnings):

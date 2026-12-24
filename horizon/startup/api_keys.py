@@ -1,19 +1,49 @@
-import os
-import tempfile
 from pathlib import Path
 from typing import Any, cast
 
 import requests
 from opal_common.logger import logger
-from tenacity import retry, retry_if_not_exception_type, stop, wait
+from tenacity import RetryCallState, retry, retry_if_exception, stop, wait
 
 from horizon.config import MOCK_API_KEY, ApiKeyLevel, sidecar_config
+from horizon.startup.atomic_file import write_owner_only_file_atomically
 from horizon.startup.blocking_request import BlockingRequest
-from horizon.startup.exceptions import ApiKeyError, NoRetryError
+from horizon.startup.exceptions import ApiKeyError, ControlPlaneResponseError, NoRetryError
 from horizon.system.consts import GUNICORN_EXIT_APP
 
+
+def _is_worth_retrying(error: BaseException) -> bool:
+    """Whether an API key request that failed with ``error`` may succeed when sent again.
+
+    A rejected request, such as the 404 for a wrong PDP_ACTIVE_ENV, is not: it fails at once, so
+    its error is logged right away and not after ten attempts.
+    """
+    if isinstance(error, ControlPlaneResponseError):
+        return not error.is_rejected_request
+    # Not a Ctrl-C or an exit, which are no errors of the request.
+    return isinstance(error, Exception) and not isinstance(error, NoRetryError)
+
+
+def _log_the_failed_attempt(state: RetryCallState) -> None:
+    """Log why an attempt failed, before the next one, as the config fetch does for each attempt.
+
+    The cause then shows also when the process is restarted before the last attempt ends. The
+    error names the URL and the status, never the answer's body.
+    """
+    error = state.outcome.exception() if state.outcome is not None else None
+    logger.warning(
+        "API key request attempt {attempt} failed ({error_type}: {error}). "
+        "Retrying in {seconds:.1f}s.",
+        attempt=state.attempt_number,
+        error_type=type(error).__name__,
+        error=error,
+        seconds=state.upcoming_sleep,
+    )
+
+
 DEFAULT_RETRY_CONFIG: dict[str, Any] = {
-    "retry": retry_if_not_exception_type(NoRetryError),
+    "retry": retry_if_exception(_is_worth_retrying),
+    "before_sleep": _log_the_failed_attempt,
     "wait": wait.wait_random_exponential(max=10),
     "stop": stop.stop_after_attempt(10),
     "reraise": True,
@@ -158,24 +188,6 @@ def get_env_api_key() -> str:
     return _env_api_key
 
 
-def _write_owner_only_file_atomically(path: Path, content: str) -> None:
-    """Write ``content`` to ``path`` with mode 0600, so that ``path`` never holds part of it.
-
-    The content goes to a new file beside ``path`` whose name is unique to this writer, which is
-    then renamed over ``path``. Workers writing at the same time each use their own file.
-    """
-    data = content.encode()
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as tmp_file:
-            tmp_file.write(data)
-        tmp_path.replace(path)
-    except OSError:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
 def hand_off_env_api_key() -> None:
     """Write the environment API key to PDP_API_KEY_HANDOFF_FILE, when the PDP front server set it.
 
@@ -204,7 +216,7 @@ def hand_off_env_api_key() -> None:
         )
         raise SystemExit(GUNICORN_EXIT_APP)
     try:
-        _write_owner_only_file_atomically(Path(path), env_api_key)
+        write_owner_only_file_atomically(Path(path), env_api_key)
     except OSError as e:
         logger.error(
             (
