@@ -20,12 +20,6 @@ docs/
 helm/
 .dockerignore
 
-# The npm project of the Slack scripts in .github/scripts; no stage reads it.
-package.json
-pnpm-lock.yaml
-pnpm-workspace.yaml
-node_modules/
-
 # Python artifacts
 .venv/
 **/__pycache__/

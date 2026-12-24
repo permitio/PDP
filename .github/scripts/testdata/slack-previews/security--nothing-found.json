@@ -1,7 +1,0 @@
-{
-  "message": "security",
-  "case": "nothing-found",
-  "channel": "security",
-  "when": "Every part of the scan ran and found nothing to report, so nothing is posted; open Dependabot pull requests alone do not post.",
-  "payload": null
-}
