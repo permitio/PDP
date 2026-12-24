@@ -678,6 +678,24 @@ async def test_without_offline_mode_the_pdp_is_ready_once_it_synced(pdp: PDP) ->
     assert await pdp.is_ready()
 
 
+async def test_a_restarted_opa_starts_with_no_data_of_the_last_one(
+    pdp: PDP, backup: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing imported, and split data, which no write replaces whole, a key can go away."""
+    monkeypatch.setattr(opal_client_config, "SPLIT_ROOT_DATA", True)
+    await pdp.load_store_from_backup()
+    await pdp.sync_policy(POLICIES)
+    await pdp.sync_data({**DATA, "gone": {"at": "the source"}})
+
+    pdp.restart_opa()
+    await pdp.load_store_from_backup()
+    await pdp.sync_policy(POLICIES)
+    await pdp.sync_data(DATA)
+    await pdp.backup_store()
+
+    assert json.loads(backup.read_text()) == BACKUP
+
+
 @pytest.mark.parametrize("usable", [True, False], ids=["backup", "no-backup"])
 async def test_the_first_policy_update_of_a_restarted_opa_is_a_complete_one(
     pdp: PDP, backup: Path, *, usable: bool

@@ -13,6 +13,7 @@ from opal_client.policy_store.base_policy_store_client import (
     BasePolicyStoreClient,
     PolicyStoreTransactionContextManager,
 )
+from opal_client.policy_store.opa_client import OpaStaticDataCache
 from opal_common.logger import logger
 from opal_common.schemas.data import DataSourceConfig, DataSourceEntry, JsonableValue
 from opal_common.schemas.policy import PolicyBundle
@@ -281,8 +282,12 @@ class LoadedStoreBackupClient(OpalClient):
 
     async def _reload(self, engine: Process) -> None:
         syncs = self._successful_policy_syncs()
-        # The policy version of the last process does not apply to this one.
-        self._opa_client._policy_version = None  # noqa: SLF001
+        # Neither the policy version nor the data of the last process apply to this one, which
+        # starts empty. The export reads the data from this copy.
+        store = self._opa_client
+        store._policy_version = None  # noqa: SLF001
+        if store._policy_data_cache is not None:  # noqa: SLF001
+            store._policy_data_cache = OpaStaticDataCache()  # noqa: SLF001
         self._expect_the_added_data(())
         imported = None
         with suppress(UpdateDroppedError):
