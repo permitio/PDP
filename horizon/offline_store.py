@@ -148,6 +148,9 @@ class LoadedStoreBackupClient(OpalClient):
     _imported_env_id: str | None = None
     _import_limit: asyncio.Timeout | None = None
     _resync: asyncio.Task[None] | None = None
+    # The OPA process that a policy update began to write to and did not finish. It may hold some
+    # modules of the new version beside those of the last one.
+    _unfinished_policy: Process | None = None
 
     def __init__(
         self, *, env_id: str | None, shard_id: str | None = None, data_topics: list[str]
@@ -302,7 +305,15 @@ class LoadedStoreBackupClient(OpalClient):
             if bundle.old_hash not in {None, await store.get_policy_version()}:
                 msg = "It changes a version of the policy that OPA does not have"
                 raise UpdateDroppedError(msg)
-            await self._while_running(engine, set_policies(bundle, transaction_id))
+
+            async def write_all_of_it() -> None:
+                await set_policies(bundle, transaction_id)
+                # In the step that releases OPAL's lock, so that an export that waits for it
+                # already sees the update as finished.
+                self._unfinished_policy = None
+
+            self._unfinished_policy = engine
+            await self._while_running(engine, write_all_of_it())
 
         store.transaction_context = after_the_reload
         store.set_policies = set_policies_of_this_version
@@ -463,30 +474,44 @@ class LoadedStoreBackupClient(OpalClient):
                 "the OPAL server since it started. The last backup is kept."
             )
             return
-        policies = await self._opa_client.get_policies() or {}
-        if self._running_engine() is not engine:
-            logger.warning("Not backing up the policy store: OPA stopped. The last backup is kept.")
-            return
-        # Not full_export(), which gives the two as one text.
-        cache = self._opa_client._policy_data_cache  # noqa: SLF001
-        data = cache.get_data() if cache is not None else {}
-        missing = await self._what_only_the_last_backup_holds(path, policies, data)
+        store = self._opa_client
+        # OPAL writes a policy bundle module by module while it holds this lock, and deletes the
+        # modules of the last version last. So the policy and the data are read between two
+        # updates of the policy, and not in the middle of one.
+        async with store._lock:  # noqa: SLF001
+            if self._unfinished_policy is engine:
+                logger.warning(
+                    "Not backing up the policy store: OPA holds a part of a policy update that "
+                    "failed. The last backup is kept until a policy update succeeds."
+                )
+                return
+            policies = await store.get_policies() or {}
+            if self._running_engine() is not engine:
+                logger.warning(
+                    "Not backing up the policy store: OPA stopped. The last backup is kept."
+                )
+                return
+            # Not full_export(), which gives the two as one text.
+            cache = store._policy_data_cache  # noqa: SLF001
+            data = cache.get_data() if cache is not None else {}
+            # In the same file as what it describes, so that the two cannot get out of step. What
+            # came from a backup without a record gets one only once a full sync replaced it.
+            known = self._imported_env_id == self._env_id or self._is_synced()
+            backup = {_ENV_ID: self._env_id if known else None, "policies": policies, "data": data}
+            # Serialized under the lock too, so that the data is what OPA held with this policy.
+            text = json.dumps(backup, default=str)
+        missing = await self._what_only_the_last_backup_holds(path, policies, has_data=bool(data))
         if missing is not None:
             logger.warning(
                 "Not backing up the policy store: OPA holds no {missing}. The last backup is kept.",
                 missing=missing,
             )
             return
-        # In the same file as what it describes, so that the two cannot get out of step. What came
-        # from a backup without a record gets one only once a full sync replaced it.
-        known = self._imported_env_id == self._env_id or self._is_synced()
-        backup = {_ENV_ID: self._env_id if known else None, "policies": policies, "data": data}
-        text = json.dumps(backup, default=str)
         await asyncio.to_thread(_write_backup, path, text)
         self._imports_cut_short = 0  # this is another backup
 
     async def _what_only_the_last_backup_holds(
-        self, path: Path, policies: dict[str, str], data: dict[str, Any]
+        self, path: Path, policies: dict[str, str], *, has_data: bool
     ) -> str | None:
         """Name what the new backup would lose: an environment always has a policy and data.
 
@@ -495,7 +520,7 @@ class LoadedStoreBackupClient(OpalClient):
         """
         if not policies and self.policy_updater is not None:
             return "policies"
-        if policies and data:
+        if policies and has_data:
             return None
         try:
             last = _parse_backup(await asyncio.to_thread(path.read_text))
@@ -505,7 +530,7 @@ class LoadedStoreBackupClient(OpalClient):
             return None
         if last["policies"] and not policies:
             return "policies"
-        return "data" if last["data"] and not data else None
+        return "data" if last["data"] and not has_data else None
 
     @property
     def _opa_client(self) -> "OpaClient":

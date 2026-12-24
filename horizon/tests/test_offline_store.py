@@ -1043,6 +1043,73 @@ async def test_a_policy_that_opa_lost_a_part_of_does_not_count(
     assert await ordered.policy_store.get_policy_version() is None
 
 
+async def test_an_export_during_a_policy_update_waits_for_all_of_it(
+    ordered: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OPAL writes a bundle module by module, and deletes the modules of the last version last."""
+    await ordered.load_store_from_backup()
+    await ordered.sync_policy(POLICIES)
+    await ordered.sync_data(DATA)
+    halfway, go_on = asyncio.Event(), asyncio.Event()
+    set_policy = OpaClient.set_policy
+
+    async def pause_after_the_first(store: OpaClient, *args: object, **kwargs: object) -> None:
+        await set_policy(store, *args, **kwargs)
+        if kwargs["policy_id"] == "a.rego":
+            halfway.set()
+            await go_on.wait()
+
+    async def what_opa_holds_now(_store: OpaClient) -> dict[str, str]:
+        return dict(ordered.opa_policies)
+
+    monkeypatch.setattr(OpaClient, "set_policy", pause_after_the_first)
+    monkeypatch.setattr(OpaClient, "get_policies", what_opa_holds_now)
+    new = {"a.rego": "package a", "b.rego": "package b"}
+    update = asyncio.create_task(ordered.sync_policy(new))
+    await halfway.wait()
+    assert ordered.opa_policies == {**POLICIES, "a.rego": "package a"}
+
+    export = asyncio.create_task(ordered.backup_store())
+    go_on.set()
+    await asyncio.gather(update, export)
+
+    assert ordered.opa_policies == new
+    assert json.loads(backup.read_text()) == {**BACKUP, "policies": new}
+
+
+async def test_a_policy_update_that_failed_midway_is_not_backed_up(
+    ordered: OrderedPDP, backup: Path, logged: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OPA then holds a part of the new version beside the last one, until an update succeeds."""
+    await ordered.load_store_from_backup()
+    await ordered.sync_policy(POLICIES)
+    await ordered.sync_data(DATA)
+    await ordered.backup_store()
+    before = backup.read_bytes()
+    set_policy = OpaClient.set_policy
+
+    async def fail_on_the_second(store: OpaClient, *args: object, **kwargs: object) -> None:
+        if kwargs["policy_id"] == "b.rego":
+            msg = "OPA rejected the module"
+            raise RuntimeError(msg)
+        await set_policy(store, *args, **kwargs)
+
+    monkeypatch.setattr(OpaClient, "set_policy", fail_on_the_second)
+    new = {"a.rego": "package a", "b.rego": "package b"}
+    with pytest.raises(RuntimeError, match="rejected"):
+        await ordered.sync_policy(new)
+    assert ordered.opa_policies == {**POLICIES, "a.rego": "package a"}
+
+    await ordered.backup_store()
+    assert backup.read_bytes() == before
+    assert any(f"a policy update that failed. {KEPT[:-1]} until" in line for line in logged)
+
+    monkeypatch.undo()
+    await ordered.sync_policy(new)
+    await ordered.backup_store()
+    assert json.loads(backup.read_text()) == {**BACKUP, "policies": new}
+
+
 WRITES = pytest.mark.parametrize("write", ["whole", "split", "change"])
 
 
