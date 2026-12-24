@@ -43,6 +43,9 @@ configuration:
 - If you upgrade the PDP and change its environment at the same time, start with an empty volume.
 - A damaged backup is logged and counts as missing, and so does one whose import was cut short three
   times in a row. An empty policy or empty data never replaces a backup that has some.
+- A data source that adds to the root path is written after the root path, which replaces its data.
+  Until its data comes again, the PDP keeps the last backup, for 15 minutes at most. After that, or
+  without a backup to keep, it writes one without that data and logs the missing path.
 - When OPA restarts, `/healthy` and `/ready` fail until OPA has the backup, or the whole policy and
   data from the control plane. With Docker, also pass
   `-e PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD=36`: it gives OPA 3 minutes to load them before the

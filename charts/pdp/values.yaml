@@ -206,6 +206,8 @@ pdp:
 # apart), because the default liveness probe could restart the PDP before it is up.
 # A PDP that started from its backup keeps the configuration in it until its next restart, also
 # once the control plane is back. Its policy and data update as soon as it can connect.
+# The data of a source that adds to the root path comes after the root path's, which replaces it.
+# Until it comes again, the last backup is kept, for 15 minutes at most.
 # Supported from the first stable PDP release after 0.9.17.
 offlineMode:
   # Sets PDP_ENABLE_OFFLINE_MODE and mounts a volume for the backup at /app/backup. Leave

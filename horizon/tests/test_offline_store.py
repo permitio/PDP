@@ -804,6 +804,87 @@ async def test_an_environment_without_data_counts_as_synced(
     assert json.loads(backup.read_text()) == {**BACKUP, "data": {}}
 
 
+class Clock:
+    """The time that the PDP reads, which a test moves on."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        """The time now, in seconds."""
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    """The time, from 0 on."""
+    moved = Clock()
+    monkeypatch.setattr(offline_store, "_now", moved)
+    return moved
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["whole", "split"])
+async def test_the_backup_waits_for_the_data_that_other_sources_add(
+    pdp: PDP,
+    backup: Path,
+    logged: list[str],
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    split: bool,
+) -> None:
+    """The root's data replaces it, and comes first. A source that stays down waits 15 minutes."""
+    monkeypatch.setattr(opal_client_config, "SPLIT_ROOT_DATA", split)
+    root, added = _entry(), _entry(CUSTOM, "/c")
+    pdp.updater.base = [root, added]
+    await pdp.load_store_from_backup()
+    await pdp.sync_policy(POLICIES)
+    await pdp.updater.get_policy_data_config()
+    await pdp.updater.update(root, DATA)
+    await pdp.updater.update(added, {"v": 1})
+    await pdp.backup_store()
+    whole = backup.read_bytes()
+    assert json.loads(whole)["data"] == {**DATA, "c": {"v": 1}}
+
+    # The source of /c is down. Root writes that follow do not make it wait longer.
+    await pdp.updater.update(root, NEW_DATA)
+    await pdp.backup_store()
+    clock.now = 600
+    await pdp.updater.update(root, NEW_DATA)
+    clock.now = 899
+    await pdp.backup_store()
+    assert backup.read_bytes() == whole
+    kept = "the data of /c has not come again since the root path was written. The last backup "
+    assert sum(kept in line for line in logged) == 2
+
+    clock.now = 900
+    await pdp.backup_store()
+    left = {"c": {"v": 1}} if split else {}  # split data leaves the rest of the root as it is
+    assert json.loads(backup.read_text())["data"] == {**NEW_DATA, **left}
+    assert any("Backing up the policy store without the data of /c" in line for line in logged)
+
+    await pdp.updater.update(added, {"v": 2})
+    await pdp.backup_store()
+    assert json.loads(backup.read_text())["data"] == {**NEW_DATA, "c": {"v": 2}}
+
+
+async def test_without_a_backup_to_keep_the_data_that_other_sources_add_is_not_waited_for(
+    pdp: PDP, backup: Path, logged: list[str]
+) -> None:
+    """A backup without it is better than none, and the PDP logs what it lacks."""
+    root, added = _entry(), _entry(CUSTOM, "/c")
+    pdp.updater.base = [root, added]
+    await pdp.load_store_from_backup()
+    await pdp.sync_policy(POLICIES)
+    await pdp.updater.get_policy_data_config()
+    await pdp.updater.update(root, DATA)
+
+    await pdp.backup_store()
+
+    assert json.loads(backup.read_text()) == BACKUP
+    assert any("Backing up the policy store without the data of /c" in line for line in logged)
+
+
 @pytest.mark.parametrize("during", [False, True], ids=["after-the-write", "during-the-write"])
 async def test_the_base_data_counts_for_the_opa_that_got_all_of_it(
     pdp: PDP, monkeypatch: pytest.MonkeyPatch, *, during: bool

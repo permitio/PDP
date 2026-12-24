@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from asyncio.subprocess import Process
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextlib import suppress
@@ -34,6 +35,11 @@ _MAX_IMPORTS_CUT_SHORT = 3
 # take seconds.
 _IMPORT_LIMIT_SECONDS = 60.0
 
+# How long the last backup is kept, at most, while the data that other sources add to the root path
+# has not come again since the root path was written. A source that stays down does not hold the
+# backup back for longer.
+_ADDED_DATA_WAIT_SECONDS = 900.0
+
 # How long to wait before asking the OPAL server again for what OPA lacks. It doubles each time.
 _FIRST_RESYNC_SECONDS = 10.0
 _LAST_RESYNC_SECONDS = 300.0
@@ -55,9 +61,16 @@ class _Source(NamedTuple):
         return cls(entry.url, f"/{(entry.dst_path or '').strip('/')}")
 
 
-def _sources_of_the_base_data(config: DataSourceConfig, topics: Iterable[str]) -> set[_Source]:
-    """The sources that fill OPA: those of the root path, or all when there is none.
+def _now() -> float:
+    return time.monotonic()
 
+
+def _sources_of_the_data(
+    config: DataSourceConfig, topics: Iterable[str]
+) -> tuple[set[_Source], set[_Source]]:
+    """The sources that fill OPA, and those that add to the root path that the first ones fill.
+
+    The first are the sources of the root path, or all when there is none. They are the base data.
     The others only add to the root, and one of them can be out of order for long.
     """
     sources = {
@@ -65,7 +78,8 @@ def _sources_of_the_base_data(config: DataSourceConfig, topics: Iterable[str]) -
         for entry in config.entries
         if entry.save_method == "PUT" and not set(entry.topics).isdisjoint(topics)
     }
-    return {source for source in sources if source.path == "/"} or sources
+    roots = {source for source in sources if source.path == "/"}
+    return (roots, sources - roots) if roots else (sources, set())
 
 
 class _CheckedBackup:
@@ -151,6 +165,11 @@ class LoadedStoreBackupClient(OpalClient):
     # The OPA process that a policy update began to write to and did not finish. It may hold some
     # modules of the new version beside those of the last one.
     _unfinished_policy: Process | None = None
+    # The sources that add to the root path, those whose data did not come again since the root
+    # path was written to the running OPA, and since when some of them have been missing.
+    _added_sources: frozenset[_Source] = frozenset()
+    _added_data_missing: frozenset[_Source] = frozenset()
+    _added_data_missing_since: float | None = None
 
     def __init__(
         self, *, env_id: str | None, shard_id: str | None = None, data_topics: list[str]
@@ -222,8 +241,10 @@ class LoadedStoreBackupClient(OpalClient):
 
         async def get_config_of_the_base_data(url: str | None = None) -> DataSourceConfig:
             config: DataSourceConfig = await get_config(url)  # ty: ignore[invalid-argument-type]  # OPAL's own default is None
-            sources = _sources_of_the_base_data(config, updater._data_topics)  # noqa: SLF001 - with the scope that OPAL adds
-            self._base_data = {source: self._base_data.get(source) for source in sources}
+            base, added = _sources_of_the_data(config, updater._data_topics)  # noqa: SLF001 - with the scope that OPAL adds
+            self._base_data = {source: self._base_data.get(source) for source in base}
+            self._added_sources = frozenset(added)
+            self._expect_the_added_data(self._added_data_missing & added)
             return config
 
         async def store_data_of_an_entry(
@@ -233,16 +254,36 @@ class LoadedStoreBackupClient(OpalClient):
         ) -> None:
             engine = self._running_engine()
             await store_fetched_data(entry, result, store_transaction)
-            if _Source.of(entry) in self._base_data and engine is self._running_engine():
-                self._base_data[_Source.of(entry)] = engine
+            source = _Source.of(entry)
+            if engine is not self._running_engine():
+                return
+            if source in self._base_data:
+                self._base_data[source] = engine
+            if entry.save_method != "PUT":
+                return
+            if source.path == "/":
+                # It replaces what the other sources added, and OPAL writes theirs after it.
+                self._expect_the_added_data(self._added_sources)
+            else:
+                self._expect_the_added_data(self._added_data_missing - {source})
 
         updater.get_policy_data_config = get_config_of_the_base_data
         updater._store_fetched_data = store_data_of_an_entry  # noqa: SLF001
+
+    def _expect_the_added_data(self, missing: Iterable[_Source]) -> None:
+        """Record the sources whose data the running OPA lacks since the root path was written."""
+        missing = frozenset(missing)
+        if not missing:
+            self._added_data_missing_since = None
+        elif not self._added_data_missing:
+            self._added_data_missing_since = _now()
+        self._added_data_missing = missing
 
     async def _reload(self, engine: Process) -> None:
         syncs = self._successful_policy_syncs()
         # The policy version of the last process does not apply to this one.
         self._opa_client._policy_version = None  # noqa: SLF001
+        self._expect_the_added_data(())
         imported = None
         with suppress(UpdateDroppedError):
             imported = await self._while_running(engine, self._import_within_the_limit())
@@ -474,6 +515,8 @@ class LoadedStoreBackupClient(OpalClient):
                 "the OPAL server since it started. The last backup is kept."
             )
             return
+        if await self._waits_for_the_added_data(path):
+            return
         store = self._opa_client
         # OPAL writes a policy bundle module by module while it holds this lock, and deletes the
         # modules of the last version last. So the policy and the data are read between two
@@ -507,8 +550,44 @@ class LoadedStoreBackupClient(OpalClient):
                 missing=missing,
             )
             return
+        if self._added_data_missing:
+            logger.warning(
+                "Backing up the policy store without the data of {paths}, which has not come "
+                "again since the root path was written.",
+                paths=self._paths_of_the_missing_added_data(),
+            )
         await asyncio.to_thread(_write_backup, path, text)
         self._imports_cut_short = 0  # this is another backup
+
+    async def _waits_for_the_added_data(self, path: Path) -> bool:
+        """Say whether to keep the last backup until the data that other sources add comes again.
+
+        The root path's data replaced it in OPA, unless OPAL splits that data, and OPAL writes it
+        after the root's. So a new backup could lose it, while that source is down for example.
+        It waits _ADDED_DATA_WAIT_SECONDS at most, and only while there is a usable backup to keep.
+        """
+        since = self._added_data_missing_since
+        if since is None or _now() - since >= _ADDED_DATA_WAIT_SECONDS:
+            return False
+        if await self._last_usable_backup(path) is None:
+            return False
+        logger.warning(
+            "Not backing up the policy store: the data of {paths} has not come again since the "
+            "root path was written. The last backup is kept, for {seconds:.0f} seconds at most.",
+            paths=self._paths_of_the_missing_added_data(),
+            seconds=_ADDED_DATA_WAIT_SECONDS,
+        )
+        return True
+
+    def _paths_of_the_missing_added_data(self) -> str:
+        return ", ".join(sorted({source.path for source in self._added_data_missing}))
+
+    async def _last_usable_backup(self, path: Path) -> dict[str, Any] | None:
+        try:
+            last = _parse_backup(await asyncio.to_thread(path.read_text))
+        except (OSError, ValueError):
+            return None
+        return last if last is not None and self._why_unusable(last) is None else None
 
     async def _what_only_the_last_backup_holds(
         self, path: Path, policies: dict[str, str], *, has_data: bool
@@ -522,11 +601,8 @@ class LoadedStoreBackupClient(OpalClient):
             return "policies"
         if policies and has_data:
             return None
-        try:
-            last = _parse_backup(await asyncio.to_thread(path.read_text))
-        except (OSError, ValueError):
-            return None
-        if last is None or self._why_unusable(last) is not None:
+        last = await self._last_usable_backup(path)
+        if last is None:
             return None
         if last["policies"] and not policies:
             return "policies"
