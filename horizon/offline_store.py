@@ -4,6 +4,7 @@ import time
 from asyncio.subprocess import Process
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from random import SystemRandom
 from typing import TYPE_CHECKING, Any, NamedTuple, cast, override
@@ -32,8 +33,9 @@ _POLL_SECONDS = 0.1
 # OPA can stop during an import for a reason of its own, but hardly this often in a row.
 _MAX_IMPORTS_CUT_SHORT = 3
 
-# How long an import may still take once an update from the OPAL server waits for it. Most imports
-# take seconds.
+# How long an import may still take once an update from the OPAL server waits for it with something
+# to write. Most imports take seconds. Without such an update, OPA has as long as the health check
+# allows. The README and values.yaml say so.
 _IMPORT_LIMIT_SECONDS = 60.0
 
 # How long the last backup is kept, at most, while the data that other sources add to the root path
@@ -95,8 +97,11 @@ class _CheckedBackup:
         return text
 
 
-class _UpdateAfterReload(PolicyStoreTransactionContextManager):
-    """An update from the OPAL server that begins once ``wait`` returns."""
+class _DataUpdateAfterReload(PolicyStoreTransactionContextManager):
+    """A data update from the OPAL server, which begins once ``wait`` returns.
+
+    It fetches its data only after that.
+    """
 
     def __init__(
         self,
@@ -113,10 +118,8 @@ class _UpdateAfterReload(PolicyStoreTransactionContextManager):
         try:
             await self._wait()
         except UpdateDroppedError as e:
-            if self._transaction_type == TransactionType.data:
-                # A task of its own, which ends as any other task that is stopped.
-                raise asyncio.CancelledError from e
-            raise
+            # A task of its own, which ends as any other task that is stopped.
+            raise asyncio.CancelledError from e
         await super().__aenter__()
         return self
 
@@ -162,6 +165,8 @@ class LoadedStoreBackupClient(OpalClient):
     # The environment recorded in the backup that was imported last.
     _imported_env_id: str | None = None
     _import_limit: asyncio.Timeout | None = None
+    # How many updates wait for the reload with something to write.
+    _writes_waiting = 0
     _resync: asyncio.Task[None] | None = None
     # The OPA process that a policy update began to write to and did not finish. It may hold some
     # modules of the new version beside those of the last one.
@@ -328,8 +333,10 @@ class LoadedStoreBackupClient(OpalClient):
     def _apply_updates_after_the_reload(self) -> None:
         """Keep one order for each OPA process: its reload, and then the updates, as they came.
 
-        Each update is a transaction of the policy store, and waits for the reload when it begins.
-        The reload is not one, so it waits for nothing here.
+        Each data update is a transaction of the policy store, and waits for the reload when it
+        begins. A policy update has its bundle when it begins, and waits when it writes it. Each
+        write waits too, as OPA can have restarted since. The reload is no transaction, so it waits
+        for nothing here.
         """
         store = self._opa_client
         transaction_context, set_policies = store.transaction_context, store.set_policies
@@ -337,17 +344,17 @@ class LoadedStoreBackupClient(OpalClient):
         def after_the_reload(
             transaction_id: str, transaction_type: str
         ) -> PolicyStoreTransactionContextManager:
-            # Without an ID there is no policy to write, and so nothing to wait for.
-            if transaction_type == TransactionType.policy and not transaction_id:
+            if transaction_type == TransactionType.policy:
                 return transaction_context(transaction_id, transaction_type)
-            return _UpdateAfterReload(
-                store, transaction_id, transaction_type, self._wait_for_reload
-            )
+            wait = partial(self._wait_for_reload, with_a_write=False)
+            return _DataUpdateAfterReload(store, transaction_id, transaction_type, wait)
 
         async def set_policies_of_this_version(
             bundle: PolicyBundle, transaction_id: str | None = None
         ) -> None:
-            engine = await self._wait_for_reload()
+            # A change of a version is dropped after a reload, which forgets the version, so it
+            # does not cut the import short.
+            engine = await self._wait_for_reload(with_a_write=bundle.old_hash is None)
             if bundle.old_hash not in {None, await store.get_policy_version()}:
                 msg = "It changes a version of the policy that OPA does not have"
                 raise UpdateDroppedError(msg)
@@ -373,27 +380,38 @@ class LoadedStoreBackupClient(OpalClient):
             result: JsonableValue,
             store_transaction: PolicyStoreTransactionContextManager,
         ) -> None:
-            engine = await self._wait_for_reload()  # OPA can have restarted during the fetch
+            # OPA can have restarted during the fetch.
+            engine = await self._wait_for_reload(with_a_write=True)
             await self._while_running(engine, store_fetched_data(entry, result, store_transaction))
 
         updater._store_fetched_data = store_into_one_opa  # noqa: SLF001
 
-    async def _wait_for_reload(self) -> Process:
-        """Return the running OPA process, once it was reloaded."""
-        async with self._updates_lock:  # it lets the updates through in the order they came
-            while True:
-                engine = self._running_engine()
-                if engine is not None and engine is self._reloaded_engine:
-                    return engine
-                if self._is_stopping() or self.opal_server_connectivity_disabled:
-                    msg = "OPA or the connection to the OPAL server was stopped"
-                    raise UpdateDroppedError(msg)
-                self._limit_the_import()
-                await asyncio.sleep(_POLL_SECONDS)
+    async def _wait_for_reload(self, *, with_a_write: bool) -> Process:
+        """Return the running OPA process, once it was reloaded.
+
+        ``with_a_write`` says whether the update has something to write, which is newer than the
+        backup. That limits the import. An update that is still to fetch its data does not: it may
+        have nothing to write when the import is over.
+        """
+        self._writes_waiting += int(with_a_write)
+        try:
+            async with self._updates_lock:  # it lets the updates through in the order they came
+                while True:
+                    engine = self._running_engine()
+                    if engine is not None and engine is self._reloaded_engine:
+                        return engine
+                    if self._is_stopping() or self.opal_server_connectivity_disabled:
+                        msg = "OPA or the connection to the OPAL server was stopped"
+                        raise UpdateDroppedError(msg)
+                    self._limit_the_import()
+                    await asyncio.sleep(_POLL_SECONDS)
+        finally:
+            self._writes_waiting -= int(with_a_write)
 
     def _limit_the_import(self) -> None:
+        """Let the import go on for _IMPORT_LIMIT_SECONDS more, once a write waits for it."""
         limit = self._import_limit
-        if limit is not None and limit.when() is None:
+        if self._writes_waiting and limit is not None and limit.when() is None:
             limit.reschedule(asyncio.get_running_loop().time() + _IMPORT_LIMIT_SECONDS)
 
     async def _import_within_the_limit(self) -> _CheckedBackup | None:

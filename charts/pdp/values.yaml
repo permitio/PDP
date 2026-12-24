@@ -219,6 +219,9 @@ offlineMode:
   # PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD to 36, and failureThreshold to 18 in the default
   # liveness probe. A backup that takes longer to load needs more in both places: set the variable
   # in pdp.pdpEnvs and your own pdp.probes.liveness, which the chart uses as they are.
+  # While the PDP can reach the control plane, a policy update, or data that it fetched, waits 60
+  # seconds at most for the backup. The PDP then stops loading the backup and gets the policy and
+  # data from the control plane.
   enabled: false
   # Without persistence the backup is in an emptyDir volume: a restarted container finds it, and a
   # replaced pod (a rollout, an eviction, a drained node) does not. With it, the backup is in a

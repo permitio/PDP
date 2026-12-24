@@ -1055,6 +1055,54 @@ async def test_an_import_that_hangs_is_given_up_for_an_update(
     assert any("import of the policy store backup did not end within 0" in x for x in logged)
 
 
+@pytest.mark.parametrize("update", ["data", "change-of-the-policy"])
+async def test_an_update_with_nothing_to_write_yet_does_not_cut_the_import_short(
+    ordered: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch, update: str
+) -> None:
+    """A data update fetches its data once it began, and a change of a lost version is dropped."""
+    paused, reload = await _restarted_with_a_paused_import(ordered, backup, monkeypatch)
+    monkeypatch.setattr(offline_store, "_IMPORT_LIMIT_SECONDS", 0)
+    if update == "data":
+        waiting = asyncio.create_task(ordered.sync_data(NEW_DATA))
+    else:
+        waiting = asyncio.create_task(ordered.sync_policy(NEW_POLICIES, since="new"))
+    assert await ordered.is_held_back(waiting)
+
+    paused.go_on.set()
+    await reload
+    assert ordered.opa_policies == POLICIES
+    assert await ordered.is_ready()
+    if update == "data":
+        await waiting
+        await ordered.backup_store()
+        assert json.loads(backup.read_text()) == {**BACKUP, "data": NEW_DATA}
+    else:
+        with pytest.raises(UpdateDroppedError, match="does not have"):
+            await waiting
+
+
+async def test_an_import_that_hangs_is_given_up_for_data_that_was_fetched(
+    ordered: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The data update began before OPA restarted, and has its data when it waits."""
+    _write(backup)
+    await ordered.load_store_from_backup()
+    paused = PausedImport(monkeypatch)
+    transaction = ordered.policy_store.transaction_context("data", TransactionType.data)
+    async with transaction as store:
+        ordered.restart_opa()
+        reload = asyncio.create_task(ordered.load_store_from_backup())
+        await paused.halfway.wait()
+        monkeypatch.setattr(offline_store, "_IMPORT_LIMIT_SECONDS", 0)
+        # It does not wait for the paused import to go on.
+        await asyncio.wait_for(ordered.updater.write(_entry(), NEW_DATA, store), timeout=10)
+
+    paused.go_on.set()
+    await reload
+    assert ordered.opa_policies == {"p0.rego": POLICIES["p0.rego"]}
+    assert not await ordered.is_ready()
+
+
 async def test_updates_wait_for_an_opa_that_takes_long_to_start(
     ordered: OrderedPDP, backup: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

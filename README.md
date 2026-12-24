@@ -50,7 +50,9 @@ configuration:
   data from the control plane. With Docker, also pass
   `-e PDP_HORIZON_HEALTH_CHECK_FAILURE_THRESHOLD=36`: it gives OPA 3 minutes to load them before the
   PDP restarts its policy process, instead of one. The Helm chart does this by itself. A load that
-  takes more than 3 minutes needs a higher value.
+  takes more than 3 minutes needs a higher value. While the PDP can reach the control plane, a
+  policy update, or data that it fetched, waits 60 seconds at most for the backup. The PDP then
+  stops loading the backup and gets the policy and data from the control plane.
 - In the Helm chart, set `offlineMode.enabled`, and `offlineMode.persistence.enabled` to keep the
   backup when a pod is replaced. The claim stays when you uninstall the release. A release with
   another name must name it in `offlineMode.persistence.existingClaim`.
