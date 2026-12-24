@@ -108,6 +108,8 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+      # The cooldown is for releases that others publish. These actions are Permit's own.
+      exclude: ["permitio/actions*"]
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
