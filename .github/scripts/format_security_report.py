@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Summarise the scheduled security scan for its Slack message, as JSON.
+"""Write what the scheduled security scan found for its Slack message, one file per report.
 
 Its sources: Trivy over each published tag, Docker Scout over `latest`, and the
 repository's open Dependabot alerts - each reporting CRITICAL/HIGH findings that the
 waiver list (.trivyignore.yaml / the OpenVEX doc) does not already answer - plus Trivy and
 pip-audit over uv.lock and the requirements files, and cargo audit over Cargo.lock, which
-report every advisory they know. The same advisory seen by
-several sources or tags is ONE finding, naming every source that saw it, so agreeing
-scanners never read as several problems.
+report every advisory they know.
 
-The summary holds one entry per source (its part of the message, its findings by severity,
-or why it did not complete) and the merged findings, worst first, each with its packages,
-advisory link and remediation. .github/scripts/security-slack.ts words the Slack message
-from it, and escapes every scanner-supplied string there: this script writes them as the
-scanners gave them.
+Each source gets one file, named after its report, in the `findings` format of the Slack
+action (https://github.com/permitio/actions/blob/main/slack-notify/docs/reports.md): what it
+scanned, its findings, and why it did not complete. The action merges the same advisory seen
+by several sources or tags into ONE finding that names every source, so agreeing scanners
+never read as several problems. For that, every source gives an advisory the same fix and
+advice (:func:`share_remediation`). The action escapes every scanner-supplied string: this
+script writes them as the scanners gave them.
 
 A source whose report is missing or unreadable is marked incomplete, never clean. Findings
-are not failures: this script exits 0 once it has written the summary, and the workflow
+are not failures: this script exits 0 once it has written the files, and the workflow
 keeps the run green when the scans ran. Only a usage error exits non-zero.
 """
 
@@ -25,7 +25,8 @@ import importlib.util
 import json
 import re
 import sys
-from dataclasses import dataclass, field, replace
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, cast
@@ -33,7 +34,7 @@ from typing import TYPE_CHECKING, Any, cast
 SCRIPTS = Path(__file__).resolve().parent
 
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unscored": 4}
-# The severity names the summary uses: security-slack.ts's Severity.
+# The severity names of the Slack action.
 SEVERITY_LABEL = {
     "critical": "CRITICAL",
     "high": "HIGH",
@@ -94,39 +95,44 @@ else:
 
 @dataclass
 class Finding:
-    """One advisory affecting one or more packages, as seen by one or more sources."""
+    """One advisory affecting one package, as one source reports it."""
 
-    id: str
+    # The scanner's id first, then the aliases.
+    ids: list[str]
     severity: str
     score: float | None
     title: str
     url: str
-    remediation: str
-    packages: list[str] = field(default_factory=list)
-    sources: list[str] = field(default_factory=list)
-    aliases: set[str] = field(default_factory=set)
+    package: str
+    # Empty when the source does not say.
+    installed: str = ""
+    # Empty when no fix is released.
+    fix: str = ""
+    # Who has to act, and how.
+    advice: str = ""
+    # The lockfile or the ecosystem that has the package, when the source names one.
+    where: str = ""
     # Who has to act (classify_image_cves.classify): set on a Trivy finding and on a Docker Scout
     # one in an Alpine package, '' on any other.
     action: str = ""
-    # A Trivy finding whose image holds the version main's uv.lock still has: its remediation
+    # A Trivy finding whose image holds the version main's uv.lock still has: its advice
     # says a release cannot clear it (classify_image_cves.lock_still_flagged).
     lock_still_flagged: bool = False
 
 
 @dataclass
 class Source:
-    """One scanner run: its findings, or why it has none to give.
+    """One scanner run: its findings, or why it has none to give."""
 
-    `part` is the part of the Slack message it belongs to: trivy, scout, python-audit,
-    cargo-audit or dependabot-alerts.
-    """
-
-    part: str
+    # The name of its file, without the suffix.
     name: str
+    # What it scanned.
     scope: str
     findings: list[Finding] = field(default_factory=list)
-    complete: bool = True
-    note: str = ""
+    # Why it did not complete; empty when it did.
+    incomplete: str = ""
+    # What it says that is not a finding.
+    notes: list[str] = field(default_factory=list)
 
 
 def normalise_severity(value: object, score: float | None = None) -> str:
@@ -152,10 +158,8 @@ def _float(value: object) -> float | None:
     return number if number > 0 else None
 
 
-def _remediation(fixed: str, hint: str = "") -> str:
-    if not fixed:
-        return "no fix released"
-    return f"fix: {fixed}, {hint}" if hint else f"fix: {fixed}"
+def _count(number: int, one: str, many: str) -> str:
+    return f"{number} {one if number == 1 else many}"
 
 
 # --- Trivy -------------------------------------------------------------------------
@@ -185,16 +189,16 @@ def trivy_source(tag: str, report: Path, pins: set[str], locked: dict[str, set[s
     (classify_image_cves.require_scanned()). Skipping what does not fit would report a broken
     scan as "no high/critical vulnerabilities found" and keep Slack quiet.
     """
-    source = Source(part="trivy", name="Trivy", scope=f"pdp-v2:{tag}")
+    source = Source(name=report.stem, scope=f"pdp-v2:{tag}")
     data, error = scan_report.read_json(report)
     if data is None:
-        source.complete, source.note = False, _unreadable(report, error)
+        source.incomplete = _unreadable(report, error)
         return source
     try:
         rows = list(classifier.vulnerabilities(data, report))
         classifier.require_scanned(data, report)
     except classifier.ReportUnreadableError as exc:
-        source.complete, source.note = False, _unreadable(report, str(exc))
+        source.incomplete = _unreadable(report, str(exc))
         return source
     seen: set[tuple[str, str]] = set()
     for result, vuln in rows:
@@ -208,20 +212,21 @@ def trivy_source(tag: str, report: Path, pins: set[str], locked: dict[str, set[s
         action = classifier.classify(
             {"pkg": pkg, "fixed": fixed, "type": str(result.get("Type") or "?")}, pins
         )
-        hint = classifier.lock_note(pkg, action, locked, installed=installed) or _ACTION_HINT.get(
+        advice = classifier.lock_note(pkg, action, locked, installed=installed) or _ACTION_HINT.get(
             action, ""
         )
         score = _trivy_score(vuln)
         source.findings.append(
             Finding(
-                id=cve,
+                ids=[cve],
                 severity=normalise_severity(vuln.get("Severity"), score),
                 score=score,
                 title=str(vuln.get("Title") or ""),
                 url=str(vuln.get("PrimaryURL") or ""),
-                remediation=_remediation(fixed, hint),
-                packages=[f"{pkg}@{installed}"],
-                sources=[f"Trivy {tag}"],
+                package=pkg,
+                installed=installed,
+                fix=fixed,
+                advice=advice,
                 action=action,
                 lock_still_flagged=classifier.lock_still_flagged(
                     pkg, action, locked, installed=installed
@@ -257,14 +262,14 @@ def _scout_action(purl: str, fixed: str) -> str:
     return classifier.classify({"pkg": match.group("name"), "fixed": fixed, "type": "alpine"})
 
 
-def _purl_display(purl: str) -> str:
+def _purl_package(purl: str) -> tuple[str, str]:
+    """The name and the version in a package URL; the version is '' when it has none."""
     match = _PURL.match(purl)
     if not match:
-        return purl or "?"
-    # `name` takes part in every match; typeshed types any named group as `str | Any`.
-    name = cast("str", match.group("name"))
-    version = match.group("version")
-    return f"{name}@{version}" if version else name
+        return purl or "?", ""
+    # typeshed types any named group as `str | Any`; `version` is None when the URL has none.
+    name, version = cast("tuple[str, str | None]", match.group("name", "version"))
+    return name, version or ""
 
 
 def _scout_title(rule: dict[str, Any]) -> str:
@@ -287,10 +292,10 @@ def _unreadable(path: Path, reason: str) -> str:
 
 def scout_source(tag: str, sarif: Path) -> Source:
     """Findings from Docker Scout's VEX-filtered gate SARIF on `permitio/pdp-v2:<tag>`."""
-    source = Source(part="scout", name="Docker Scout", scope=f"pdp-v2:{tag}")
+    source = Source(name=sarif.stem, scope=f"pdp-v2:{tag}")
     data, error = scan_report.read_json(sarif)
     if data is None:
-        source.complete, source.note = False, _unreadable(sarif, error)
+        source.incomplete = _unreadable(sarif, error)
         return source
     for run in data.get("runs") or []:
         if not isinstance(run, dict):
@@ -311,16 +316,17 @@ def scout_source(tag: str, sarif: Path) -> Source:
             fixed = fields.get("fixed version", "")
             fixed = "" if fixed.lower() in ("", "not fixed") else fixed
             purl = fields.get("package", "")
+            package, installed = _purl_package(purl)
             source.findings.append(
                 Finding(
-                    id=advisory,
+                    ids=[advisory],
                     severity=normalise_severity(fields.get("severity"), score),
                     score=score,
                     title=_scout_title(rule),
                     url=str(rule.get("helpUri") or ""),
-                    remediation=_remediation(fixed),
-                    packages=[_purl_display(purl)],
-                    sources=[f"Docker Scout {tag}"],
+                    package=package,
+                    installed=installed,
+                    fix=fixed,
                     action=_scout_action(purl, fixed),
                 )
             )
@@ -339,18 +345,15 @@ def _alert_score(advisory: dict[str, Any]) -> float | None:
     return _float((advisory.get("cvss") or {}).get("score"))
 
 
-def dependabot_source(alerts: Path | None, waived: set[str]) -> tuple[Source, int]:
-    """Unwaived open critical/high Dependabot alerts, and how many the waivers answered."""
-    source = Source(part="dependabot-alerts", name="Dependabot alerts", scope="all ecosystems")
-    if alerts is None:
-        source.complete, source.note = False, "the alert feed was not fetched"
-        return source, 0
+def dependabot_source(alerts: Path, waived: set[str]) -> Source:
+    """Unwaived open critical/high Dependabot alerts, noting how many the waivers answered."""
+    source = Source(name=alerts.stem, scope="all ecosystems")
     try:
         entries = dependabot.parse_feed(dependabot.read_feed(alerts), str(alerts))
         normalised = [(dependabot.normalize(entry), entry) for entry in entries]
     except dependabot.AlertFeedError as exc:
-        source.complete, source.note = False, str(exc)
-        return source, 0
+        source.incomplete = str(exc)
+        return source
     waived_count = 0
     for alert, entry in normalised:
         if alert.state != "open" or alert.severity not in dependabot.REPORTABLE_SEVERITIES:
@@ -366,61 +369,66 @@ def dependabot_source(alerts: Path | None, waived: set[str]) -> tuple[Source, in
         score = _alert_score(advisory)
         source.findings.append(
             Finding(
-                id=alert.identifier,
+                ids=list(
+                    dict.fromkeys(
+                        i for i in (alert.identifier, alert.cve_id, alert.ghsa_id) if i is not None
+                    )
+                ),
                 severity=normalise_severity(alert.severity, score),
                 score=score,
                 title=str(advisory.get("summary") or ""),
                 url=str(entry.get("html_url") or ""),
-                remediation=_remediation(str(patched or "")),
-                packages=[f"{package.get('name') or '?'} ({package.get('ecosystem') or '?'})"],
-                sources=["Dependabot"],
-                aliases={i for i in (alert.cve_id, alert.ghsa_id) if i is not None},
+                package=str(package.get("name") or "?"),
+                fix=str(patched or ""),
+                where=str(package.get("ecosystem") or ""),
             )
         )
-    return source, waived_count
+    if waived_count:
+        source.notes.append(
+            _count(waived_count, "waived Dependabot alert", "waived Dependabot alerts")
+        )
+    return source
 
 
 # --- cargo audit ---------------------------------------------------------------------
 
 
-def cargo_source(report: Path | None) -> tuple[Source, int]:
-    """Vulnerable crates from `cargo audit --json`, and its count of unmaintained or yanked ones."""
-    source = Source(part="cargo-audit", name="cargo audit", scope="Cargo.lock")
-    if report is None:
-        source.complete, source.note = False, "no report"
-        return source, 0
+def cargo_source(report: Path) -> Source:
+    """Vulnerable crates from `cargo audit --json`, noting how many are unmaintained or yanked."""
+    source = Source(name=report.stem, scope="Cargo.lock")
     data, error = scan_report.read_json(report)
     if data is None:
-        source.complete, source.note = False, _unreadable(report, error)
-        return source, 0
+        source.incomplete = _unreadable(report, error)
+        return source
     problem = cargo_audit.report_problem(data)
     if problem:
-        source.complete, source.note = False, _unreadable(report, problem)
-        return source, 0
+        source.incomplete = _unreadable(report, problem)
+        return source
     for entry in data["vulnerabilities"]["list"]:
         if not isinstance(entry, dict):
             continue
         advisory = entry.get("advisory") or {}
         package = entry.get("package") or {}
-        advisory_id = str(advisory.get("id") or "?")
+        aliases = [str(alias) for alias in advisory.get("aliases") or [] if alias]
         score = cargo_audit.cvss3_base_score(str(advisory.get("cvss") or ""))
         source.findings.append(
             Finding(
-                id=advisory_id,
+                ids=[str(advisory.get("id") or "?"), *aliases],
                 severity=normalise_severity(None, score),
                 score=score or None,
                 title=str(advisory.get("title") or ""),
                 url=cargo_audit.advisory_url(advisory),
-                remediation=_remediation(
-                    ", ".join((entry.get("versions") or {}).get("patched") or [])
-                ),
-                packages=[f"{package.get('name') or '?'}@{package.get('version') or '?'}"],
-                sources=["cargo audit"],
-                aliases={str(alias) for alias in advisory.get("aliases") or [] if alias},
+                package=str(package.get("name") or "?"),
+                installed=str(package.get("version") or "?"),
+                fix=", ".join((entry.get("versions") or {}).get("patched") or []),
             )
         )
-    warnings = data.get("warnings") or {}
-    return source, sum(len(items) for items in warnings.values() if isinstance(items, list))
+    kinds = (data.get("warnings") or {}).values()
+    warnings = sum(len(items) for items in kinds if isinstance(items, list))
+    if warnings:
+        count = _count(warnings, "cargo audit warning", "cargo audit warnings")
+        source.notes.append(f"{count}: unmaintained or yanked crates")
+    return source
 
 
 # --- Python audit --------------------------------------------------------------------
@@ -439,30 +447,26 @@ def _has_uv_dev_dependencies(data: dict[str, Any]) -> bool:
     return False
 
 
-def python_trivy_source(report: Path | None, pins: set[str]) -> Source:
+def python_trivy_source(report: Path, pins: set[str]) -> Source:
     """Findings from Trivy's filesystem scan of uv.lock and the requirements files.
 
     The scan runs with `list-all-pkgs` and the dev dependencies included, as the python audit
     gate in tests.yml does, so a report without uv.lock's dev group read only part of the lock
     and is incomplete.
     """
-    source = Source(part="python-audit", name="Trivy", scope=PYTHON_SCOPE)
-    if report is None:
-        source.complete, source.note = False, "no report"
-        return source
+    source = Source(name=report.stem, scope=PYTHON_SCOPE)
     data, error = scan_report.read_json(report)
     if data is None:
-        source.complete, source.note = False, _unreadable(report, error)
+        source.incomplete = _unreadable(report, error)
         return source
     try:
         rows = list(classifier.vulnerabilities(data, report))
         classifier.require_scanned(data, report, classifier.LANGUAGE_PACKAGES)
     except classifier.ReportUnreadableError as exc:
-        source.complete, source.note = False, _unreadable(report, str(exc))
+        source.incomplete = _unreadable(report, str(exc))
         return source
     if not _has_uv_dev_dependencies(data):
-        source.complete = False
-        source.note = (
+        source.incomplete = (
             f"{report.name} lists no uv.lock dev dependencies, so Trivy did not read the whole "
             "lockfile."
         )
@@ -474,14 +478,16 @@ def python_trivy_source(report: Path | None, pins: set[str]) -> Source:
         score = _trivy_score(vuln)
         source.findings.append(
             Finding(
-                id=str(vuln.get("VulnerabilityID") or "?"),
+                ids=[str(vuln.get("VulnerabilityID") or "?")],
                 severity=normalise_severity(vuln.get("Severity"), score),
                 score=score,
                 title=str(vuln.get("Title") or ""),
                 url=str(vuln.get("PrimaryURL") or ""),
-                remediation=_remediation(fixed, _ACTION_HINT.get(action, "")),
-                packages=[f"{pkg}@{vuln.get('InstalledVersion') or '?'}"],
-                sources=[f"Trivy {result.get('Target') or 'filesystem'}"],
+                package=pkg,
+                installed=str(vuln.get("InstalledVersion") or "?"),
+                fix=fixed,
+                advice=_ACTION_HINT.get(action, ""),
+                where=str(result.get("Target") or ""),
                 action=action,
             )
         )
@@ -512,44 +518,41 @@ def pip_audit_source(scope: str, report: Path, waived: set[str]) -> Source:
     advisory waived in .trivyignore.yaml, under its own id or an alias, is left out, as Trivy
     leaves it out.
     """
-    source = Source(part="python-audit", name="pip-audit", scope=scope)
+    source = Source(name=report.stem, scope=scope)
     data, error = scan_report.read_json(report)
     if data is None:
-        source.complete, source.note = False, _unreadable(report, error)
+        source.incomplete = _unreadable(report, error)
         return source
     dependencies = data.get("dependencies")
     if not isinstance(dependencies, list) or not dependencies:
-        source.complete = False
-        source.note = f"{report.name} has no audited dependencies, so pip-audit read nothing."
+        source.incomplete = f"{report.name} has no audited dependencies, so pip-audit read nothing."
         return source
     for dependency in dependencies:
         if not isinstance(dependency, dict):
             continue
-        package = f"{dependency.get('name') or '?'}@{dependency.get('version') or '?'}"
         for vuln in dependency.get("vulns") or []:
             if not isinstance(vuln, dict):
                 continue
             advisory_id = str(vuln.get("id") or "?")
-            aliases = {str(alias) for alias in vuln.get("aliases") or [] if alias}
-            if waived & (aliases | {advisory_id}):
+            ids = [advisory_id, *(str(alias) for alias in vuln.get("aliases") or [] if alias)]
+            if waived.intersection(ids):
                 continue
             source.findings.append(
                 Finding(
-                    id=advisory_id,
+                    ids=ids,
                     severity="unscored",
                     score=None,
                     title=_first_prose_line(str(vuln.get("description") or "")),
                     url=f"https://osv.dev/vulnerability/{advisory_id}",
-                    remediation=_remediation(", ".join(vuln.get("fix_versions") or [])),
-                    packages=[package],
-                    sources=["pip-audit"],
-                    aliases=aliases,
+                    package=str(dependency.get("name") or "?"),
+                    installed=str(dependency.get("version") or "?"),
+                    fix=", ".join(vuln.get("fix_versions") or []),
                 )
             )
     return source
 
 
-# --- Merge and summarise --------------------------------------------------------------
+# --- One remediation per advisory ----------------------------------------------------
 
 
 def _work_rank(finding: Finding) -> tuple[int, int]:
@@ -576,70 +579,59 @@ def _work_rank(finding: Finding) -> tuple[int, int]:
     return classifier.ACTION_ORDER[finding.action], 2
 
 
-def merge(sources: list[Source]) -> list[Finding]:
-    """One finding per advisory across every source, keeping the worst severity seen.
+def _by_advisory(findings: Iterable[Finding]) -> list[list[Finding]]:
+    """The findings of each advisory: a chain of shared ids and aliases connects them."""
+    groups: list[list[Finding]] = []
+    for finding in findings:
+        ids = set(finding.ids) - {"", "?"}
+        same: list[list[Finding]] = []
+        others: list[list[Finding]] = []
+        for group in groups:
+            shares = any(not ids.isdisjoint(known.ids) for known in group)
+            (same if shares else others).append(group)
+        groups = [*others, [*(known for group in same for known in group), finding]]
+    return groups
 
-    The remediation is that of the owner with the most work left (:func:`_work_rank`), the
-    first one seen among equals. One advisory can hit packages with different owners - an
-    Alpine package a release rebuild clears and a Python package it cannot, whether Trivy or
-    Dependabot reports that one - and the line must not tell a reader that a release clears
-    it. Likewise a Trivy tag whose image main's uv.lock still matches outranks another tag's
+
+def share_remediation(sources: Iterable[Source]) -> None:
+    """Give every finding of an advisory, in every source, one fix and one advice.
+
+    They are those of the owner with the most work left (:func:`_work_rank`), the first one
+    seen among equals. One advisory can hit packages with different owners - an Alpine package
+    a release rebuild clears and a Python package it cannot, whether Trivy or Dependabot
+    reports that one - and the message must not tell a reader that a release clears it.
+    Likewise a Trivy tag whose image main's uv.lock still matches outranks another tag's
     "cutting a release clears each finding whose fix that version carries", which would leave
-    the call open.
+    the call open. The action merges findings that share an id and the fix, so the packages of
+    one advisory are one line of the message.
     """
-    by_id: dict[str, Finding] = {}
-    merged: list[Finding] = []
-    for finding in (f for s in sources for f in s.findings):
-        keys = {finding.id, *finding.aliases} - {"", "?"}
-        existing = next((by_id[k] for k in keys if k in by_id), None)
-        if existing is None:
-            existing = replace(finding, packages=[], sources=[], aliases=set())
-            merged.append(existing)
-        elif SEVERITY_ORDER[finding.severity] < SEVERITY_ORDER[existing.severity]:
-            existing.severity, existing.score = finding.severity, finding.score
-        if _work_rank(finding) < _work_rank(existing):
-            existing.remediation, existing.action = finding.remediation, finding.action
-            existing.lock_still_flagged = finding.lock_still_flagged
-        existing.title = existing.title or finding.title
-        existing.aliases |= keys
-        existing.packages += [p for p in finding.packages if p not in existing.packages]
-        existing.sources += [s for s in finding.sources if s not in existing.sources]
-        for key in keys:
-            by_id[key] = existing
-    return sorted(merged, key=lambda f: (SEVERITY_ORDER[f.severity], -(f.score or 0), f.id))
+    for group in _by_advisory(finding for source in sources for finding in source.findings):
+        owner = min(group, key=_work_rank)
+        for finding in group:
+            finding.fix, finding.advice = owner.fix, owner.advice
 
 
-def _counts(findings: list[Finding]) -> dict[str, int]:
-    """How many findings of each severity, under the summary's severity names."""
+def findings_report(source: Source) -> dict[str, Any]:
+    """One source in the `findings` format of the Slack action, which ends a reason with a stop."""
     return {
-        label: sum(1 for f in findings if f.severity == severity)
-        for severity, label in SEVERITY_LABEL.items()
-    }
-
-
-def source_entry(source: Source) -> dict[str, Any]:
-    """One source in the summary: its part, what it scanned, and its findings or why none."""
-    return {
-        "part": source.part,
-        "name": source.name,
-        "scope": source.scope,
-        "complete": source.complete,
-        "note": source.note,
-        "counts": _counts(source.findings),
-    }
-
-
-def finding_entry(finding: Finding) -> dict[str, Any]:
-    """One merged finding in the summary, with the text the scanners gave."""
-    return {
-        "id": finding.id,
-        "severity": SEVERITY_LABEL[finding.severity],
-        "score": finding.score,
-        "title": finding.title,
-        "url": finding.url,
-        "remediation": finding.remediation,
-        "packages": finding.packages,
-        "sources": finding.sources,
+        "scanned": source.scope,
+        "incomplete": [source.incomplete.rstrip(".")] if source.incomplete else [],
+        "notes": source.notes,
+        "findings": [
+            {
+                "severity": SEVERITY_LABEL[finding.severity],
+                "score": finding.score,
+                "ids": finding.ids,
+                "url": finding.url,
+                "title": finding.title,
+                "package": finding.package,
+                "installed": [finding.installed] if finding.installed else [],
+                "fix": finding.fix or None,
+                "advice": finding.advice,
+                "where": [finding.where] if finding.where else [],
+            }
+            for finding in source.findings
+        ],
     }
 
 
@@ -657,7 +649,7 @@ def _tag_path(value: str) -> tuple[str, Path]:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse the command line; `argv` None reads sys.argv."""
     ap = argparse.ArgumentParser(
-        description="Summarise the scheduled security scan for its Slack message, as JSON."
+        description="Write what the scheduled security scan found for its Slack message."
     )
     ap.add_argument(
         "--trivy",
@@ -665,97 +657,78 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=_tag_path,
         default=[],
         help=(
-            "TAG=trivy.json, once per tag that was meant to be scanned; a missing file reads as "
-            "incomplete."
+            "TAG=trivy.json, once per tag that was meant to be scanned; a missing file, here and "
+            "below, reads as incomplete."
         ),
     )
     ap.add_argument(
-        "--scout", type=_tag_path, help="TAG=gate.sarif from the VEX-filtered Scout gate."
+        "--scout",
+        type=_tag_path,
+        required=True,
+        help="TAG=gate.sarif from the VEX-filtered Scout gate.",
     )
     ap.add_argument(
         "--python-trivy",
         type=Path,
+        required=True,
         help="Trivy filesystem JSON report over uv.lock and the requirements files.",
     )
     ap.add_argument(
         "--pip-audit",
         action="append",
         type=_tag_path,
-        default=[],
+        required=True,
         help="SCOPE=pip-audit.json, once per requirements set pip-audit read.",
     )
-    ap.add_argument("--cargo", type=Path, help="`cargo audit --json` report for Cargo.lock.")
     ap.add_argument(
-        "--dependabot", type=Path, help="Open Dependabot alerts JSON (gh api --paginate)."
+        "--cargo", type=Path, required=True, help="`cargo audit --json` report for Cargo.lock."
     )
-    ap.add_argument("--json", type=Path, required=True, help="Write the summary here.")
+    ap.add_argument(
+        "--dependabot",
+        type=Path,
+        required=True,
+        help="Open Dependabot alerts JSON (gh api --paginate).",
+    )
+    ap.add_argument(
+        "--findings-dir",
+        type=Path,
+        required=True,
+        help="Write one file per report here, named after the report.",
+    )
     return ap.parse_args(argv)
 
 
-def build(args: argparse.Namespace) -> dict[str, Any]:
-    """Read every source's report and return the summary security-slack.ts words."""
+def read_sources(args: argparse.Namespace) -> list[Source]:
+    """Read every report the command line names."""
     pins = classifier.exact_pins()
     locked = classifier.locked_versions()
-    sources = [trivy_source(tag, path, pins, locked) for tag, path in args.trivy]
-    if not sources:
-        sources.append(
-            Source(
-                part="trivy",
-                name="Trivy",
-                scope="published tags",
-                complete=False,
-                note="no tag was scanned",
-            )
-        )
-    if args.scout:
-        sources.append(scout_source(*args.scout))
-    else:
-        sources.append(
-            Source(
-                part="scout",
-                name="Docker Scout",
-                scope="pdp-v2:latest",
-                complete=False,
-                note="no report",
-            )
-        )
     waived_ids = dependabot.waived_cve_ids()
-    sources.append(python_trivy_source(args.python_trivy, pins))
-    if args.pip_audit:
-        sources += [pip_audit_source(scope, path, waived_ids) for scope, path in args.pip_audit]
-    else:
-        sources.append(
-            Source(
-                part="python-audit",
-                name="pip-audit",
-                scope="uv.lock",
-                complete=False,
-                note="no report",
-            )
-        )
-    cargo, warnings = cargo_source(args.cargo)
-    alerts, waived = dependabot_source(args.dependabot, waived_ids)
-    sources += [cargo, alerts]
-    return {
-        "sources": [source_entry(source) for source in sources],
-        "findings": [finding_entry(finding) for finding in merge(sources)],
-        "cargo_warnings": warnings,
-        "dependabot_waived": waived,
-    }
+    return [
+        *(trivy_source(tag, path, pins, locked) for tag, path in args.trivy),
+        scout_source(*args.scout),
+        python_trivy_source(args.python_trivy, pins),
+        *(pip_audit_source(scope, path, waived_ids) for scope, path in args.pip_audit),
+        cargo_source(args.cargo),
+        dependabot_source(args.dependabot, waived_ids),
+    ]
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Write the summary.
+    """Write the file of each report.
 
     Args:
         argv: The command-line arguments; None reads sys.argv.
 
     Returns:
-        Always 0 once the summary is written: findings are not failures.
+        Always 0 once the files are written: findings are not failures.
     """
     args = parse_args(argv)
-    summary = build(args)
-    args.json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    sources = read_sources(args)
+    share_remediation(sources)
+    args.findings_dir.mkdir(parents=True, exist_ok=True)
+    for source in sources:
+        text = json.dumps(findings_report(source), indent=2) + "\n"
+        (args.findings_dir / f"{source.name}.json").write_text(text, encoding="utf-8")
     return 0
 
 

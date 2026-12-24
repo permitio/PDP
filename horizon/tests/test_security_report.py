@@ -1,4 +1,4 @@
-"""Tests for .github/scripts/format_security_report.py, the scheduled scan's JSON summary."""
+"""Tests for .github/scripts/format_security_report.py, the scheduled scan's findings."""
 
 import importlib.util
 import json
@@ -26,8 +26,9 @@ def _load():
 
 report = _load()
 
-# The `run` fixture: write the inputs given by keyword, run the CLI, return the summary.
-type RunReport = Callable[..., dict[str, Any]]
+type Files = dict[str, dict[str, Any]]
+# The `run` fixture: write the reports given by keyword, run the CLI, return the files it wrote.
+type RunReport = Callable[..., Files]
 
 
 # The `Results` entry Trivy writes for an image whose OS it detected, findings or not.
@@ -138,6 +139,7 @@ def _python_trivy(*vulns, result=UV_RESULT):
 
 
 CLEAN_PYTHON_TRIVY = _python_trivy()
+CLEAN_SCOUT = _sarif()
 
 
 def _pip_audit(*vulns, name="httpx", version="0.28.1"):
@@ -195,160 +197,155 @@ def _crate(rustsec, cvss=None, *, name="rmcp", version="0.12.0", aliases=(), pat
 
 @pytest.fixture
 def run(tmp_path, monkeypatch):
-    """Write the given inputs, run the CLI, and return the summary it wrote."""
+    """Write the given reports, run the CLI, and return the files it wrote, by name."""
     monkeypatch.setattr(report.dependabot, "waived_cve_ids", lambda: {"CVE-2099-0001"})
+    reports = tmp_path / "reports"
+    reports.mkdir()
+
+    def _write(name: str, data: object) -> str:
+        """Write one report, unless it is None: that one is missing."""
+        path = reports / name
+        if data is not None:
+            text = data if isinstance(data, str) else json.dumps(data)
+            path.write_text(text, encoding="utf-8")
+        return str(path)
 
     def _run(
         *,
         trivy=None,
-        scout=None,
-        alerts=None,
+        scout=CLEAN_SCOUT,
+        alerts=(),
         cargo=CLEAN_CARGO,
         python_trivy=CLEAN_PYTHON_TRIVY,
         pip_audit=CLEAN_PIP_AUDIT,
     ):
         args = []
         for tag, data in (trivy or {}).items():
-            path = tmp_path / f"trivy-{tag}.json"
-            if data is not None:
-                path.write_text(
-                    json.dumps(data) if isinstance(data, dict) else data, encoding="utf-8"
-                )
-            args += ["--trivy", f"{tag}={path}"]
-        if scout is not None:
-            path = tmp_path / "scout.sarif"
-            path.write_text(
-                json.dumps(scout) if isinstance(scout, dict) else scout, encoding="utf-8"
-            )
-            args += ["--scout", f"latest={path}"]
-        if alerts is not None:
-            path = tmp_path / "alerts.json"
-            path.write_text(
-                json.dumps(alerts) if isinstance(alerts, list) else alerts, encoding="utf-8"
-            )
-            args += ["--dependabot", str(path)]
-        for flag, data, name in (("--python-trivy", python_trivy, "trivy-python.json"),):
-            if data is not None:
-                path = tmp_path / name
-                path.write_text(
-                    json.dumps(data) if isinstance(data, dict) else data, encoding="utf-8"
-                )
-                args += [flag, str(path)]
-        if pip_audit is not None:
-            path = tmp_path / "pip-audit.json"
-            path.write_text(
-                json.dumps(pip_audit) if isinstance(pip_audit, dict) else pip_audit,
-                encoding="utf-8",
-            )
-            args += ["--pip-audit", f"uv.lock={path}"]
-        if cargo is not None:
-            path = tmp_path / "cargo-audit.json"
-            path.write_text(
-                json.dumps(cargo) if isinstance(cargo, dict) else cargo, encoding="utf-8"
-            )
-            args += ["--cargo", str(path)]
-        out = tmp_path / "summary.json"
-        assert report.main([*args, "--json", str(out)]) == 0
-        return json.loads(out.read_text(encoding="utf-8"))
+            args += ["--trivy", f"{tag}={_write(f'trivy-{tag}.json', data)}"]
+        args += ["--scout", f"latest={_write('scout-latest-gate.sarif', scout)}"]
+        args += ["--python-trivy", _write("trivy-python.json", python_trivy)]
+        args += ["--pip-audit", f"uv.lock={_write('pip-audit-uv-lock.json', pip_audit)}"]
+        args += ["--cargo", _write("cargo-audit.json", cargo)]
+        args += ["--dependabot", _write("dependabot-alerts.json", alerts)]
+        out = tmp_path / "findings"
+        assert report.main([*args, "--findings-dir", str(out)]) == 0
+        return {
+            path.stem: json.loads(path.read_text(encoding="utf-8")) for path in out.glob("*.json")
+        }
 
     return _run
 
 
-NO_FINDINGS = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNKNOWN": 0}
-
-
-def _source(summary: dict[str, Any], part: str, scope: str | None = None) -> dict[str, Any]:
-    """The summary's one source of `part`, or of `part` and `scope`."""
-    [source] = [
-        s
-        for s in summary["sources"]
-        if s["part"] == part and (scope is None or s["scope"] == scope)
-    ]
-    return source
-
-
-def _finding(summary: dict[str, Any], *ids: str) -> dict[str, Any]:
-    """The summary's one finding whose id is one of `ids`."""
-    [finding] = [f for f in summary["findings"] if f["id"] in ids]
+def _finding(files: Files, name: str, advisory: str) -> dict[str, Any]:
+    """The one finding of the file `name` that has the id `advisory`."""
+    [finding] = [f for f in files[name]["findings"] if advisory in f["ids"]]
     return finding
 
 
-def _severe(summary: dict[str, Any]) -> int:
-    return sum(1 for f in summary["findings"] if f["severity"] in ("CRITICAL", "HIGH"))
-
-
-def test_all_clean_has_no_finding_and_every_source_complete(run):
-    summary = run(trivy={"latest": _trivy()}, scout=_sarif(), alerts=[])
-    assert summary["findings"] == []
-    assert summary["cargo_warnings"] == 0
-    assert summary["dependabot_waived"] == 0
-    assert [(s["part"], s["scope"]) for s in summary["sources"]] == [
-        ("trivy", "pdp-v2:latest"),
-        ("scout", "pdp-v2:latest"),
-        ("python-audit", "uv.lock and requirements files"),
-        ("python-audit", "uv.lock"),
-        ("cargo-audit", "Cargo.lock"),
-        ("dependabot-alerts", "all ecosystems"),
+def _remediations(files: Files, advisory: str) -> list[tuple[str | None, str]]:
+    """The fix and the advice of each finding of `advisory`, over every file."""
+    return [
+        (finding["fix"], finding["advice"])
+        for name in sorted(files)
+        for finding in files[name]["findings"]
+        if advisory in finding["ids"]
     ]
-    for source in summary["sources"]:
-        assert source["complete"] is True
-        assert source["note"] == ""
-        assert source["counts"] == NO_FINDINGS
 
 
-def test_same_cve_from_every_source_is_one_finding_naming_all_sources(run):
+def _incomplete(files: Files, name: str) -> str:
+    """The one reason why the source of the file `name` did not complete."""
+    [reason] = files[name]["incomplete"]
+    assert files[name]["findings"] == []
+    assert isinstance(reason, str)
+    return reason
+
+
+def test_a_clean_source_says_what_it_scanned_and_nothing_else(run):
+    files = run(trivy={"latest": _trivy()})
+    assert files == {
+        name: {"scanned": scanned, "incomplete": [], "notes": [], "findings": []}
+        for name, scanned in (
+            ("trivy-latest", "pdp-v2:latest"),
+            ("scout-latest-gate", "pdp-v2:latest"),
+            ("trivy-python", "uv.lock and requirements files"),
+            ("pip-audit-uv-lock", "uv.lock"),
+            ("cargo-audit", "Cargo.lock"),
+            ("dependabot-alerts", "all ecosystems"),
+        )
+    }
+
+
+def test_a_finding_has_every_field_the_message_shows(run, monkeypatch):
+    monkeypatch.setattr(report.classifier, "locked_versions", dict)
+    files = run(trivy={"latest": _trivy(_vuln("CVE-2026-0001"))})
+    assert files["trivy-latest"]["findings"] == [
+        {
+            "severity": "HIGH",
+            "score": 7.5,
+            "ids": ["CVE-2026-0001"],
+            "url": "https://avd.aquasec.com/nvd/cve-2026-0001",
+            "title": "OpenSSL issue",
+            "package": "libssl3",
+            "installed": ["3.5.7-r0"],
+            "fix": "3.5.8-r0",
+            "advice": "a release rebuild picks it up",
+            "where": [],
+        }
+    ]
+
+
+def test_same_cve_from_every_source_has_one_fix_and_one_advice(run):
     cve = "CVE-2026-0001"
-    summary = run(
+    files = run(
         trivy={"latest": _trivy(_vuln(cve)), "0.9.16": _trivy(_vuln(cve, pkg="libcrypto3"))},
         scout=_sarif({"id": cve, "purl": "pkg:apk/alpine/libssl3@3.5.7-r0"}),
         alerts=[_alert(7, cve, package="openssl")],
     )
-    finding = _finding(summary, cve)
-    assert finding["severity"] == "HIGH"
-    assert finding["sources"] == [
-        "Trivy latest",
-        "Trivy 0.9.16",
-        "Docker Scout latest",
-        "Dependabot",
-    ]
-    assert "libssl3@3.5.7-r0" in finding["packages"]
-    assert "libcrypto3@3.5.7-r0" in finding["packages"]
-    assert _severe(summary) == 1
-    # Each source counts what it saw, before the merge.
-    assert _source(summary, "trivy", "pdp-v2:latest")["counts"] == NO_FINDINGS | {"HIGH": 1}
-    assert _source(summary, "trivy", "pdp-v2:0.9.16")["counts"] == NO_FINDINGS | {"HIGH": 1}
+    packages = {
+        name: (_finding(files, name, cve)["package"], _finding(files, name, cve)["installed"])
+        for name in ("trivy-latest", "trivy-0.9.16", "scout-latest-gate", "dependabot-alerts")
+    }
+    assert packages == {
+        "trivy-latest": ("libssl3", ["3.5.7-r0"]),
+        "trivy-0.9.16": ("libcrypto3", ["3.5.7-r0"]),
+        "scout-latest-gate": ("alpine/libssl3", ["3.5.7-r0"]),
+        "dependabot-alerts": ("openssl", []),
+    }
+    # No classifier owns the Dependabot alert, so nothing says that a rebuild clears it.
+    assert _remediations(files, cve) == [("1.3.1", "")] * 4
 
 
-def test_ghsa_alias_merges_a_dependabot_alert_into_the_scanner_finding(run):
-    summary = run(
-        trivy={"latest": _trivy(_vuln("CVE-2026-0002"))},
-        scout=_sarif(),
+def test_a_dependabot_alert_has_the_ghsa_and_the_cve_of_its_advisory(run):
+    files = run(
         alerts=[_alert(3, None, ghsa="GHSA-zzzz-0002-cccc"), _alert(4, "CVE-2026-0002")],
     )
-    assert _severe(summary) == 2
-    assert _finding(summary, "GHSA-zzzz-0002-cccc")["sources"] == ["Dependabot"]
-    assert _finding(summary, "CVE-2026-0002")["sources"] == ["Trivy latest", "Dependabot"]
+    alone, both = files["dependabot-alerts"]["findings"]
+    assert alone["ids"] == ["GHSA-zzzz-0002-cccc"]
+    assert sorted(both["ids"]) == ["CVE-2026-0002", "GHSA-0004-aaaa-bbbb"]
+    assert (both["package"], both["installed"], both["where"]) == ("starlette", [], ["pip"])
+    assert both["url"] == "https://github.com/permitio/PDP/security/dependabot/4"
 
 
-def test_worst_severity_wins_on_merge(run):
+def test_each_source_keeps_its_own_severity(run):
     cve = "CVE-2026-0003"
-    summary = run(
+    files = run(
         trivy={"latest": _trivy(_vuln(cve, severity="HIGH", score=7.5))},
         scout=_sarif({"id": cve, "severity": "CRITICAL", "score": "9.8"}),
-        alerts=[],
     )
-    finding = _finding(summary, cve)
-    assert (finding["severity"], finding["score"]) == ("CRITICAL", 9.8)
+    rated = [
+        (_finding(files, name, cve)["severity"], _finding(files, name, cve)["score"])
+        for name in ("trivy-latest", "scout-latest-gate")
+    ]
+    assert rated == [("HIGH", 7.5), ("CRITICAL", 9.8)]
 
 
 def test_missing_report_is_incomplete_never_clean(run, tmp_path):
-    summary = run(trivy={"latest": _trivy(), "0.9.16": None}, scout=_sarif(), alerts=[])
-    source = _source(summary, "trivy", "pdp-v2:0.9.16")
-    assert source["complete"] is False
-    assert source["note"] != ""
-    # The note names the file, not the runner's path to it.
-    assert str(tmp_path) not in source["note"]
-    assert _source(summary, "trivy", "pdp-v2:latest")["complete"] is True
+    files = run(trivy={"latest": _trivy(), "0.9.16": None})
+    reason = _incomplete(files, "trivy-0.9.16")
+    assert "trivy-0.9.16.json" in reason
+    # The reason names the file, not the runner's path to it.
+    assert str(tmp_path) not in reason
+    assert files["trivy-latest"]["incomplete"] == []
 
 
 @pytest.mark.parametrize(
@@ -386,29 +383,39 @@ def test_missing_report_is_incomplete_never_clean(run, tmp_path):
     ],
 )
 def test_a_trivy_report_the_classifier_refuses_is_incomplete_never_clean(run, payload, why):
-    summary = run(trivy={"latest": payload}, scout=_sarif(), alerts=[])
-    source = _source(summary, "trivy")
-    assert source["complete"] is False
-    assert source["note"].startswith(why)
     # The classifier refuses the whole report, so no row of it is reported either.
-    assert summary["findings"] == []
+    assert _incomplete(run(trivy={"latest": payload}), "trivy-latest").startswith(why)
 
 
 def test_unparseable_sarif_and_feed_are_incomplete(run):
-    summary = run(trivy={"latest": _trivy()}, scout="{not json", alerts="also not json")
-    assert _source(summary, "scout")["complete"] is False
-    assert _source(summary, "dependabot-alerts")["complete"] is False
+    files = run(scout="{not json", alerts="also not json")
+    assert _incomplete(files, "scout-latest-gate")
+    assert _incomplete(files, "dependabot-alerts")
 
 
-def test_no_report_argument_reads_as_incomplete(run):
-    summary = run(trivy={"latest": _trivy()}, cargo=None, python_trivy=None, pip_audit=None)
-    incomplete = [(s["part"], s["name"]) for s in summary["sources"] if not s["complete"]]
-    assert incomplete == [
-        ("scout", "Docker Scout"),
-        ("python-audit", "Trivy"),
-        ("python-audit", "pip-audit"),
-        ("cargo-audit", "cargo audit"),
-        ("dependabot-alerts", "Dependabot alerts"),
+def test_every_missing_report_is_incomplete(run):
+    files = run(
+        trivy={"latest": None},
+        scout=None,
+        alerts=None,
+        cargo=None,
+        python_trivy=None,
+        pip_audit=None,
+    )
+    assert len(files) == 6
+    reasons = [_incomplete(files, name) for name in files]
+    # The action ends each reason with a full stop.
+    assert all(reason and not reason.endswith(".") for reason in reasons)
+
+
+def test_no_tag_to_scan_writes_no_trivy_file(run):
+    # The message reads the tags from the job that resolves them, and says that there is none.
+    assert sorted(run()) == [
+        "cargo-audit",
+        "dependabot-alerts",
+        "pip-audit-uv-lock",
+        "scout-latest-gate",
+        "trivy-python",
     ]
 
 
@@ -418,17 +425,16 @@ def test_a_python_trivy_finding_names_the_lockfile_and_who_acts(run, monkeypatch
         _vuln("CVE-2026-0020", pkg="httpx", installed="0.28.1", fixed="0.28.2"),
         _vuln("CVE-2026-0021", pkg="examplepkg", installed="1.0.0", fixed="1.0.1", score=9.8),
     )
-    summary = run(
-        trivy={"latest": _trivy()}, scout=_sarif(), alerts=[], python_trivy=_python_trivy(*vulns)
+    files = run(python_trivy=_python_trivy(*vulns))
+    httpx = _finding(files, "trivy-python", "CVE-2026-0020")
+    assert (httpx["fix"], httpx["advice"]) == ("0.28.2", "update it in uv.lock")
+    assert (httpx["package"], httpx["installed"]) == ("httpx", ["0.28.1"])
+    assert httpx["where"] == ["uv.lock"]
+    pinned = _finding(files, "trivy-python", "CVE-2026-0021")
+    assert (pinned["fix"], pinned["advice"]) == (
+        "1.0.1",
+        "bump the exact pin in pyproject.toml",
     )
-    httpx = _finding(summary, "CVE-2026-0020")
-    assert httpx["remediation"] == "fix: 0.28.2, update it in uv.lock"
-    assert httpx["sources"] == ["Trivy uv.lock"]
-    assert httpx["packages"] == ["httpx@0.28.1"]
-    pinned = _finding(summary, "CVE-2026-0021")
-    assert pinned["remediation"] == "fix: 1.0.1, bump the exact pin in pyproject.toml"
-    trivy = _source(summary, "python-audit", "uv.lock and requirements files")
-    assert trivy["counts"] == NO_FINDINGS | {"HIGH": 2}
 
 
 @pytest.mark.parametrize(
@@ -449,41 +455,42 @@ def test_a_python_trivy_finding_names_the_lockfile_and_who_acts(run, monkeypatch
     ],
 )
 def test_a_python_trivy_report_that_did_not_read_the_lock_is_incomplete(run, payload, why):
-    summary = run(trivy={"latest": _trivy()}, scout=_sarif(), alerts=[], python_trivy=payload)
-    source = _source(summary, "python-audit", "uv.lock and requirements files")
-    assert source["complete"] is False
-    assert why in source["note"]
+    assert why in _incomplete(run(python_trivy=payload), "trivy-python")
 
 
-def test_a_pip_audit_finding_is_unscored_until_another_source_scores_it(run):
+def test_a_pip_audit_finding_has_no_severity_and_every_alias(run):
     alone = _pysec("PYSEC-2026-1", aliases=("CVE-2026-0030",))
+    files = run(pip_audit=_pip_audit(alone))
+    assert files["pip-audit-uv-lock"]["findings"] == [
+        {
+            "severity": "UNKNOWN",
+            "score": None,
+            "ids": ["PYSEC-2026-1", "CVE-2026-0030"],
+            "url": "https://osv.dev/vulnerability/PYSEC-2026-1",
+            "title": "httpx flaw",
+            "package": "httpx",
+            "installed": ["0.28.1"],
+            "fix": "0.28.2",
+            "advice": "",
+            "where": [],
+        }
+    ]
+
+
+def test_a_pip_audit_finding_shares_the_remediation_of_its_alias(run):
     shared = _pysec("GHSA-aaaa-bbbb-cccc", aliases=("CVE-2026-0031",), fixes=())
-    summary = run(
-        trivy={"latest": _trivy()},
-        scout=_sarif(),
-        alerts=[],
-        python_trivy=_python_trivy(_vuln("CVE-2026-0031", pkg="httpx", installed="0.28.1")),
-        pip_audit=_pip_audit(alone, shared),
+    files = run(
+        python_trivy=_python_trivy(_vuln("CVE-2026-0031", pkg="httpx", fixed="0.28.2")),
+        pip_audit=_pip_audit(shared),
     )
-    finding = _finding(summary, "PYSEC-2026-1")
-    assert (finding["severity"], finding["score"]) == ("UNKNOWN", None)
-    assert finding["title"] == "httpx flaw"
-    assert finding["url"] == "https://osv.dev/vulnerability/PYSEC-2026-1"
-    assert finding["remediation"] == "fix: 0.28.2"
-    assert finding["packages"] == ["httpx@0.28.1"]
-    merged = _finding(summary, "CVE-2026-0031", "GHSA-aaaa-bbbb-cccc")
-    assert merged["severity"] == "HIGH"
-    assert merged["sources"] == ["Trivy uv.lock", "pip-audit"]
-    pip = _source(summary, "python-audit", "uv.lock")
-    assert pip["counts"] == NO_FINDINGS | {"UNKNOWN": 2}
+    assert _remediations(files, "CVE-2026-0031") == [("0.28.2", "update it in uv.lock")] * 2
 
 
 def test_a_pip_audit_advisory_waived_under_an_alias_is_left_out(run):
     waived = _pysec("PYSEC-2026-2", aliases=("CVE-2099-0001",))
-    summary = run(
-        trivy={"latest": _trivy()}, scout=_sarif(), alerts=[], pip_audit=_pip_audit(waived)
-    )
-    assert summary["findings"] == []
+    files = run(pip_audit=_pip_audit(waived))
+    assert files["pip-audit-uv-lock"]["findings"] == []
+    assert files["pip-audit-uv-lock"]["incomplete"] == []
 
 
 @pytest.mark.parametrize(
@@ -499,24 +506,6 @@ def test_a_pip_audit_title_is_its_first_line_of_prose(description, title):
     assert report._first_prose_line(description) == title
 
 
-def test_each_pip_audit_report_is_its_own_source(monkeypatch, tmp_path):
-    monkeypatch.setattr(report.dependabot, "waived_cve_ids", set)
-    offline = tmp_path / "offline.json"
-    offline.write_text(json.dumps(_pip_audit(_pysec("PYSEC-2026-3"), name="permit")), "utf-8")
-    lock = tmp_path / "lock.json"
-    lock.write_text(json.dumps(CLEAN_PIP_AUDIT), "utf-8")
-    out = tmp_path / "summary.json"
-    args = ["--pip-audit", f"uv.lock={lock}", "--pip-audit", f"offline mode={offline}"]
-    assert report.main([*args, "--json", str(out)]) == 0
-    summary = json.loads(out.read_text(encoding="utf-8"))
-    pip = [s for s in summary["sources"] if s["name"] == "pip-audit"]
-    assert [(s["scope"], s["counts"]["UNKNOWN"]) for s in pip] == [
-        ("uv.lock", 0),
-        ("offline mode", 1),
-    ]
-    assert _finding(summary, "PYSEC-2026-3")["packages"] == ["permit@0.28.1"]
-
-
 @pytest.mark.parametrize(
     "payload",
     [
@@ -526,79 +515,56 @@ def test_each_pip_audit_report_is_its_own_source(monkeypatch, tmp_path):
     ],
 )
 def test_a_pip_audit_report_that_audited_nothing_is_incomplete(run, payload):
-    summary = run(trivy={"latest": _trivy()}, scout=_sarif(), alerts=[], pip_audit=payload)
-    assert _source(summary, "python-audit", "uv.lock")["complete"] is False
-
-
-def test_no_tag_to_scan_reads_as_an_incomplete_trivy_scan(run):
-    summary = run(scout=_sarif(), alerts=[])
-    source = _source(summary, "trivy")
-    assert (source["scope"], source["complete"], source["note"]) == (
-        "published tags",
-        False,
-        "no tag was scanned",
-    )
+    assert _incomplete(run(pip_audit=payload), "pip-audit-uv-lock")
 
 
 def test_cargo_finding_is_scored_from_its_vector_and_linked_to_rustsec(run):
-    crate = _crate("RUSTSEC-2026-0189", cvss="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H")
-    summary = run(trivy={"latest": _trivy()}, scout=_sarif(), alerts=[], cargo=_cargo(crate))
-    finding = _finding(summary, "RUSTSEC-2026-0189")
-    assert (finding["severity"], finding["score"]) == ("HIGH", 7.5)
-    assert finding["url"] == "https://rustsec.org/advisories/RUSTSEC-2026-0189"
-    assert finding["remediation"] == "fix: >=1.4.0"
-    assert finding["sources"] == ["cargo audit"]
-    assert _source(summary, "cargo-audit")["counts"] == NO_FINDINGS | {"HIGH": 1}
-
-
-def test_cargo_alias_merges_with_the_dependabot_alert(run):
     crate = _crate(
-        "RUSTSEC-2026-0190",
+        "RUSTSEC-2026-0189",
         cvss="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
-        aliases=["CVE-2026-0190"],
+        aliases=["CVE-2026-0189"],
     )
-    summary = run(
-        trivy={"latest": _trivy()},
-        scout=_sarif(),
-        alerts=[_alert(9, "CVE-2026-0190", package="rmcp")],
-        cargo=_cargo(crate),
-    )
-    finding = _finding(summary, "CVE-2026-0190", "RUSTSEC-2026-0190")
-    assert finding["sources"] == ["cargo audit", "Dependabot"]
+    finding = _finding(run(cargo=_cargo(crate)), "cargo-audit", "RUSTSEC-2026-0189")
+    assert (finding["severity"], finding["score"]) == ("HIGH", 7.5)
+    assert finding["ids"] == ["RUSTSEC-2026-0189", "CVE-2026-0189"]
+    assert finding["url"] == "https://rustsec.org/advisories/RUSTSEC-2026-0189"
+    assert (finding["fix"], finding["advice"]) == (">=1.4.0", "")
 
 
 def test_unscored_cargo_advisory_is_kept_as_unknown(run):
     crate = _crate("RUSTSEC-2026-0258", cvss=None, name="h2", version="0.3.27")
-    summary = run(trivy={"latest": _trivy()}, scout=_sarif(), alerts=[], cargo=_cargo(crate))
-    finding = _finding(summary, "RUSTSEC-2026-0258")
+    finding = _finding(run(cargo=_cargo(crate)), "cargo-audit", "RUSTSEC-2026-0258")
     assert (finding["severity"], finding["score"]) == ("UNKNOWN", None)
-    assert finding["packages"] == ["h2@0.3.27"]
-    assert _source(summary, "cargo-audit")["counts"] == NO_FINDINGS | {"UNKNOWN": 1}
+    assert (finding["package"], finding["installed"]) == ("h2", ["0.3.27"])
 
 
-def test_cargo_warnings_are_counted_not_listed(run):
-    warnings = {"unmaintained": [{"advisory": {"id": "RUSTSEC-2024-0436"}}], "yanked": []}
-    summary = run(
-        trivy={"latest": _trivy()}, scout=_sarif(), alerts=[], cargo=_cargo(warnings=warnings)
-    )
-    assert summary["cargo_warnings"] == 1
-    assert summary["findings"] == []
+@pytest.mark.parametrize(
+    ("yanked", "note"),
+    [
+        pytest.param([], "1 cargo audit warning: unmaintained or yanked crates", id="one"),
+        pytest.param(
+            [{"package": {"name": "h2"}}],
+            "2 cargo audit warnings: unmaintained or yanked crates",
+            id="two",
+        ),
+    ],
+)
+def test_cargo_warnings_are_counted_not_listed(run, yanked, note):
+    warnings = {"unmaintained": [{"advisory": {"id": "RUSTSEC-2024-0436"}}], "yanked": yanked}
+    cargo = run(cargo=_cargo(warnings=warnings))["cargo-audit"]
+    assert (cargo["notes"], cargo["findings"]) == ([note], [])
 
 
 def test_unreadable_cargo_report_is_incomplete(run):
-    summary = run(trivy={"latest": _trivy()}, scout=_sarif(), alerts=[], cargo="{}")
-    source = _source(summary, "cargo-audit")
-    assert source["complete"] is False
-    assert source["note"].startswith("The report has no vulnerability list.")
+    reason = _incomplete(run(cargo="{}"), "cargo-audit")
+    assert reason.startswith("The report has no vulnerability list")
 
 
 def test_a_cargo_report_that_scanned_no_dependencies_is_incomplete(run: RunReport) -> None:
     """A cargo audit report that scanned no dependencies leaves the scan incomplete."""
     cargo = CLEAN_CARGO | {"lockfile": {"dependency-count": 0}}
-    summary = run(trivy={"latest": _trivy()}, scout=_sarif(), alerts=[], cargo=cargo)
-    source = _source(summary, "cargo-audit")
-    assert source["complete"] is False
-    assert source["note"].startswith("cargo audit scanned no dependencies")
+    reason = _incomplete(run(cargo=cargo), "cargo-audit")
+    assert reason.startswith("cargo audit scanned no dependencies")
 
 
 @pytest.mark.parametrize(
@@ -613,36 +579,28 @@ def test_a_trivy_report_that_scanned_no_os_packages_is_incomplete_never_clean(
 ) -> None:
     """A Trivy report without an os-pkgs result leaves the scan incomplete, never clean."""
     trivy = {"SchemaVersion": 2, "Results": results}
-    summary = run(trivy={"latest": trivy}, scout=_sarif(), alerts=[])
-    source = _source(summary, "trivy")
-    assert source["complete"] is False
-    assert source["note"].startswith(
+    assert _incomplete(run(trivy={"latest": trivy}), "trivy-latest").startswith(
         "Trivy scanned no OS packages: trivy-latest.json has no `Results` entry with `Class` "
         "os-pkgs."
     )
 
 
 def test_findings_are_kept_beside_an_incomplete_source(run):
-    summary = run(trivy={"latest": _trivy(_vuln("CVE-2026-0004")), "0.9.16": None})
-    assert _finding(summary, "CVE-2026-0004")["severity"] == "HIGH"
-    assert _source(summary, "trivy", "pdp-v2:0.9.16")["complete"] is False
+    files = run(trivy={"latest": _trivy(_vuln("CVE-2026-0004")), "0.9.16": None})
+    assert _finding(files, "trivy-latest", "CVE-2026-0004")["severity"] == "HIGH"
+    assert _incomplete(files, "trivy-0.9.16")
 
 
 def test_waived_alerts_are_counted_not_listed(run):
-    summary = run(
-        trivy={"latest": _trivy()},
-        scout=_sarif(),
-        alerts=[_alert(1, "CVE-2099-0001"), _alert(2, "CVE-2026-0005")],
-    )
-    assert [f["id"] for f in summary["findings"]] == ["CVE-2026-0005"]
-    assert summary["dependabot_waived"] == 1
+    alerts = [_alert(1, "CVE-2099-0001"), _alert(2, "CVE-2026-0005")]
+    dependabot = run(alerts=alerts)["dependabot-alerts"]
+    assert ["CVE-2026-0005" in f["ids"] for f in dependabot["findings"]] == [True]
+    assert dependabot["notes"] == ["1 waived Dependabot alert"]
 
 
 def test_medium_findings_keep_their_severity(run):
-    summary = run(trivy={"latest": _trivy(_vuln("CVE-2026-0006", severity="MEDIUM", score=5.0))})
-    assert _finding(summary, "CVE-2026-0006")["severity"] == "MEDIUM"
-    assert _source(summary, "trivy")["counts"] == NO_FINDINGS | {"MEDIUM": 1}
-    assert _severe(summary) == 0
+    files = run(trivy={"latest": _trivy(_vuln("CVE-2026-0006", severity="MEDIUM", score=5.0))})
+    assert _finding(files, "trivy-latest", "CVE-2026-0006")["severity"] == "MEDIUM"
 
 
 @pytest.mark.parametrize(
@@ -662,16 +620,14 @@ def test_medium_findings_keep_their_severity(run):
         ("httpx", "python-pkg", "update it in uv.lock"),
     ],
 )
-def test_trivy_remediation_names_who_acts(run, monkeypatch, pkg, result_type, hint):
+def test_trivy_advice_names_who_acts(run, monkeypatch, pkg, result_type, hint):
     # A synthetic `==` pin, so this test does not depend on which package the real pyproject.toml
     # pins exactly (test_ci_scripts.py's test_exact_pins_reads_the_repo_pyproject covers that).
     monkeypatch.setattr(report.classifier, "exact_pins", lambda *_a, **_k: {"examplepkg"})
     monkeypatch.setattr(report.classifier, "locked_versions", dict)
     vuln = _vuln("CVE-2026-0007", pkg=pkg)
-    summary = run(
-        trivy={"latest": _trivy(vuln, result_type=result_type)}, scout=_sarif(), alerts=[]
-    )
-    assert _finding(summary, "CVE-2026-0007")["remediation"] == f"fix: 3.5.8-r0, {hint}"
+    files = run(trivy={"latest": _trivy(vuln, result_type=result_type)})
+    assert _remediations(files, "CVE-2026-0007") == [("3.5.8-r0", hint)]
 
 
 def _in_mains_lock(pkg: str) -> str:
@@ -705,12 +661,8 @@ def test_a_python_finding_names_mains_locked_version_and_is_never_a_rebuild(
     run, installed, fixed, note
 ):
     vuln = _vuln("CVE-2026-0010", pkg="httpx", installed=installed, fixed=fixed)
-    summary = run(
-        trivy={"latest": _trivy(vuln, result_type="python-pkg")}, scout=_sarif(), alerts=[]
-    )
-    remediation = _finding(summary, "CVE-2026-0010")["remediation"]
-    assert remediation == f"fix: {fixed}, {note}"
-    assert "a release rebuild picks it up" not in remediation
+    files = run(trivy={"latest": _trivy(vuln, result_type="python-pkg")})
+    assert _remediations(files, "CVE-2026-0010") == [(fixed, note)]
 
 
 @pytest.mark.parametrize(
@@ -728,21 +680,20 @@ def test_a_pinned_python_finding_names_mains_pinned_version(run, monkeypatch, in
         report.classifier, "locked_versions", lambda *_a, **_k: {"examplepkg": {"2.4.0"}}
     )
     vuln = _vuln("CVE-2026-0011", pkg="examplepkg", installed=installed, fixed="2.4.1")
-    summary = run(
-        trivy={"latest": _trivy(vuln, result_type="python-pkg")}, scout=_sarif(), alerts=[]
-    )
-    remediation = _finding(summary, "CVE-2026-0011")["remediation"]
+    files = run(trivy={"latest": _trivy(vuln, result_type="python-pkg")})
+    [(fix, advice)] = _remediations(files, "CVE-2026-0011")
+    assert fix == "2.4.1"
     if held:
-        assert remediation.startswith(
-            "fix: 2.4.1, main's uv.lock still holds examplepkg 2.4.0, the version Trivy flagged - "
+        assert advice.startswith(
+            "main's uv.lock still holds examplepkg 2.4.0, the version Trivy flagged - "
         )
     else:
-        assert remediation.startswith(
-            "fix: 2.4.1, main's uv.lock has examplepkg 2.4.0 - cutting a release clears each "
+        assert advice.startswith(
+            "main's uv.lock has examplepkg 2.4.0 - cutting a release clears each "
         )
     assert (
         "raise the `==` pin for examplepkg in pyproject.toml and run `uv lock`, then cut a release"
-        in remediation
+        in advice
     )
 
 
@@ -753,19 +704,20 @@ def test_a_pinned_python_finding_names_mains_pinned_version(run, monkeypatch, in
         pytest.param(("latest", "0.9.14"), id="latest-first"),
     ],
 )
-def test_a_tag_still_on_mains_locked_version_settles_the_merged_finding(run, tags):
+def test_a_tag_still_on_mains_locked_version_settles_the_advice_of_both(run, tags):
     # The same CVE on two tags is one finding. latest holds the version main's lock still has, so
-    # a release cannot clear it, whichever tag the finding was started from.
+    # a release cannot clear it, whichever tag is read first.
     installed = {"0.9.14": "0.0.1", "latest": HTTPX}
     vulns = {
         tag: _vuln("CVE-2026-0012", pkg="httpx", installed=installed[tag], fixed="99.0.0")
         for tag in tags
     }
     trivy = {tag: _trivy(vuln, result_type="python-pkg") for tag, vuln in vulns.items()}
-    summary = run(trivy=trivy, scout=_sarif(), alerts=[])
-    finding = _finding(summary, "CVE-2026-0012")
-    assert finding["remediation"] == f"fix: 99.0.0, {HTTPX_HELD}"
-    assert sorted(finding["packages"]) == sorted(["httpx@0.0.1", f"httpx@{HTTPX}"])
+    files = run(trivy=trivy)
+    assert _remediations(files, "CVE-2026-0012") == [("99.0.0", HTTPX_HELD)] * 2
+    for tag in tags:
+        finding = _finding(files, f"trivy-{tag}", "CVE-2026-0012")
+        assert finding["installed"] == [installed[tag]]
 
 
 MIXED_CVE = "CVE-2026-0014"
@@ -774,7 +726,7 @@ PYTHON_RESULT = {
     "Target": "Python",
     "Class": "lang-pkgs",
     "Type": "python-pkg",
-    "Vulnerabilities": [_vuln(MIXED_CVE, pkg="httpx")],
+    "Vulnerabilities": [_vuln(MIXED_CVE, pkg="httpx", fixed="0.28.2")],
 }
 ALPINE_TAG = {"SchemaVersion": 2, "Results": [ALPINE_RESULT]}
 PYTHON_TAG = {"SchemaVersion": 2, "Results": [OS_RESULT, PYTHON_RESULT]}
@@ -796,21 +748,24 @@ def test_a_cve_in_an_alpine_and_a_python_package_keeps_the_python_remediation(
 ):
     # One CVE id, two owners: a release rebuild clears the Alpine package, never the Python one.
     monkeypatch.setattr(report.classifier, "locked_versions", dict)
-    summary = run(trivy=trivy, scout=_sarif(), alerts=[])
-    finding = _finding(summary, MIXED_CVE)
-    assert finding["remediation"] == "fix: 3.5.8-r0, update it in uv.lock"
-    assert "libexpat@3.5.7-r0" in finding["packages"]
-    assert "httpx@3.5.7-r0" in finding["packages"]
+    files = run(trivy=trivy)
+    assert _remediations(files, MIXED_CVE) == [("0.28.2", "update it in uv.lock")] * 2
+    packages = [f["package"] for file in files.values() for f in file["findings"]]
+    assert sorted(packages) == ["httpx", "libexpat"]
 
 
 # One advisory, a release rebuild for the Alpine package Trivy flags, and another source on a
-# package no classifier owns: the finding takes that source's remediation, never the rebuild hint.
+# package no classifier owns: both take that source's remediation, never the rebuild hint.
 @pytest.mark.parametrize(
-    "other",
+    ("other", "fix"),
     [
-        pytest.param({"alerts": [_alert(9, MIXED_CVE, package="cryptography")]}, id="dependabot"),
         pytest.param(
-            {"cargo": _cargo(_crate("RUSTSEC-2026-0014", aliases=(MIXED_CVE,)))}, id="cargo-audit"
+            {"alerts": [_alert(9, MIXED_CVE, package="cryptography")]}, "1.3.1", id="dependabot"
+        ),
+        pytest.param(
+            {"cargo": _cargo(_crate("RUSTSEC-2026-0014", aliases=(MIXED_CVE,)))},
+            ">=1.4.0",
+            id="cargo-audit",
         ),
         pytest.param(
             {
@@ -818,16 +773,14 @@ def test_a_cve_in_an_alpine_and_a_python_package_keeps_the_python_remediation(
                     {"id": MIXED_CVE, "purl": "pkg:pypi/cryptography@46.0.0", "fixed": "46.0.1"}
                 )
             },
+            "46.0.1",
             id="scout-python-package",
         ),
     ],
 )
-def test_a_release_rebuild_never_speaks_for_a_package_another_source_reports(run, other):
-    inputs = {"scout": _sarif(), "alerts": [], **other}
-    summary = run(trivy={"latest": _trivy(_vuln(MIXED_CVE, pkg="libexpat"))}, **inputs)
-    finding = _finding(summary, MIXED_CVE, "RUSTSEC-2026-0014")
-    assert "a release rebuild picks it up" not in finding["remediation"]
-    assert "libexpat@3.5.7-r0" in finding["packages"]
+def test_a_release_rebuild_never_speaks_for_a_package_another_source_reports(run, other, fix):
+    files = run(trivy={"latest": _trivy(_vuln(MIXED_CVE, pkg="libexpat"))}, **other)
+    assert _remediations(files, MIXED_CVE) == [(fix, "")] * 2
 
 
 def test_scout_agreeing_on_an_alpine_package_keeps_the_rebuild_hint(run):
@@ -838,12 +791,8 @@ def test_scout_agreeing_on_an_alpine_package_keeps_the_rebuild_hint(run):
             "fixed": "3.5.8-r0",
         }
     )
-    summary = run(
-        trivy={"latest": _trivy(_vuln(MIXED_CVE, pkg="libexpat"))}, scout=scout, alerts=[]
-    )
-    finding = _finding(summary, MIXED_CVE)
-    assert finding["remediation"] == "fix: 3.5.8-r0, a release rebuild picks it up"
-    assert finding["sources"] == ["Trivy latest", "Docker Scout latest"]
+    files = run(trivy={"latest": _trivy(_vuln(MIXED_CVE, pkg="libexpat"))}, scout=scout)
+    assert _remediations(files, MIXED_CVE) == [("3.5.8-r0", "a release rebuild picks it up")] * 2
 
 
 def test_a_go_cve_in_stdlib_and_an_opa_build_module_keeps_the_digest_remediation(
@@ -857,12 +806,11 @@ def test_a_go_cve_in_stdlib_and_an_opa_build_module_keeps_the_digest_remediation
         _vuln(MIXED_CVE, pkg="golang.org/x/net", installed="0.61.0", fixed="0.62.0"),
         _vuln(MIXED_CVE, pkg="stdlib", installed="1.27.1", fixed="1.27.2"),
     ]
-    summary = run(
-        trivy={"latest": _trivy(*shared, result_type="gobinary")}, scout=_sarif(), alerts=[]
+    files = run(trivy={"latest": _trivy(*shared, result_type="gobinary")})
+    assert (
+        _remediations(files, MIXED_CVE)
+        == [("1.27.2", "needs the golang base-image digest bump")] * 2
     )
-    finding = _finding(summary, MIXED_CVE)
-    assert finding["packages"] == ["golang.org/x/net@0.61.0", "stdlib@1.27.1"]
-    assert finding["remediation"] == "fix: 1.27.2, needs the golang base-image digest bump"
 
 
 # Owners of one advisory, most work first: (classifier action, lock still holds the flagged
@@ -881,36 +829,34 @@ OWNERS_BY_WORK = [
 ]
 
 
-def _owned(owner: tuple[str, bool]):
-    action, held = owner
-    return report.Finding(
-        id="CVE-2026-0015",
-        severity="high",
-        score=7.5,
-        title="",
-        url="",
-        remediation=f"remediation of {action or 'another scanner'}{' (held)' if held else ''}",
-        packages=[f"{action or 'other'}-pkg"],
-        sources=[f"source of {action or 'another scanner'}"],
-        action=action,
-        lock_still_flagged=held,
-    )
-
-
 def _owner_id(owner: tuple[str, bool]) -> str:
     action, held = owner
     return f"{action or 'other'}{'-held' if held else ''}"
 
 
-def _merge_one(findings: list[Any]):
-    """merge() over one source per finding, all for the same advisory."""
-    [merged] = report.merge(
-        [
-            report.Source(part="trivy", name=f"source {n}", scope="", findings=[f])
-            for n, f in enumerate(findings)
-        ]
+def _owned(owner: tuple[str, bool], *ids: str):
+    action, held = owner
+    name = _owner_id(owner)
+    return report.Finding(
+        ids=list(ids or ("CVE-2026-0015",)),
+        severity="high",
+        score=7.5,
+        title="",
+        url="",
+        package=f"{name}-pkg",
+        fix=f"fix of {name}",
+        advice=f"advice of {name}",
+        action=action,
+        lock_still_flagged=held,
     )
-    return merged
+
+
+def _shared(findings: list[Any]) -> list[tuple[str, str]]:
+    """The fix and the advice of each finding, after share_remediation() over one source each."""
+    report.share_remediation(
+        [report.Source(name=f"source-{n}", scope="", findings=[f]) for n, f in enumerate(findings)]
+    )
+    return [(finding.fix, finding.advice) for finding in findings]
 
 
 @pytest.mark.parametrize(
@@ -923,60 +869,78 @@ def _merge_one(findings: list[Any]):
         for more, less in pairwise(OWNERS_BY_WORK)
     ],
 )
-def test_merge_keeps_the_remediation_of_the_owner_with_the_most_work(
-    more, less, first_is_more_work
-):
+def test_the_owner_with_the_most_work_gives_the_remediation(more, less, first_is_more_work):
     findings = [_owned(more), _owned(less)]
     if not first_is_more_work:
         findings.reverse()
-    merged = _merge_one(findings)
-    assert merged.remediation == _owned(more).remediation
-    assert merged.packages == [f.packages[0] for f in findings]
+    name = _owner_id(more)
+    assert _shared(findings) == [(f"fix of {name}", f"advice of {name}")] * 2
 
 
-def test_merge_ranks_each_finding_against_the_owner_it_kept():
-    # The held lock replaces the plain one; the pinned package after it needs less work than that.
-    merged = _merge_one(
-        [_owned(("lock", False)), _owned(("lock", True)), _owned(("pinned", False))]
-    )
-    assert merged.remediation == _owned(("lock", True)).remediation
+def test_the_most_work_wins_among_three_owners():
+    findings = [_owned(("lock", False)), _owned(("lock", True)), _owned(("pinned", False))]
+    assert _shared(findings) == [("fix of lock-held", "advice of lock-held")] * 3
 
 
-def test_merge_keeps_the_first_remediation_among_owners_with_equal_work():
+def test_the_first_remediation_wins_among_owners_with_equal_work():
     first, second = _owned(("rebuild", False)), _owned(("rebuild", False))
-    first.remediation, second.remediation = "fix: 3.5.8-r0, first", "fix: 3.5.9-r0, second"
-    assert _merge_one([first, second]).remediation == "fix: 3.5.8-r0, first"
+    first.fix, second.fix = "3.5.8-r0", "3.5.9-r0"
+    assert _shared([first, second]) == [("3.5.8-r0", "advice of rebuild")] * 2
 
 
-def test_no_fix_is_said_out_loud(run):
-    summary = run(
-        trivy={"latest": _trivy(_vuln("CVE-2026-0008", fixed=""))}, scout=_sarif(), alerts=[]
-    )
-    assert _finding(summary, "CVE-2026-0008")["remediation"] == "no fix released"
+def test_an_alias_connects_findings_that_share_no_id():
+    cve, ghsa = "CVE-2026-0016", "GHSA-aaaa-bbbb-dddd"
+    findings = [
+        _owned(("base-digest", False), cve),
+        _owned(("rebuild", False), ghsa),
+        _owned(("rebuild", False), ghsa, cve),
+    ]
+    assert _shared(findings) == [("fix of base-digest", "advice of base-digest")] * 3
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        pytest.param("CVE-2026-0017", "CVE-2026-0018", id="two-advisories"),
+        pytest.param("?", "?", id="no-id"),
+    ],
+)
+def test_findings_of_no_shared_advisory_keep_their_own_remediation(one, other):
+    findings = [_owned(("base-digest", False), one), _owned(("rebuild", False), other)]
+    assert _shared(findings) == [
+        ("fix of base-digest", "advice of base-digest"),
+        ("fix of rebuild", "advice of rebuild"),
+    ]
+
+
+def test_a_missing_fix_is_null(run):
+    files = run(trivy={"latest": _trivy(_vuln("CVE-2026-0008", fixed=""))})
+    assert _remediations(files, "CVE-2026-0008") == [(None, "")]
+
+
+def test_a_package_without_a_fix_speaks_for_the_whole_advisory(run):
+    # The packages of one advisory are one line of the message, which must not name a fix that
+    # one of them does not have.
+    cve = "CVE-2026-0019"
+    vulns = [_vuln(cve, pkg="libssl3"), _vuln(cve, pkg="libcrypto3", fixed="")]
+    assert _remediations(run(trivy={"latest": _trivy(*vulns)}), cve) == [(None, "")] * 2
 
 
 def test_scanner_text_is_written_as_given_for_the_message_to_escape(run):
-    # security-slack.ts escapes every scanner string and links only an https URL; the summary
-    # keeps them as the scanner gave them.
+    # The Slack action escapes every scanner string and links only an https URL.
     title = "<!channel> pwn | <https://evil.example|click>"
     hostile = _vuln("CVE-2026-0009", title=title, pkg="pkg`x")
     hostile["PrimaryURL"] = "javascript:alert(1)"
-    summary = run(trivy={"latest": _trivy(hostile)}, scout=_sarif(), alerts=[])
-    finding = _finding(summary, "CVE-2026-0009")
+    finding = _finding(run(trivy={"latest": _trivy(hostile)}), "trivy-latest", "CVE-2026-0009")
     assert finding["title"] == title
     assert finding["url"] == "javascript:alert(1)"
-    assert finding["packages"] == ["pkg`x@3.5.7-r0"]
+    assert finding["package"] == "pkg`x"
 
 
-def test_every_finding_is_summarised_worst_first(run):
-    vulns = [_vuln(f"CVE-2026-{1000 + i}", score=7.0 + i / 10) for i in range(20)]
-    vulns.append(_vuln("CVE-2026-0999", severity="CRITICAL", score=9.1))
-    summary = run(trivy={"latest": _trivy(*vulns)}, scout=_sarif(), alerts=[])
-    ids = [f["id"] for f in summary["findings"]]
-    assert len(ids) == 21
-    assert ids[0] == "CVE-2026-0999"
-    # Among the HIGH ones, the higher score first.
-    assert ids[1:] == [f"CVE-2026-{1000 + i}" for i in reversed(range(20))]
+def test_every_finding_is_written(run):
+    vulns = [_vuln(f"CVE-2026-{1000 + i}") for i in range(200)]
+    files = run(trivy={"latest": _trivy(*vulns)})
+    assert len(files["trivy-latest"]["findings"]) == 200
 
 
 def test_scout_title_drops_markdown_links_and_code_spans():
@@ -1002,10 +966,34 @@ def test_normalise_severity(value, score, expected):
     assert report.normalise_severity(value, score) == expected
 
 
-def test_bad_trivy_argument_is_a_usage_error():
+ARGUMENTS = {
+    "--scout": "latest=scout.sarif",
+    "--python-trivy": "trivy.json",
+    "--pip-audit": "uv.lock=pip-audit.json",
+    "--cargo": "cargo.json",
+    "--dependabot": "alerts.json",
+    "--findings-dir": "findings",
+}
+
+
+def _argv(arguments: dict[str, str]) -> list[str]:
+    return [word for argument in arguments.items() for word in argument]
+
+
+@pytest.mark.parametrize("missing", ARGUMENTS)
+def test_a_source_left_off_the_command_line_is_a_usage_error(missing, capsys):
+    arguments = {flag: value for flag, value in ARGUMENTS.items() if flag != missing}
     with pytest.raises(SystemExit) as exc:
-        report.parse_args(["--json", "o", "--trivy", "no-equals-sign"])
+        report.parse_args(_argv(arguments))
     assert exc.value.code == 2
+    assert f"the following arguments are required: {missing}" in capsys.readouterr().err
+
+
+def test_bad_trivy_argument_is_a_usage_error(capsys):
+    with pytest.raises(SystemExit) as exc:
+        report.parse_args([*_argv(ARGUMENTS), "--trivy", "no-equals-sign"])
+    assert exc.value.code == 2
+    assert "expected TAG=PATH, got 'no-equals-sign'" in capsys.readouterr().err
 
 
 def test_a_missing_sibling_script_is_named_not_a_traceback(tmp_path):

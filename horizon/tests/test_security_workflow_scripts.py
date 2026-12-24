@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
@@ -123,7 +124,10 @@ def _matrix(env: dict[str, str]) -> list[dict[str, str]]:
 
 
 def _tags(env: dict[str, str]) -> list[str]:
-    return [entry["tag"] for entry in _matrix(env)]
+    """The matrix's tags, which the `tags` output, a JSON list on one line, must repeat."""
+    tags = [entry["tag"] for entry in _matrix(env)]
+    assert _outputs(env)["tags"] == json.dumps(tags, separators=(",", ":"))
+    return tags
 
 
 def test_scheduled_scan_covers_latest_and_the_newest_release(tmp_path: Path) -> None:
@@ -305,55 +309,71 @@ def _summarise(
     else:
         uv_body = f'while [ "$1" != python ]; do shift; done\nshift\nexec {python} "$@"'
     _fake(tmp_path / "bin", "uv", uv_body)
-    summary = tmp_path / "runner-temp" / "summary.json"
-    env = _env(tmp_path, MATRIX=matrix, SUMMARY_FILE=str(summary))
-    return _run("build_security_report.sh", cwd=tmp_path, env=env), summary
+    findings = tmp_path / "runner-temp" / "findings"
+    env = _env(tmp_path, MATRIX=matrix, FINDINGS_DIR=str(findings))
+    return _run("build_security_report.sh", cwd=tmp_path, env=env), findings
 
 
-def _sources(summary: Path) -> list[tuple[str, str, bool]]:
-    data = json.loads(summary.read_text(encoding="utf-8"))
-    return [(s["part"], s["scope"], s["complete"]) for s in data["sources"]]
+def _sources(findings: Path) -> dict[str, tuple[str, bool]]:
+    """What each file says was scanned, and whether that scan completed."""
+    files = {path.name: json.loads(path.read_text(encoding="utf-8")) for path in findings.iterdir()}
+    assert all(source["findings"] == [] for source in files.values())
+    return {name: (source["scanned"], not source["incomplete"]) for name, source in files.items()}
 
 
-def test_summary_of_clean_scans_has_every_source_complete(tmp_path: Path) -> None:
+def test_clean_scans_have_a_file_for_every_source(tmp_path: Path) -> None:
     """Every report the workflow uploads is passed to the formatter, under its scope."""
-    result, summary = _summarise(tmp_path, TWO_TAGS, reports=CLEAN_REPORTS)
+    result, findings = _summarise(tmp_path, TWO_TAGS, reports=CLEAN_REPORTS)
     assert result.returncode == 0, result.stderr
-    assert _sources(summary) == [
-        ("trivy", "pdp-v2:0.9.17", True),
-        ("trivy", "pdp-v2:latest", True),
-        ("scout", "pdp-v2:latest", True),
-        ("python-audit", "uv.lock and requirements files", True),
-        ("python-audit", "uv.lock", True),
-        ("python-audit", "test_offline_mode/requirements.txt", True),
-        ("cargo-audit", "Cargo.lock", True),
-        ("dependabot-alerts", "all ecosystems", True),
-    ]
-    assert json.loads(summary.read_text(encoding="utf-8"))["findings"] == []
+    assert _sources(findings) == {
+        "trivy-0.9.17.json": ("pdp-v2:0.9.17", True),
+        "trivy-latest.json": ("pdp-v2:latest", True),
+        "scout-latest-gate.json": ("pdp-v2:latest", True),
+        "trivy-python.json": ("uv.lock and requirements files", True),
+        "pip-audit-uv-lock.json": ("uv.lock", True),
+        "pip-audit-offline-mode.json": ("test_offline_mode/requirements.txt", True),
+        "cargo-audit.json": ("Cargo.lock", True),
+        "dependabot-alerts.json": ("all ecosystems", True),
+    }
+
+
+def test_the_message_reads_every_file_that_is_written(tmp_path: Path) -> None:
+    """A file under a name the message does not read would leave its findings out."""
+    _, findings = _summarise(tmp_path, TWO_TAGS, reports=CLEAN_REPORTS)
+    workflow = REPO_ROOT / ".github" / "workflows" / "scheduled-security-scan.yml"
+    notify = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["notify"]
+    [post] = [step for step in notify["steps"] if step.get("id") == "post"]
+    read: set[str] = set()
+    for part in json.loads(post["with"]["config"])["parts"]:
+        for file in [part, *part.get("files", [])]:
+            directory, _, name = file.get("file", "").rpartition("/")
+            if directory == "${{ runner.temp }}/findings":
+                read |= {name.replace("{name}", tag) for tag in ("0.9.17", "latest")}
+    assert read == {path.name for path in findings.iterdir()}
 
 
 def test_a_tag_that_uploaded_no_report_reads_as_incomplete(tmp_path: Path) -> None:
     """Every tag in the matrix is passed on, so a missing leg is reported, never dropped."""
     reports = {k: v for k, v in CLEAN_REPORTS.items() if k != "trivy-0.9.17.json"}
-    result, summary = _summarise(tmp_path, TWO_TAGS, reports=reports)
+    result, findings = _summarise(tmp_path, TWO_TAGS, reports=reports)
     assert result.returncode == 0, result.stderr
-    assert ("trivy", "pdp-v2:0.9.17", False) in _sources(summary)
+    assert _sources(findings)["trivy-0.9.17.json"] == ("pdp-v2:0.9.17", False)
 
 
-def test_summary_still_goes_out_when_no_tag_was_resolved(tmp_path: Path) -> None:
+def test_the_files_are_written_when_no_tag_was_resolved(tmp_path: Path) -> None:
     """resolve-tags failed (MATRIX empty) and nothing uploaded: every source is incomplete."""
-    result, summary = _summarise(tmp_path, "")
+    result, findings = _summarise(tmp_path, "")
     assert result.returncode == 0, result.stderr
-    sources = _sources(summary)
-    assert sources[0] == ("trivy", "published tags", False)
-    assert not any(complete for _, _, complete in sources)
+    sources = _sources(findings)
+    assert len(sources) == 6
+    assert not any(complete for _, complete in sources.values())
 
 
-def test_summary_fails_when_the_formatter_fails(tmp_path: Path) -> None:
-    """No summary means the message says the scanners' parts could not be read."""
-    result, summary = _summarise(tmp_path, '{"tag":["latest"]}', uv_rc=3)
+def test_building_the_findings_fails_when_the_formatter_fails(tmp_path: Path) -> None:
+    """No file means the message says the scanners' parts could not be read."""
+    result, findings = _summarise(tmp_path, '{"tag":["latest"]}', uv_rc=3)
     assert result.returncode == 3
-    assert not summary.exists()
+    assert not findings.exists()
 
 
 # --- scheduled-security-scan.yml: fetch_code_scanning_alerts.sh -----------------------------------
@@ -384,9 +404,9 @@ CODE_SCANNING_PAGES = [
 def _alerts(
     tmp_path: Path, script: str, pages: Sequence[object], *args: str, gh_rc: int = 0
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
-    """Run a fetcher with a fake `gh` that prints `pages` as --paginate does, one array a page."""
+    """Run a fetcher with a fake `gh` that prints `pages` as --paginate --slurp does, in a list."""
     record = shlex.quote(str(tmp_path / "gh-args"))
-    printed = shlex.quote("".join(json.dumps(page) for page in pages))
+    printed = shlex.quote(json.dumps(pages))
     _fake(
         tmp_path / "bin",
         "gh",
@@ -398,33 +418,20 @@ exit {gh_rc}""",
     return result, tmp_path / "gh-args"
 
 
-def test_code_scanning_alerts_are_read_across_pages_with_their_security_severity(
+def test_every_page_of_the_code_scanning_alerts_is_saved_as_the_api_gives_it(
     tmp_path: Path,
 ) -> None:
-    """Every page is kept, and an alert carries its rule's security severity when it has one."""
+    """The Slack action reads the pages of the API, so none of them is cut or reworded."""
     result, gh_args = _alerts(
         tmp_path, "fetch_code_scanning_alerts.sh", CODE_SCANNING_PAGES, "alerts.json"
     )
     assert result.returncode == 0, result.stderr
-    assert json.loads((tmp_path / "alerts.json").read_text(encoding="utf-8")) == {
-        "alerts": [
-            {
-                "tool": "CodeQL",
-                "severity": "high",
-                "rule": "py/sql-injection",
-                "url": f"https://github.com/{REPO}/security/code-scanning/1",
-            },
-            {
-                "tool": "Trivy",
-                "severity": "warning",
-                "rule": "CVE-2026-1",
-                "url": f"https://github.com/{REPO}/security/code-scanning/2",
-            },
-        ]
-    }
+    saved = json.loads((tmp_path / "alerts.json").read_text(encoding="utf-8"))
+    assert saved == CODE_SCANNING_PAGES
     assert gh_args.read_text(encoding="utf-8").splitlines() == [
         "api",
         "--paginate",
+        "--slurp",
         f"repos/{REPO}/code-scanning/alerts?state=open&per_page=100",
     ]
     # The repository's logs are public: nothing about the alerts is printed.

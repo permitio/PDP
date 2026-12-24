@@ -18,7 +18,7 @@
 #
 # `cooldown` note: default-days is supported on every ecosystem below, but the
 # semver-specific knobs (semver-major-days etc.) are only supported on semver-strict
-# ecosystems - uv, cargo and npm here, NOT docker, github-actions or pre-commit. The cooldown is not
+# ecosystems - uv and cargo here, NOT docker, github-actions or pre-commit. The cooldown is not
 # noise reduction, it is supply-chain defence: most malicious-release incidents are
 # caught within a week. Security updates are never delayed by cooldown.
 version: 2
@@ -108,41 +108,14 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+      # The cooldown is for releases that others publish. These actions are Permit's own.
+      exclude: ["permitio/actions*"]
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
       security:
         applies-to: "security-updates"
         patterns: ["*"]
-    commit-message:
-      prefix: "deps"
-      prefix-development: "deps-dev"
-
-  # The type check's packages for the Slack scripts in .github/scripts (package.json):
-  # TypeScript and the Node types, in one pull request. The npm ecosystem covers pnpm: it
-  # updates package.json and pnpm-lock.yaml. A security update can lock a version younger
-  # than minimumReleaseAge (pnpm-workspace.yaml), which pnpm install then rejects until the
-  # version is 7 days old. The project is at the root because GitHub refuses a Dependabot
-  # pull request that changes files under .github/, except for github-actions.
-  - package-ecosystem: "npm"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    open-pull-requests-limit: 5
-    cooldown:
-      default-days: 7
-      semver-major-days: 14
-    groups:
-      type-check:
-        patterns: ["*"]
-      security:
-        applies-to: "security-updates"
-        patterns: ["*"]
-    ignore:
-      # The Node types follow the Node major in .nvmrc; move them together by hand.
-      - dependency-name: "@types/node"
-        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: "deps"
       prefix-development: "deps-dev"

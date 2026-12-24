@@ -28,12 +28,11 @@ container runs three processes:
 | `charts/pdp/` | The Helm chart |
 | `Dockerfile`, `Makefile`, `build_opal_bundle.sh` | The image build and the local run targets |
 | `.github/workflows/` | `tests.yml` (CI, also called by the release), `release.yml`, `helm_release.yml`, `api_reference.yml` (the API reference on `gh-pages`), `workflow-hardening.yml`, the scheduled security scan and the daily sweep of leftover scratch environments (`scratch-env-sweep.yml`) |
-| `.github/scripts/` | The scripts the workflows call, tested from `horizon/tests/`. The Slack messages are TypeScript (`slack.ts`, `*-slack.ts`), which Node 26 runs as they are, with their tests and golden previews beside them |
+| `.github/scripts/` | The scripts the workflows call, tested from `horizon/tests/` |
 | `docs/` | `releasing.md`, `image-vulnerability-management.md` and the API reference's Redoc page (`api-reference/redoc/index.html`) |
 | `test_offline_mode/` | A docker-compose end-to-end test of offline mode |
 | `.cursor/rules/` | Cursor rules: `overview.mdc` (architecture), `authzen.mdc` (the AuthZEN spec) and style rules for Python, Horizon and Rust |
 | `.trivyignore.yaml`, `.docker/scout/pdp-v2.vex.json`, `.cargo/audit.toml`, `deny.toml` | Vulnerability waivers |
-| `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` | The packages of the Slack scripts' type check. They stay out of `.github/`, where GitHub refuses npm pull requests from Dependabot |
 
 ## Commands
 
@@ -47,9 +46,6 @@ uv run --locked prek install
 # Test
 uv run --locked pytest horizon/tests/
 cargo test --all --locked
-pnpm install --frozen-lockfile    # the Slack scripts' type check and tests
-pnpm exec tsc -p .github/scripts
-node --test .github/scripts/*.test.ts
 
 # Lint and types: every hook, as the `pre-commit` check runs them
 uv run --locked prek run --all-files
@@ -120,16 +116,17 @@ PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload --port=7000
   `horizon/tests/test_workflows.py`. Never rename a job that is a required check (`Rust CI`,
   `helm_test`, `pdp-tester`, `pytests`, `pre-commit`, `Workflow Hardening`, `cargo audit`, `CI`).
 - **Tests** go in `horizon/tests/` (Python, strict pytest: warnings are errors and a test over 60
-  seconds fails) or with the Rust code (`#[cfg(test)]` modules, `watchdog/tests/`). A Slack
-  script's tests are the `*.test.ts` beside it. Test behavior, and cover the error paths.
-- **Slack** posts go through `.github/scripts/slack.ts` and a `<message>-slack.ts` script, from a
-  notify job (`notify` or `notify-*`) whose `if:` and steps all start with `always()` and whose
-  last step is the "Post that the run failed" fallback (`horizon/tests/test_slack_workflows.py`
-  checks them). The security message, and where the secret scan's verified secrets are, post to
-  `PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL`; everything else (the release, the gate alerts on
-  `main` and the scratch environment sweep) to `PERMITIO_RND_SLACK_WEBHOOK_URL`.
-  Both are organization secrets. After changing a message, run
-  `node .github/scripts/slack-previews.ts` and review the diff of its golden files.
+  seconds fails) or with the Rust code (`#[cfg(test)]` modules, `watchdog/tests/`). Test
+  behavior, and cover the error paths.
+- **Slack** posts go through the action `permitio/actions/slack-notify`, from a notify job
+  (`notify` or `notify-*`) whose `if:` and steps all start with `always()` and whose last step,
+  "Post that the message was not posted", posts a fixed text when the action did not start
+  (`horizon/tests/test_slack_workflows.py` checks them). Never post from a job that is a required
+  check: it would fail when GitHub cannot download the action. The security message, and where the
+  secret scan's verified secrets are, post to `PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL`;
+  everything else (the release, the gate alerts on `main` and the scratch environment sweep) to
+  `PERMITIO_RND_SLACK_WEBHOOK_URL`. Both are organization secrets.
+  [How to change or try a message](docs/image-vulnerability-management.md#change-or-try-a-slack-message).
 - **This repository is public.** Never commit a secret, an internal hostname, the name of a
   private repository or a customer name, and keep them out of commit messages and pull request
   text. Refer to internal work by ticket ID (`PER-1234`).

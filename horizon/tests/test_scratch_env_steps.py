@@ -789,9 +789,7 @@ def test_commands_finds_continued_lines_and_skips_comments() -> None:
 def test_no_curl_docker_or_scratch_envs_command_line_holds_a_permit_key() -> None:
     """The Permit keys reach these programs through stdin or the environment only.
 
-    Other secrets are not checked. The "Post that the run failed" fallback step, which is the
-    same in each of the organization's repositories and is kept so, passes its Slack webhook
-    URL to curl as an argument (`${webhook}`).
+    Other secrets are not checked.
     """
     checked: list[str] = []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):

@@ -18,8 +18,8 @@ Four places can waive an advisory, and each scanner reads only its own:
 Every waiver needs a reason (a `.trivyignore.yaml` `statement`, the cargo comment's reason) and
 an expiry date; a missing or past one is an error, so no waiver becomes permanent by accident.
 `--warn-days` names the waivers that expire within that many days, on every surface. The
-scheduled security scan runs it with `--json`, so its Slack message lists each waiver, whether
-the check accepts it, and those to fix or renew.
+scheduled security scan runs it with `--json`, so its Slack message lists each waiver the check
+accepts and each problem to fix.
 """
 
 import argparse
@@ -455,42 +455,24 @@ def expiring_soon(waivers: Iterable[Waiver], today: date, warn_days: int) -> lis
     ]
 
 
-def summary(
-    waivers: Iterable[Waiver], problems: list[Problem], today: date, warn_days: int
-) -> dict[str, object]:
-    """The waivers, their problems and those expiring within `warn_days`, as JSON values.
+def waivers_report(waivers: Iterable[Waiver], problems: list[Problem]) -> dict[str, object]:
+    """The accepted waivers and the problems, in the format of the Slack action's `waivers` part.
 
-    Each waiver carries its reason, and whether the check accepts it: it does when no problem
-    is about it, so it has a reason and an expiry date that has not passed, and the other
-    files agree with it.
+    The check accepts a waiver when no problem is about it, so it has a reason and an expiry
+    date that has not passed, and the other files agree with it.
     """
     unaccepted = {key for problem in problems for key in problem.waivers}
-    ordered = sorted(waivers, key=lambda w: (w.expires or date.max, w.id, str(w.where)))
-    expiring = [
-        {
-            "id": waiver.id,
-            "where": str(waiver.where),
-            "expires": waiver.expires.isoformat(),
-            "days": (waiver.expires - today).days,
-        }
-        for waiver in ordered
-        if waiver.expires is not None
-        and today <= waiver.expires <= today + timedelta(days=warn_days)
-    ]
+    accepted = sorted(
+        (waiver.expires, waiver.id, str(waiver.where), waiver.reason)
+        for waiver in waivers
+        if waiver.expires is not None and waiver.key not in unaccepted
+    )
     return {
-        "waivers": [
-            {
-                "id": waiver.id,
-                "where": str(waiver.where),
-                "expires": waiver.expires.isoformat() if waiver.expires else None,
-                "accepted": waiver.key not in unaccepted,
-                "reason": waiver.reason,
-            }
-            for waiver in ordered
+        "entries": [
+            {"id": waived, "file": where, "until": until.isoformat(), "reason": reason}
+            for until, waived, where, reason in accepted
         ],
-        "errors": [problem.message for problem in problems],
-        "expiring": expiring,
-        "warn_days": warn_days,
+        "problems": [{"text": problem.message} for problem in problems],
     }
 
 
@@ -507,9 +489,8 @@ def parse_args() -> argparse.Namespace:
         "--json",
         type=Path,
         help=(
-            "Write every waiver, with its reason and whether it is accepted, every problem and "
-            "the waivers expiring within --warn-days to this file, for the security scan's Slack "
-            "message, and exit 0 whatever they say."
+            "Write every accepted waiver, with its reason and expiry date, and every problem to "
+            "this file, for the security scan's Slack message, and exit 0 whatever they say."
         ),
     )
     # For tests: point at a temp tree and pin "today", so the unit tests never depend on
@@ -539,7 +520,7 @@ def main() -> int:
         parity_errors(trivy, vex_ids) + ghsa_errors(trivy, allowed) + waiver_errors(waivers, today)
     )
     if args.json is not None:
-        report = summary(waivers, problems, today, args.warn_days)
+        report = waivers_report(waivers, problems)
         args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(f"Wrote {len(waivers)} waiver(s) and {len(problems)} problem(s) to {args.json}.")
         return 0

@@ -40,7 +40,7 @@
 # CARGO AUDIT AND DEPENDABOT
 # The `cargo-audit` job checks the crates compiled into the Rust binaries, which the image
 # scanners do not reliably see. It reports every RustSec advisory; one with no CVSS v3
-# score is listed as "unscored" rather than dropped.
+# score is listed as "UNKNOWN" rather than dropped.
 #
 # Dependabot is here too, in the `dependabot` job. It cannot report itself: a
 # Dependabot-triggered run gets a read-only GITHUB_TOKEN and can read only the Dependabot
@@ -58,12 +58,12 @@
 # different: they block.
 #
 # ONE MESSAGE
-# The `notify` job merges the advisory scanners with format_security_report.py: one line per
-# advisory, naming every scanner and tag that saw it, so agreeing scanners never read as
-# several problems. security-slack.ts words the message: an alert for a high or critical
+# The `notify` job posts one message, with the Slack action: an alert for a high or critical
 # finding, a secret, a broken waiver or a part that did not run; a notice for anything else
-# worth knowing, accepted waivers included; nothing when every part is clean. The TruffleHog
-# job also posts where its verified secrets are, to the same channel.
+# worth knowing, accepted waivers included; nothing when every part is clean. Each advisory is
+# one line that names every scanner and tag that saw it, so agreeing scanners never read as
+# several problems; format_security_report.py gives it one fix and says who has to act. The
+# TruffleHog job also posts where its verified secrets are, to the same channel.
 name: Scheduled security scan
 
 on:
@@ -109,6 +109,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
+      tags: ${{ steps.pick.outputs.tags }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -547,25 +548,25 @@ jobs:
         run: cargo install --locked cargo-deny@0.22.2
 
       # cargo deny writes JSON lines to stderr: one per diagnostic, and a summary of every
-      # check's errors and warnings last. The summary is the report; the diagnostics are
-      # printed for the log.
+      # check's errors and warnings last. The message is made from the summary; the diagnostics
+      # are printed for the log.
       - name: Check advisories, licenses, bans and sources
         run: |
           status=0
           cargo deny --format json --locked check 2> cargo-deny.log || status=$?
           jq -rR 'fromjson? | select(.type == "diagnostic") | .fields
             | "\(.severity): \(.code // "-"): \(.message)"' cargo-deny.log
-          jq -cR 'fromjson? | select(.type == "summary") | .fields' cargo-deny.log > cargo-deny.json
-          if [ "$(jq -s 'length' cargo-deny.json)" != 1 ]; then
+          summaries="$(jq -cR 'fromjson? | select(.type == "summary")' cargo-deny.log)"
+          if [ "$(jq -s 'length' <<<"${summaries}")" != 1 ]; then
             echo "::error title=cargo deny did not complete::cargo deny printed no summary (exit ${status}). See the log above."
             exit 1
           fi
 
-      - name: Upload the summary for the notify job
+      - name: Upload the report for the notify job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cargo-deny
-          path: cargo-deny.json
+          path: cargo-deny.log
           retention-days: 30
 
   # gitleaks over the whole history, with .gitleaks.toml. tests.yml scans only the commits a
@@ -640,25 +641,24 @@ jobs:
           LOCATIONS_FILE: ${{ runner.temp }}/trufflehog-locations.txt
         run: .github/scripts/trufflehog-verified.sh
 
-      # Where each verified secret is, which the scan left out of the log, goes to Slack
-      # (.github/scripts/security-slack.ts), which never prints the webhook. It runs when the
-      # scan failed, and posts when the scan wrote a location.
-      - name: Set up Node
-        if: ${{ failure() }}
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-
+      # Where each verified secret is, which the scan left out of the log, goes to Slack. A scan
+      # that did not complete has no count, and the notify job reports it.
       - name: Post where the verified secrets are to Slack
         id: locations
         if: ${{ failure() }}
-        env:
-          SLACK_NOTICE: verified-secrets
-          LOCATIONS_FILE: ${{ runner.temp }}/trufflehog-locations.txt
-          PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL:
-            ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
-        run: node .github/scripts/security-slack.ts
+        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d # v1.0.0
+        with:
+          webhook-url: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+          # The event of a schedule may not say that the repository is a fork.
+          if-no-webhook: ${{ github.repository == 'permitio/PDP' && 'error' || 'warn' }}
+          message: verified-secrets
+          steps: ${{ toJSON(steps) }}
+          config: |
+            {
+              "count": "{steps.scan.outputs.verified}",
+              "file": "${{ runner.temp }}/trufflehog-locations.txt",
+              "when-not-posted": "Run `LOCATIONS_FILE=/dev/stdout .github/scripts/trufflehog-verified.sh` in a clone to see where they are."
+            }
 
   # zizmor over every workflow, with its online audits, so an advisory published against an
   # action pinned here is found without waiting for a pull request to touch the workflow.
@@ -686,17 +686,11 @@ jobs:
         run: |
           status=0
           uvx --from "zizmor==${ZIZMOR_VERSION}" zizmor --format json --persona regular \
-            .github/workflows > zizmor-raw.json || status=$?
-          if ! jq -e 'type == "array"' zizmor-raw.json > /dev/null 2>&1; then
+            .github/workflows > zizmor.json || status=$?
+          if ! jq -e 'type == "array"' zizmor.json > /dev/null 2>&1; then
             echo "::error title=zizmor did not complete::zizmor printed no JSON findings (exit ${status}). See the log above."
             exit 1
           fi
-          jq '{findings: [.[] | {
-            audit: .ident,
-            severity: .determinations.severity,
-            confidence: .determinations.confidence,
-            url: (.url // "")
-          }]}' zizmor-raw.json > zizmor.json
 
       - name: Upload the findings for the notify job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -706,10 +700,9 @@ jobs:
           retention-days: 30
 
   # ONE message for the whole run, to PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL, with a part
-  # per scanner (.github/scripts/security-slack.ts). Each scanner hands over its report as an
-  # artifact; the GitHub code scanning alerts are read here, into RUNNER_TEMP, because this
-  # repository's artifacts and logs are public. Every step runs whatever ended before it, and
-  # the last one posts that the run failed when the message did not go out.
+  # per scanner. Each scanner hands over its report as an artifact; the GitHub code scanning
+  # alerts are read here, into RUNNER_TEMP, because this repository's artifacts and logs are
+  # public. Every step runs whatever ended before it.
   notify:
     name: Notify Slack
     needs:
@@ -739,8 +732,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # Only the summary and the waiver check need uv. Without it they fail, and the message
-      # says those parts could not be read.
+      # Only the next two scripts need uv. Without it they fail, and the message says those
+      # parts could not be read.
       - name: Install uv
         if: ${{ always() }}
         continue-on-error: true
@@ -749,15 +742,8 @@ jobs:
           version: '0.12.19'
           enable-cache: false
 
-      - name: Set up Node
-        if: ${{ always() }}
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-
-      # A scanner whose job died uploads nothing; the summary reads its missing report as an
-      # incomplete scan. A download that fails makes every part that reads a report unreadable.
+      # A scanner whose job died uploads nothing, and its missing report reads as an incomplete
+      # scan. A download that fails makes every part that reads a report unreadable.
       - name: Download the scanner reports
         id: download
         if: ${{ always() }}
@@ -771,18 +757,18 @@ jobs:
           merge-multiple: true
           path: reports
 
-      - name: Summarise the scanner reports
-        id: summary
+      - name: Write what the scanners found
+        id: findings
         if: ${{ always() }}
         continue-on-error: true
         env:
           MATRIX: ${{ needs.resolve-tags.outputs.matrix }}
-          SUMMARY_FILE: ${{ runner.temp }}/summary.json
+          FINDINGS_DIR: ${{ runner.temp }}/findings
         run: bash .github/scripts/build_security_report.sh
 
       # Exits 0 once it has written WAIVERS_FILE, whatever the waivers say: the message lists
-      # their problems, and each waiver with whether the check accepts it. It fails only when
-      # it cannot read a waiver file, and the message then says the part could not be read.
+      # their problems, and each waiver that the check accepts. It fails only when it cannot
+      # read a waiver file, and the message then says the part could not be read.
       - name: Check the waivers
         id: waivers
         if: ${{ always() }}
@@ -812,120 +798,114 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dependabot-queue.sh
 
-      # A post Slack rejects fails the job, and so does a missing
-      # PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL, an organization secret, on permitio/PDP. A
-      # fork without it posts nothing and logs a notice.
+      # The TruffleHog part is first, so that a live credential is the first thing the message
+      # says.
       - name: Post the results to Slack
         id: post
         if: ${{ always() }}
-        env:
-          SLACK_NOTICE: scan
-          RESOLVE_TAGS_RESULT: ${{ needs.resolve-tags.result }}
-          TRIVY_RESULT: ${{ needs.scan.result }}
-          SCOUT_RESULT: ${{ needs.scout-latest.result }}
-          PYTHON_AUDIT_RESULT: ${{ needs.python-audit.result }}
-          CARGO_AUDIT_RESULT: ${{ needs.cargo-audit.result }}
-          CARGO_DENY_RESULT: ${{ needs.cargo-deny.result }}
-          DEPENDABOT_ALERTS_RESULT: ${{ needs.dependabot.result }}
-          GITLEAKS_RESULT: ${{ needs.gitleaks.result }}
-          GITLEAKS_FINDINGS: ${{ needs.gitleaks.outputs.findings }}
-          TRUFFLEHOG_RESULT: ${{ needs.trufflehog.result }}
-          TRUFFLEHOG_VERIFIED: ${{ needs.trufflehog.outputs.verified }}
-          TRUFFLEHOG_LOCATIONS_POST: ${{ needs.trufflehog.outputs.locations_post }}
-          ZIZMOR_RESULT: ${{ needs.zizmor.result }}
-          DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
-          SUMMARY_OUTCOME: ${{ steps.summary.outcome }}
-          SUMMARY_FILE: ${{ runner.temp }}/summary.json
-          WAIVERS_OUTCOME: ${{ steps.waivers.outcome }}
-          WAIVERS_FILE: ${{ runner.temp }}/waivers.json
-          CARGO_DENY_FILE: reports/cargo-deny.json
-          ZIZMOR_FILE: reports/zizmor.json
-          CODE_SCANNING_OUTCOME: ${{ steps.code-scanning.outcome }}
-          CODE_SCANNING_FILE: ${{ runner.temp }}/code-scanning.json
-          DEPENDABOT_OPEN: ${{ steps.queue.outputs.open }}
-          DEPENDABOT_OLDEST_DAYS: ${{ steps.queue.outputs.oldest_days }}
-          PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL:
-            ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
-        run: node .github/scripts/security-slack.ts
+        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d # v1.0.0
+        with:
+          webhook-url: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
+          # The event of a schedule may not say that the repository is a fork.
+          if-no-webhook: ${{ github.repository == 'permitio/PDP' && 'error' || 'warn' }}
+          message: security-scan
+          needs: ${{ toJSON(needs) }}
+          steps: ${{ toJSON(steps) }}
+          config: |
+            {
+              "title": "Security scan",
+              "parts": [
+                {
+                  "type": "trufflehog", "title": "TruffleHog", "group": "Secrets", "scope": "whole history",
+                  "job": "trufflehog", "count": "{needs.trufflehog.outputs.verified}",
+                  "locations": "{needs.trufflehog.outputs.locations_post}",
+                  "when-not-posted": "Run `LOCATIONS_FILE=/dev/stdout .github/scripts/trufflehog-verified.sh` in a clone to see it."
+                },
+                {
+                  "type": "report", "format": "findings", "title": "Trivy", "group": "Images",
+                  "scope": "published `pdp-v2` tags",
+                  "job": ["resolve-tags", "scan"], "step": ["download", "findings"],
+                  "names": "{needs.resolve-tags.outputs.tags}",
+                  "file": "${{ runner.temp }}/findings/trivy-{name}.json"
+                },
+                {
+                  "type": "report", "format": "findings", "title": "Docker Scout", "group": "Images",
+                  "scope": "`pdp-v2:latest`",
+                  "job": "scout-latest", "step": ["download", "findings"],
+                  "file": "${{ runner.temp }}/findings/scout-latest-gate.json"
+                },
+                {
+                  "type": "report", "format": "findings", "title": "Python audit", "group": "Dependencies",
+                  "job": "python-audit", "step": ["download", "findings"],
+                  "files": [
+                    { "name": "Trivy", "file": "${{ runner.temp }}/findings/trivy-python.json" },
+                    { "name": "pip-audit", "file": "${{ runner.temp }}/findings/pip-audit-uv-lock.json" },
+                    { "name": "pip-audit, offline mode", "file": "${{ runner.temp }}/findings/pip-audit-offline-mode.json" }
+                  ]
+                },
+                {
+                  "type": "report", "format": "findings", "title": "cargo audit", "group": "Dependencies",
+                  "scope": "Cargo.lock",
+                  "job": "cargo-audit", "step": ["download", "findings"],
+                  "file": "${{ runner.temp }}/findings/cargo-audit.json"
+                },
+                {
+                  "type": "report", "format": "cargo-deny", "title": "cargo deny", "group": "Dependencies",
+                  "scope": "Cargo.lock",
+                  "job": "cargo-deny", "step": "download",
+                  "file": "reports/cargo-deny.log",
+                  "checks": ["advisories", "bans", "licenses", "sources"]
+                },
+                {
+                  "type": "report", "format": "findings", "title": "Dependabot alerts", "group": "Dependencies",
+                  "scope": "all ecosystems",
+                  "job": "dependabot", "step": ["download", "findings"],
+                  "file": "${{ runner.temp }}/findings/dependabot-alerts.json"
+                },
+                {
+                  "type": "dependabot-queue", "title": "Dependabot pull requests", "group": "Dependencies",
+                  "step": "queue",
+                  "open": "{steps.queue.outputs.open}", "oldest-days": "{steps.queue.outputs.oldest_days}",
+                  "overdue-after": 7, "overdue": "alert"
+                },
+                {
+                  "type": "gitleaks", "title": "gitleaks", "group": "Secrets", "scope": "whole history",
+                  "job": "gitleaks", "count": "{needs.gitleaks.outputs.findings}", "level": "alert",
+                  "after-count": "It had counted the findings before.",
+                  "when-found": "Run `gitleaks git --redact -v` in a clone to see where."
+                },
+                {
+                  "type": "report", "format": "code-scanning-alerts", "title": "GitHub code scanning",
+                  "group": "Code and workflows", "scope": "open alerts, default branch",
+                  "step": "code-scanning", "file": "${{ runner.temp }}/code-scanning.json",
+                  "covered-tools": ["Trivy", "Docker Scout"]
+                },
+                {
+                  "type": "report", "format": "zizmor", "title": "zizmor", "group": "Code and workflows",
+                  "scope": "workflows",
+                  "job": "zizmor", "step": "download", "file": "reports/zizmor.json"
+                },
+                {
+                  "type": "waivers", "title": "Waivers", "group": "Waivers",
+                  "step": "waivers", "file": "${{ runner.temp }}/waivers.json", "warn-days": 30
+                }
+              ]
+            }
 
-      # The post above did not succeed: the checkout or Node failed, the script could not
-      # build or post the message, or the run was cancelled. This posts that the run failed,
-      # with its link, from this step alone, so it needs nothing the checkout brings. Its bash
-      # is the same as the last step of every other Slack notify job
-      # (horizon/tests/test_slack_workflows.py checks that, and runs it, and
-      # run-failed-step.test.ts checks what it posts with validatePayload). Like slack.ts, it
-      # posts only to an https://hooks.slack.com/services/ URL, never prints it, fails without
-      # it on UPSTREAM_REPOSITORY (permitio/PDP), and logs a notice without it elsewhere. A
-      # notify job that reports one job's result sets RESULT_OF and RESULT, and it adds how
-      # that job ended, in words, as ended() in slack.ts says it; this one sets neither.
-      - name: Post that the run failed
-        if: ${{ always() && steps.post.outcome != 'success' }}
+      # The action sets its output `outcome` whenever it starts, and posts itself that it could
+      # not build a message. Without the output it did not start, so this step posts that. The
+      # bash is the same in every notify job (horizon/tests/test_slack_workflows.py runs it).
+      # Nothing escapes TEXT, so it holds no branch or tag name.
+      - name: Post that the message was not posted
+        if: ${{ always() && steps.post.outputs.outcome == '' }}
         env:
           WEBHOOK: ${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}
-          SECRET_NAME: PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL
-          TITLE: ":rotating_light: Security alert: the security scan failed"
-          DETAIL: >-
-            The scheduled security scan of ${{ github.repository }} (${{ github.ref_name }})
+          TEXT: >-
+            :rotating_light: Security alert: the scheduled security scan of ${{ github.repository }}
             could not post its results, so nothing is known about this scan.
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -euo pipefail
-          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          webhook=""
-          read -r webhook <<<"${WEBHOOK}" || true
-          not_set="${SECRET_NAME} is not set, so Slack was not told that this run failed."
-          if [[ -z ${webhook} ]]; then
-            if [[ ${GITHUB_REPOSITORY} == "permitio/PDP" && ${GITHUB_EVENT_NAME} != pull_request* ]]; then
-              echo "::error title=Slack not configured::${not_set}"
-              exit 1
-            fi
-            echo "::notice title=Slack not configured::${not_set}"
-            exit 0
-          fi
-          if [[ ! ${webhook} =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
-            echo "::error title=Slack post failed::${SECRET_NAME} is not an https://hooks.slack.com/services/ URL."
-            exit 1
-          fi
-          payload="${RUNNER_TEMP}/slack-run-failed.json"
-          detail=${DETAIL}
-          # RESULT_OF names a job whose result, RESULT, the message gives in words.
-          if [[ -n ${RESULT_OF:-} ]]; then
-            case ${RESULT:-} in
-              success) ended="passed" ;;
-              failure) ended="failed" ;;
-              cancelled) ended="was cancelled" ;;
-              skipped) ended="did not run" ;;
-              *) ended="has no result" ;;
-            esac
-            detail="${detail} ${RESULT_OF} ${ended}."
-          fi
-          # DETAIL can hold a tag or a branch name. As escapeMrkdwn in slack.ts does, it is
-          # kept on one line, and can neither ping, link nor format itself. It is cut after
-          # escaping, to 1400 characters, so it fits in Slack's 3000 even when each
-          # character is an emoji, which counts as two.
-          jq -n --arg title "${TITLE}" --arg detail "${detail}" --arg run "${run_url}" '
-            def inert:
-              gsub("[\t\n\r\u000b\u000c]+"; " ") | gsub("[[:cntrl:]]|\\p{Cf}"; "")
-              | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
-              | gsub("@(?<m>channel|here|everyone)"; "@" + ([8203] | implode) + .m; "i")
-              | gsub("`"; [8217] | implode) | gsub("\\*"; [8727] | implode)
-              | gsub("_"; [65343] | implode) | gsub("~"; [65374] | implode);
-            def fit:
-              if length > 1400 then (.[:1399] | sub("&[a-z]*$"; "")) + ([8230] | implode)
-              else . end;
-            {
-              text: $title,
-              blocks: [
-                {type: "header", text: {type: "plain_text", text: $title, emoji: true}},
-                {type: "section", text: {type: "mrkdwn", text: ($detail | inert | fit)}},
-                {type: "context", elements: [{type: "mrkdwn", text: "<\($run)|View the run>"}]}
-              ],
-              unfurl_links: false,
-              unfurl_media: false
-            }' >"${payload}"
-          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
-            --header 'Content-Type: application/json' --data-binary "@${payload}" \
-            "${webhook}" >/dev/null; then
-            echo "::error title=Slack post failed::Slack did not take the message that this run failed. Check the ${SECRET_NAME} secret."
-            exit 1
-          fi
-          echo "Posted that the run failed to Slack."
+          jq -n --arg text "$TEXT <$RUN|View the run>" '{text: $text}' |
+            curl --fail --silent --show-error --proto '=https' --max-time 10 --retry 2 \
+              --header 'Content-Type: application/json' --data-binary @- \
+              --config <(printf 'url = "%s"\n' "$WEBHOOK") >/dev/null

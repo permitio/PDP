@@ -1,15 +1,14 @@
 """The daily sweep of leftover scratch environments, .github/workflows/scratch-env-sweep.yml.
 
 These tests read the workflow: when it runs, when it deletes, what its sweep step hands
-.github/scripts/scratch_envs.py, and when its notify job runs scratch-env-sweep-slack.ts and what
-it hands it. The sweep step's bash runs as the workflow's default shell runs it, with a stand-in
+.github/scripts/scratch_envs.py, and when its notify job posts to Slack and what it hands the
+action. The sweep step's bash runs as the workflow's default shell runs it, with a stand-in
 python3 that records its arguments and exits with a chosen code. scratch_envs.py's own tests
-check what the sweep does, and scratch-env-sweep-slack.test.ts what the message says.
+check what the sweep does.
 """
 
 import json
 import os
-import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -21,7 +20,6 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 SWEEP_WORKFLOW = WORKFLOWS / "scratch-env-sweep.yml"
-SLACK_SCRIPT = REPO_ROOT / ".github" / "scripts" / "scratch-env-sweep-slack.ts"
 STRICT_BASH = ("--noprofile", "--norc", "-euo", "pipefail")
 SWEEP_DELETES = (
     "${{ (github.event_name == 'workflow_dispatch' && inputs.delete) || "
@@ -29,7 +27,6 @@ SWEEP_DELETES = (
 )
 SWEEP_OUTPUTS = ("exit", "found", "deleted", "failed", "mode")
 PROJECT_API_KEY = "permit_key_not-a-real-project-key"
-SLACK_PREFIX = re.compile(r'^const ENV_PREFIX = "([\w-]+)";$', re.MULTILINE)
 # Records its arguments and whether PROJECT_API_KEY reached it in PYTHON_LOG, and exits with
 # PYTHON_EXIT: the sweep, which these tests do not run.
 FAKE_PYTHON = """\
@@ -205,7 +202,7 @@ def test_the_sweep_step_fails_with_the_scripts_exit_and_records_it(
 
 
 def test_the_sweep_posts_to_slack_when_a_person_should_look(workflow: dict[str, Any]) -> None:
-    """A scheduled run that found a leftover or did not pass, and every manual run.
+    """A scheduled run that found a leftover, did not pass or gave no count, and a manual run.
 
     always() rather than !cancelled(), so that a cancelled sweep, the run cancelled included,
     still posts that it did not complete.
@@ -215,35 +212,17 @@ def test_the_sweep_posts_to_slack_when_a_person_should_look(workflow: dict[str, 
     assert " ".join(notify["if"].split()) == (
         "${{ always() && (github.event_name == 'workflow_dispatch' || "
         "(github.event_name == 'schedule' && "
-        "(needs.sweep.result != 'success' || needs.sweep.outputs.found != '0'))) }}"
+        "(needs.sweep.result != 'success' || needs.sweep.outputs.found == '' || "
+        "needs.sweep.outputs.found != '0'))) }}"
     )
 
 
-def test_the_post_step_hands_the_slack_script_the_sweep_jobs_result_and_counts(
-    workflow: dict[str, Any],
-) -> None:
-    """scratch-env-sweep-slack.test.ts tests what the script posts for each."""
-    steps = workflow["jobs"]["notify"]["steps"]
-    post = _step(workflow, "notify", "post")
-    assert post["run"] == "node .github/scripts/scratch-env-sweep-slack.ts"
-    outputs = {"SWEEP_EXIT": "exit", "FOUND": "found", "DELETED": "deleted"}
-    outputs |= {"FAILED": "failed", "MODE": "mode"}
-    assert post["env"] == {
-        "SWEEP_RESULT": "${{ needs.sweep.result }}",
-        **{name: f"${{{{ needs.sweep.outputs.{output} }}}}" for name, output in outputs.items()},
-        "PERMITIO_RND_SLACK_WEBHOOK_URL": "${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}",
+def test_the_post_step_hands_the_action_the_sweep_jobs_counts(workflow: dict[str, Any]) -> None:
+    """The action reads the sweep job's result itself, and needs every output of the job."""
+    config = json.loads(_step(workflow, "notify", "post")["with"]["config"])
+    assert config["job"] == "sweep"
+    names = {"exit-code": "exit"} | {name: name for name in SWEEP_OUTPUTS[1:]}
+    assert {name: config[name] for name in names} == {
+        name: f"{{needs.sweep.outputs.{output}}}" for name, output in names.items()
     }
-    # The script reads MAX_AGE_HOURS from the workflow's env, as the sweep step does.
-    assert "MAX_AGE_HOURS" in workflow["env"]
-    (node,) = [
-        step for step in steps if str(step.get("uses", "")).startswith("actions/setup-node@")
-    ]
-    assert node["with"]["node-version-file"] == ".nvmrc"
-    assert steps.index(node) < steps.index(post)
-
-
-def test_the_message_names_the_prefix_tests_yml_gives_its_scratch_environments() -> None:
-    """The message's prefix is the one tests.yml's keys start with, which the sweep matches."""
-    tests = _load(WORKFLOWS / "tests.yml")
-    source = SLACK_SCRIPT.read_text(encoding="utf-8")
-    assert SLACK_PREFIX.findall(source) == [tests["env"]["SCRATCH_ENV_PREFIX"]]
+    assert config["max-age-hours"] == "{env.MAX_AGE_HOURS}"

@@ -4,7 +4,8 @@
 # tag resolves.
 #
 # Inputs (environment): INPUT_TAGS (space-separated tags from workflow_dispatch; empty on the
-# schedule), REPO, GH_TOKEN. Writes `matrix` to GITHUB_OUTPUT.
+# schedule), REPO, GH_TOKEN. Writes `matrix`, and its tags alone as the JSON list `tags`, to
+# GITHUB_OUTPUT.
 set -euo pipefail
 
 release=""
@@ -43,4 +44,7 @@ if [ "$(printf '%s' "$matrix" | jq -r '.include | length')" -eq 0 ]; then
   exit 1
 fi
 echo "Scanning: $tags"
-echo "matrix=$matrix" >>"$GITHUB_OUTPUT"
+{
+  echo "matrix=$matrix"
+  echo "tags=$(printf '%s' "$matrix" | jq -c '[.include[].tag]')"
+} >>"$GITHUB_OUTPUT"

@@ -1,7 +1,0 @@
-{
-  "message": "gate-alert",
-  "case": "ci-nothing-failed",
-  "channel": "rnd",
-  "when": "Every gate passed or did not run, which the job's condition rules out, so nothing is posted.",
-  "payload": null
-}

@@ -29,8 +29,8 @@ on:
       CLONE_APP_PRIVATE_KEY:
         required: true
       # The R&D channel's webhook, an organization secret, which the `notify-gate-failure` and
-      # `notify-ci-failure` jobs below post with (.github/scripts/gate-alert-slack.ts). Both
-      # run on pushes only, never on release.yml's call, which does not pass it.
+      # `notify-ci-failure` jobs below post with. Both run on pushes only, never on
+      # release.yml's call, which does not pass it.
       # `required: false`, so a caller that has no use for it need not pass it. Declaring it
       # keeps `secrets.PERMITIO_RND_SLACK_WEBHOOK_URL` out of actionlint's "not defined in
       # object type" list.
@@ -1147,9 +1147,8 @@ jobs:
           trap 'docker rm "$container" > /dev/null' EXIT
           docker export "$container" | tar -t | python3 .github/scripts/check_image_contents.py
 
-  # Posts to R&D when the image gate goes red on a push to main (gate-alert-slack.ts,
-  # GATE_ALERT image-gate): the unwaived CRITICAL and HIGH findings, or that the scan did not
-  # complete, and whether the image contents check failed.
+  # Posts to R&D when the image gate goes red on a push to main: the unwaived CRITICAL and HIGH
+  # findings, or that the scan did not complete, and whether the image contents check failed.
   #
   # NOT on pull_request, deliberately. A PR-gate failure is already in front of the one
   # person who can fix it: a red required check plus the `<!-- pdp-image-scan -->` sticky
@@ -1171,125 +1170,68 @@ jobs:
       && (needs.docker-scout.result == 'failure' || needs.docker-scout.result == 'cancelled') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
+    permissions: {}
     steps:
-      - name: Checkout code
-        if: ${{ always() }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node
-        if: ${{ always() }}
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-
-      # A post Slack rejects fails the job, and so does a missing
-      # PERMITIO_RND_SLACK_WEBHOOK_URL, an organization secret, on permitio/PDP.
       # `parse_ok` travels with the counts: "0 CRITICAL / 0 HIGH" from a scan that never
       # parsed is the one message that would talk someone out of opening the run.
       - name: Post the image gate's alert to Slack
         id: post
         if: ${{ always() }}
-        env:
-          GATE_ALERT: image-gate
-          GATES: ${{ toJSON(needs) }}
-          SCOUT_PARSE_OK: ${{ needs.docker-scout.outputs.parse_ok }}
-          SCOUT_CRITICAL: ${{ needs.docker-scout.outputs.critical }}
-          SCOUT_HIGH: ${{ needs.docker-scout.outputs.high }}
-          SCOUT_TOTAL: ${{ needs.docker-scout.outputs.total }}
-          IMAGE_CONTENTS: ${{ needs.docker-scout.outputs.image_contents }}
-          PERMITIO_RND_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
-        run: node .github/scripts/gate-alert-slack.ts
+        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d # v1.0.0
+        with:
+          webhook-url: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          message: checks
+          needs: ${{ toJSON(needs) }}
+          config: |
+            {
+              "title": "Image gate",
+              "jobs": ["docker-scout"],
+              "allow-skipped": true,
+              "parts": [
+                {
+                  "type": "check", "title": "Image scan", "scope": "`permitio/pdp-v2:next`",
+                  "result": "{needs.docker-scout.outputs.parse_ok}",
+                  "reason": "",
+                  "counts": [
+                    { "count": "{needs.docker-scout.outputs.critical}", "one": "unwaived CRITICAL finding", "many": "unwaived CRITICAL findings" },
+                    { "count": "{needs.docker-scout.outputs.high}", "one": "unwaived HIGH finding", "many": "unwaived HIGH findings" },
+                    { "count": "{needs.docker-scout.outputs.total}", "one": "finding in the report", "many": "findings in the report", "informational": true }
+                  ],
+                  "passed": "No unwaived CRITICAL or HIGH finding",
+                  "when-found": "*Fix*: upgrade the package, or, only with a written reachability argument, waive the CVE in both `.trivyignore.yaml` and `.docker/scout/pdp-v2.vex.json`. `docs/image-vulnerability-management.md` says how.",
+                  "when-failed": "The report was not produced or could not be read. That is not a clean image; the run's log says which scanner stopped."
+                },
+                {
+                  "type": "job", "title": "Image contents",
+                  "result": "{needs.docker-scout.outputs.image_contents}",
+                  "passed": "Only the allowed paths.",
+                  "when-failed": "The image ships a path outside its allowlist under `/app` or `/config`, or lacks one it needs."
+                }
+              ]
+            }
 
-      # The post above did not succeed: the checkout or Node failed, the script could not
-      # build or post the alert, or the run was cancelled. This posts that the run failed,
-      # with its link, from this step alone, so it needs nothing the checkout brings. Its bash
-      # is the same as the last step of every other Slack notify job
-      # (horizon/tests/test_slack_workflows.py checks that, and runs it, and
-      # run-failed-step.test.ts checks what it posts with validatePayload). It sets no
-      # RESULT_OF: the job runs only when docker-scout failed or was cancelled, as DETAIL says.
-      - name: Post that the run failed
-        if: ${{ always() && steps.post.outcome != 'success' }}
+      # The action did not start, so nothing was posted: see the last step of
+      # scheduled-security-scan.yml.
+      - name: Post that the message was not posted
+        if: ${{ always() && steps.post.outputs.outcome == '' }}
         env:
           WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
-          SECRET_NAME: PERMITIO_RND_SLACK_WEBHOOK_URL
-          TITLE: ":rotating_light: Image gate alert: the image gate failed or was cancelled"
-          DETAIL: >-
-            The image gate, docker-scout, failed or was cancelled on ${{ github.ref_name }},
-            and its alert could not be posted.
+          TEXT: >-
+            :rotating_light: Image gate alert: the image gate, docker-scout, failed or was cancelled
+            on main of ${{ github.repository }}, and its alert could not be posted.
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -euo pipefail
-          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          webhook=""
-          read -r webhook <<<"${WEBHOOK}" || true
-          not_set="${SECRET_NAME} is not set, so Slack was not told that this run failed."
-          if [[ -z ${webhook} ]]; then
-            if [[ ${GITHUB_REPOSITORY} == "permitio/PDP" && ${GITHUB_EVENT_NAME} != pull_request* ]]; then
-              echo "::error title=Slack not configured::${not_set}"
-              exit 1
-            fi
-            echo "::notice title=Slack not configured::${not_set}"
-            exit 0
-          fi
-          if [[ ! ${webhook} =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
-            echo "::error title=Slack post failed::${SECRET_NAME} is not an https://hooks.slack.com/services/ URL."
-            exit 1
-          fi
-          payload="${RUNNER_TEMP}/slack-run-failed.json"
-          detail=${DETAIL}
-          # RESULT_OF names a job whose result, RESULT, the message gives in words.
-          if [[ -n ${RESULT_OF:-} ]]; then
-            case ${RESULT:-} in
-              success) ended="passed" ;;
-              failure) ended="failed" ;;
-              cancelled) ended="was cancelled" ;;
-              skipped) ended="did not run" ;;
-              *) ended="has no result" ;;
-            esac
-            detail="${detail} ${RESULT_OF} ${ended}."
-          fi
-          # DETAIL can hold a tag or a branch name. As escapeMrkdwn in slack.ts does, it is
-          # kept on one line, and can neither ping, link nor format itself. It is cut after
-          # escaping, to 1400 characters, so it fits in Slack's 3000 even when each
-          # character is an emoji, which counts as two.
-          jq -n --arg title "${TITLE}" --arg detail "${detail}" --arg run "${run_url}" '
-            def inert:
-              gsub("[\t\n\r\u000b\u000c]+"; " ") | gsub("[[:cntrl:]]|\\p{Cf}"; "")
-              | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
-              | gsub("@(?<m>channel|here|everyone)"; "@" + ([8203] | implode) + .m; "i")
-              | gsub("`"; [8217] | implode) | gsub("\\*"; [8727] | implode)
-              | gsub("_"; [65343] | implode) | gsub("~"; [65374] | implode);
-            def fit:
-              if length > 1400 then (.[:1399] | sub("&[a-z]*$"; "")) + ([8230] | implode)
-              else . end;
-            {
-              text: $title,
-              blocks: [
-                {type: "header", text: {type: "plain_text", text: $title, emoji: true}},
-                {type: "section", text: {type: "mrkdwn", text: ($detail | inert | fit)}},
-                {type: "context", elements: [{type: "mrkdwn", text: "<\($run)|View the run>"}]}
-              ],
-              unfurl_links: false,
-              unfurl_media: false
-            }' >"${payload}"
-          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
-            --header 'Content-Type: application/json' --data-binary "@${payload}" \
-            "${webhook}" >/dev/null; then
-            echo "::error title=Slack post failed::Slack did not take the message that this run failed. Check the ${SECRET_NAME} secret."
-            exit 1
-          fi
-          echo "Posted that the run failed to Slack."
+          jq -n --arg text "$TEXT <$RUN|View the run>" '{text: $text}' |
+            curl --fail --silent --show-error --proto '=https' --max-time 10 --retry 2 \
+              --header 'Content-Type: application/json' --data-binary @- \
+              --config <(printf 'url = "%s"\n' "$WEBHOOK") >/dev/null
 
   # Posts to R&D when any gate CI needs but docker-scout fails or is cancelled on a push to
-  # main (gate-alert-slack.ts, GATE_ALERT ci), naming each one and how it ended: a gate that
-  # should have held did not. docker-scout is left to notify-gate-failure, whose alert
-  # carries the CVE counts. On a release, release.yml's notify job covers the same failure,
-  # so this job does not run there. always() first, so a cancelled run still posts. A
-  # timed-out job is `cancelled`, not `failure`, so it counts as well.
+  # main, naming each one and how it ended: a gate that should have held did not. docker-scout
+  # is left to notify-gate-failure, whose alert carries the CVE counts. On a release,
+  # release.yml's notify job covers the same failure, so this job does not run there. always()
+  # first, so a cancelled run still posts. A timed-out job is `cancelled`, not `failure`, so it
+  # counts as well.
   notify-ci-failure:
     needs:
       - changes
@@ -1304,118 +1246,40 @@ jobs:
       - rust-ci
       - cargo-audit
       - cargo-deny
-      - slack-scripts-test
       - helm_test
     if: >-
       ${{ always() && github.event_name == 'push'
       && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
+    permissions: {}
     steps:
-      - name: Checkout code
-        if: ${{ always() }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node
-        if: ${{ always() }}
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-
-      # A post Slack rejects fails the job, and so does a missing
-      # PERMITIO_RND_SLACK_WEBHOOK_URL, an organization secret, on permitio/PDP.
       - name: Post the CI alert to Slack
         id: post
         if: ${{ always() }}
-        env:
-          GATE_ALERT: ci
-          GATES: ${{ toJSON(needs) }}
-          PERMITIO_RND_SLACK_WEBHOOK_URL: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
-        run: node .github/scripts/gate-alert-slack.ts
+        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d # v1.0.0
+        with:
+          webhook-url: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          message: checks
+          needs: ${{ toJSON(needs) }}
+          config: |
+            { "title": "CI", "allow-skipped": true }
 
-      # The post above did not succeed: the checkout or Node failed, the script could not
-      # build or post the alert, or the run was cancelled. This posts that the run failed,
-      # with its link, from this step alone, so it needs nothing the checkout brings. Its bash
-      # is the same as the last step of every other Slack notify job
-      # (horizon/tests/test_slack_workflows.py checks that, and runs it, and
-      # run-failed-step.test.ts checks what it posts with validatePayload). It sets no
-      # RESULT_OF: the job runs only when a gate failed or was cancelled, as DETAIL says.
-      - name: Post that the run failed
-        if: ${{ always() && steps.post.outcome != 'success' }}
+      # The action did not start, so nothing was posted: see the last step of
+      # scheduled-security-scan.yml.
+      - name: Post that the message was not posted
+        if: ${{ always() && steps.post.outputs.outcome == '' }}
         env:
           WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
-          SECRET_NAME: PERMITIO_RND_SLACK_WEBHOOK_URL
-          TITLE: ":rotating_light: CI alert: a gate failed or was cancelled"
-          DETAIL: >-
-            A gate failed or was cancelled on ${{ github.ref_name }}, and the alert that
-            names it could not be posted.
+          TEXT: >-
+            :rotating_light: CI alert: a gate failed or was cancelled on main of
+            ${{ github.repository }}, and the alert that names it could not be posted.
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -euo pipefail
-          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          webhook=""
-          read -r webhook <<<"${WEBHOOK}" || true
-          not_set="${SECRET_NAME} is not set, so Slack was not told that this run failed."
-          if [[ -z ${webhook} ]]; then
-            if [[ ${GITHUB_REPOSITORY} == "permitio/PDP" && ${GITHUB_EVENT_NAME} != pull_request* ]]; then
-              echo "::error title=Slack not configured::${not_set}"
-              exit 1
-            fi
-            echo "::notice title=Slack not configured::${not_set}"
-            exit 0
-          fi
-          if [[ ! ${webhook} =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
-            echo "::error title=Slack post failed::${SECRET_NAME} is not an https://hooks.slack.com/services/ URL."
-            exit 1
-          fi
-          payload="${RUNNER_TEMP}/slack-run-failed.json"
-          detail=${DETAIL}
-          # RESULT_OF names a job whose result, RESULT, the message gives in words.
-          if [[ -n ${RESULT_OF:-} ]]; then
-            case ${RESULT:-} in
-              success) ended="passed" ;;
-              failure) ended="failed" ;;
-              cancelled) ended="was cancelled" ;;
-              skipped) ended="did not run" ;;
-              *) ended="has no result" ;;
-            esac
-            detail="${detail} ${RESULT_OF} ${ended}."
-          fi
-          # DETAIL can hold a tag or a branch name. As escapeMrkdwn in slack.ts does, it is
-          # kept on one line, and can neither ping, link nor format itself. It is cut after
-          # escaping, to 1400 characters, so it fits in Slack's 3000 even when each
-          # character is an emoji, which counts as two.
-          jq -n --arg title "${TITLE}" --arg detail "${detail}" --arg run "${run_url}" '
-            def inert:
-              gsub("[\t\n\r\u000b\u000c]+"; " ") | gsub("[[:cntrl:]]|\\p{Cf}"; "")
-              | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
-              | gsub("@(?<m>channel|here|everyone)"; "@" + ([8203] | implode) + .m; "i")
-              | gsub("`"; [8217] | implode) | gsub("\\*"; [8727] | implode)
-              | gsub("_"; [65343] | implode) | gsub("~"; [65374] | implode);
-            def fit:
-              if length > 1400 then (.[:1399] | sub("&[a-z]*$"; "")) + ([8230] | implode)
-              else . end;
-            {
-              text: $title,
-              blocks: [
-                {type: "header", text: {type: "plain_text", text: $title, emoji: true}},
-                {type: "section", text: {type: "mrkdwn", text: ($detail | inert | fit)}},
-                {type: "context", elements: [{type: "mrkdwn", text: "<\($run)|View the run>"}]}
-              ],
-              unfurl_links: false,
-              unfurl_media: false
-            }' >"${payload}"
-          if ! curl --silent --show-error --fail --proto '=https' --max-time 10 --retry 2 \
-            --header 'Content-Type: application/json' --data-binary "@${payload}" \
-            "${webhook}" >/dev/null; then
-            echo "::error title=Slack post failed::Slack did not take the message that this run failed. Check the ${SECRET_NAME} secret."
-            exit 1
-          fi
-          echo "Posted that the run failed to Slack."
+          jq -n --arg text "$TEXT <$RUN|View the run>" '{text: $text}' |
+            curl --fail --silent --show-error --proto '=https' --max-time 10 --retry 2 \
+              --header 'Content-Type: application/json' --data-binary @- \
+              --config <(printf 'url = "%s"\n' "$WEBHOOK") >/dev/null
 
   dependency-review:
     # The third scanner, and the only one that looks at the dependency DIFF rather than at
@@ -1747,54 +1611,6 @@ jobs:
       - name: Check advisories, licenses, bans and sources
         run: cargo deny --locked check
 
-  # The Slack scripts' type check and tests (.github/scripts/*-slack.ts, slack.ts and the
-  # previews in testdata/slack-previews), which every Slack post in the workflows goes
-  # through. `node --test .github/scripts/*.test.ts` runs every test file there, so a new
-  # script's tests run without an edit here. TypeScript and the Node types come from
-  # pnpm-lock.yaml, installed with no install scripts (pnpm-workspace.yaml).
-  slack-scripts-test:
-    name: Slack Script Tests
-    runs-on: ubuntu-24.04
-    # Under a minute.
-    timeout-minutes: 10
-    concurrency:
-      group: tests-slack-scripts-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-
-      # The version is packageManager's in package.json. Take the checksum from the asset's
-      # digest on https://github.com/pnpm/pnpm/releases.
-      - name: Install pnpm
-        env:
-          PNPM_VERSION: 12.29.0
-          PNPM_SHA256: a53b536f534d100d1b1d7e7409495910bd52b2014a73156ae1dd463db8b61eaf
-        run: |
-          .github/scripts/install-release-binary.sh \
-            "https://github.com/pnpm/pnpm/releases/download/v${PNPM_VERSION}/pnpm-linux-x64.tar.gz" \
-            "${PNPM_SHA256}" pnpm "${RUNNER_TEMP}/bin"
-          echo "${RUNNER_TEMP}/bin" >> "$GITHUB_PATH"
-
-      - name: Install the type check's packages
-        run: pnpm install --frozen-lockfile
-
-      - name: Type-check
-        run: pnpm exec tsc -p .github/scripts
-
-      - name: Run the tests
-        run: node --test .github/scripts/*.test.ts
-
   # Decides whether this pull request changes the chart. helm_test runs only when it does, so
   # the chart gate costs nothing on PRs that leave charts/pdp alone. A failed fetch or diff
   # fails this job, and CI with it, rather than skipping helm_test.
@@ -2027,7 +1843,6 @@ jobs:
       - rust-ci
       - cargo-audit
       - cargo-deny
-      - slack-scripts-test
       - helm_test
     runs-on: ubuntu-24.04
     timeout-minutes: 5

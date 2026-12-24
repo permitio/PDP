@@ -6,12 +6,11 @@
 #
 # The log of a public repository's run is public, so it gets only how many secrets
 # TruffleHog verified and which detectors found them. Where each one is goes to the
-# file LOCATIONS_FILE names, which scheduled-security-scan.yml posts to Slack
-# (.github/scripts/security-slack.ts escapes it): one line per secret, with its
-# detector, TruffleHog's redacted form of it when the detector has one, its file,
-# line and commit. Nothing prints the secret: TruffleHog's Raw, RawV2 and
-# SecretParts fields are not read. The results are reported whatever TruffleHog's
-# exit code, before it picks this script's.
+# file LOCATIONS_FILE names, which scheduled-security-scan.yml posts to Slack (its
+# Slack action escapes it): one line per secret, with its detector, TruffleHog's
+# redacted form of it when the detector has one, its file, line and commit. Nothing
+# prints the secret: TruffleHog's Raw, RawV2 and SecretParts fields are not read. The
+# results are reported whatever TruffleHog's exit code, before it picks this script's.
 #
 # When GITHUB_OUTPUT is set, the step output `verified` gets how many secrets
 # TruffleHog verified, once its results are read, so scheduled-security-scan.yml's Slack
