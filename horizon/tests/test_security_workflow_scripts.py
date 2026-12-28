@@ -196,6 +196,83 @@ def test_tag_resolution_fails_when_no_tag_is_left(tmp_path: Path) -> None:
     assert "matrix" not in _outputs(env)
 
 
+# The release list as `gh release list` gives it: newest first, the limit applied before the
+# drafts and prereleases are dropped, and the --jq filter run on what is left.
+RELEASE_LIST_GH = """#!{python}
+import json
+import os
+import subprocess
+import sys
+
+args = sys.argv[1:]
+if args[:2] != ["release", "list"]:
+    sys.stderr.write(f"unexpected gh call: {{args}}\\n")
+    sys.exit(97)
+
+
+def value(flag):
+    return args[args.index(flag) + 1]
+
+
+with open(os.environ["FAKE_RELEASES"], encoding="utf-8") as releases_file:
+    releases = json.load(releases_file)[: int(value("--limit"))]
+if "--exclude-drafts" in args:
+    releases = [release for release in releases if not release["isDraft"]]
+if "--exclude-pre-releases" in args:
+    releases = [release for release in releases if not release["isPrerelease"]]
+filtered = subprocess.run(
+    ["jq", "-r", value("--jq")],
+    input=json.dumps(releases),
+    capture_output=True,
+    text=True,
+    check=True,
+)
+sys.stdout.write(filtered.stdout)
+"""
+
+
+def _release(tag: str, *, prerelease: bool = False) -> dict[str, object]:
+    return {"tagName": tag, "isDraft": False, "isPrerelease": prerelease}
+
+
+def _resolve_with_release_list(
+    tmp_path: Path, releases: list[dict[str, object]]
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    gh = bin_dir / "gh"
+    gh.write_text(RELEASE_LIST_GH.format(python=sys.executable), encoding="utf-8")
+    gh.chmod(0o755)
+    releases_file = tmp_path / "releases.json"
+    releases_file.write_text(json.dumps(releases), encoding="utf-8")
+    env = _env(tmp_path, INPUT_TAGS="", FAKE_RELEASES=str(releases_file))
+    return _run("resolve_scan_tags.sh", cwd=tmp_path, env=env), env
+
+
+def test_scheduled_scan_skips_a_chart_release_for_the_newest_pdp_release(tmp_path: Path) -> None:
+    """A chart release is not a PDP image, so the newest PDP release is the one scanned."""
+    releases = [_release("pdp-0.2.0"), _release("0.9.17"), _release("0.9.16")]
+    result, env = _resolve_with_release_list(tmp_path, releases)
+    assert result.returncode == 0, result.stderr
+    assert _tags(env) == ["0.9.17", "latest"]
+
+
+def test_scheduled_scan_covers_latest_when_only_chart_releases_exist(tmp_path: Path) -> None:
+    """With no PDP release yet, the scan covers `latest` alone, as before the first release."""
+    releases = [_release("pdp-0.0.6"), _release("pdp-0.0.5")]
+    result, env = _resolve_with_release_list(tmp_path, releases)
+    assert result.returncode == 0, result.stderr
+    assert _tags(env) == ["latest"]
+
+
+def test_scheduled_scan_finds_the_newest_pdp_release_past_thirty_entries(tmp_path: Path) -> None:
+    """Chart releases and prereleases count toward the fetched entries, so the limit is high."""
+    releases = [_release(f"pdp-0.0.{number}") for number in range(40)] + [_release("0.9.17")]
+    result, env = _resolve_with_release_list(tmp_path, releases)
+    assert result.returncode == 0, result.stderr
+    assert _tags(env) == ["0.9.17", "latest"]
+
+
 # --- scheduled-security-scan.yml: fetch_dependabot_alerts.sh --------------------------------------
 
 
