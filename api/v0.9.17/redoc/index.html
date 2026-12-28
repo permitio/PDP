@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Permit.io PDP API reference</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+    }
+  </style>
+</head>
+<body>
+  <noscript>The PDP API reference needs JavaScript. The raw spec is at <a href="../openapi.json">../openapi.json</a>.</noscript>
+  <!-- Relative, so the same page works at /redoc/ (latest) and at /api/<version>/redoc/. -->
+  <redoc spec-url="../openapi.json"></redoc>
+  <!--
+    Pinned to an exact Redoc release with its SRI hash, so the CDN cannot serve other code.
+    To bump: take a version published at least 7 days ago, check that the jsdelivr file equals
+    package/bundles/redoc.standalone.js in the npm tarball, and replace the hash with
+    sha384 of that file: openssl dgst -sha384 -binary redoc.standalone.js | openssl base64 -A
+    Redoc 3's bundle uses import.meta, so it only runs as a module script.
+  -->
+  <script type="module"
+          src="https://cdn.jsdelivr.net/npm/redoc@3.3.0/bundles/redoc.standalone.js"
+          integrity="sha384-Rfu16aiv7fZU3kQ8ylXhha2QJ0QpWkhSVC7wp2Ri8A2F2rY900eOn0XRsjnugbpa"
+          crossorigin="anonymous"
+          referrerpolicy="no-referrer"></script>
+</body>
+</html>
