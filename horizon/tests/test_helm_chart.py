@@ -16,7 +16,9 @@ import pytest
 import yaml
 
 CHART = Path(__file__).resolve().parents[2] / "charts" / "pdp"
-APP_VERSION = yaml.safe_load((CHART / "Chart.yaml").read_text(encoding="utf-8"))["appVersion"]
+CHART_METADATA = yaml.safe_load((CHART / "Chart.yaml").read_text(encoding="utf-8"))
+CHART_VERSION = CHART_METADATA["version"]
+APP_VERSION = CHART_METADATA["appVersion"]
 TEMPLATE = ["template", "pdp", str(CHART), "--namespace", "pdp"]
 EXISTING_SECRET = {"existingApiKeySecret": {"name": "pdp-api-key", "key": "api-key"}}
 USER_PROVIDED_SECRET = {
@@ -454,10 +456,17 @@ def test_user_provided_secret_given_as_a_string_fails_to_render(tmp_path, value)
     )
 
 
-def test_app_version_is_a_stable_pdp_release() -> None:
-    """The default image is a fixed stable release, never a floating tag such as latest."""
+def test_app_version_is_a_fixed_pdp_release() -> None:
+    """The default image is one PDP release, never a floating tag such as latest."""
     assert isinstance(APP_VERSION, str)
-    assert re.fullmatch(r"\d+\.\d+\.\d+", APP_VERSION), APP_VERSION
+    assert re.fullmatch(r"\d+\.\d+\.\d+(-rc\d+)?", APP_VERSION), APP_VERSION
+
+
+def test_a_stable_chart_installs_a_stable_pdp() -> None:
+    """Only a pre-release chart, which Helm skips by default, may name a release candidate."""
+    assert "-" in CHART_VERSION or "-" not in APP_VERSION, (
+        f"stable chart {CHART_VERSION} installs PDP {APP_VERSION}"
+    )
 
 
 @pytest.mark.parametrize(

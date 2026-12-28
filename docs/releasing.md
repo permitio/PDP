@@ -92,6 +92,19 @@ A chart-only change, with no new PDP release, takes the same path: raise `versio
 `appVersion` alone. A change to `Chart.yaml` that does not raise `version` releases nothing, because
 chart-releaser skips versions that already exist.
 
+### Publish a test chart
+
+A test chart lets people try the chart on `main` before the next stable release. Its `version` is
+`X.Y.Z-rcN`, and its `appVersion` may be a release candidate of the PDP, such as `0.10.0-rc2`. A
+stable chart always names a stable PDP, which `horizon/tests/test_helm_chart.py` checks.
+
+It takes the same path: the image is on Docker Hub first, a pull request changes `Chart.yaml`, and
+the same workflow publishes it after the same approval. Helm treats the version as a pre-release:
+a plain `helm install` or `helm upgrade` still gets the newest stable chart. To get the test chart,
+name it with `--version X.Y.Z-rcN`, or pass `--devel` for the newest chart, pre-releases included.
+
+The stable chart `X.Y.Z` follows when the stable PDP image is on Docker Hub.
+
 ## The API reference
 
 Publishing a release also starts `Publish API Reference` (`api_reference.yml`), beside
