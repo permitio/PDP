@@ -605,6 +605,10 @@ class PermitPDP:
             format=formatter.format,
             colorize=False,  # no colors
             enqueue=True,  # make sure logging to cloud is done asynchronously and thread-safe
+            # The queue is made of multiprocessing locks. With forkserver, Linux's default since
+            # Python 3.14, they keep a helper process running that warns about leaked semaphores
+            # at every shutdown. No process is ever started from here, so fork is safe.
+            context="fork",
             catch=True,  # if sink throws exceptions, swallow them as not critical
         )
 

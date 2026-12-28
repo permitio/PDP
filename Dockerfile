@@ -105,7 +105,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 #
 # Auditability: the toolchain is recorded in the binary's build info, survives `-s -w`,
 # and is readable with `go version` on an extracted copy - extracted, because the
-# runtime base is python:3.13.18-alpine3.23 and ships no Go. That is an after-the-fact
+# runtime base is python:3.14.11-alpine3.24 and ships no Go. That is an after-the-fact
 # audit, not a gate. The gates are the Docker Scout and Trivy scans in tests.yml and
 # release.yml, and scheduled-security-scan.yml re-scans published tags (PER-15358).
 #
@@ -212,7 +212,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # MAIN IMAGE ----------------------------------------
 # Main image setup (optimized)
 # ---------------------------------------------------
-# Python 3.13 (>= 3.13.18 since PER-17853; see the floor in the apk layer) on Alpine 3.23.
+# Python 3.14 (>= 3.14.11 since PER-21353; see the floor in the apk layer) on Alpine 3.24.
 # Moved off python:3.10-alpine3.22 to clear four CPython CVEs that CPE-based scanners raise
 # against the 3.10 interpreter (PER-15358):
 #   CVE-2026-6019  (http.cookies Morsel.js_output escaping) - fixed in 3.13.14
@@ -227,17 +227,20 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # CVE-2026-15308 (html.parser CPU-exhaustion DoS) is now cleared too: it was waived here as
 # unreachable while it was patched only in 3.15.0b4, but CPython backported the fix and it
 # landed in 3.13.15 (also 3.14.7), so the waiver has been REMOVED from
-# .docker/scout/pdp-v2.vex.json. The floor is now 3.13.18 / 3.14.10 (PER-17853):
+# .docker/scout/pdp-v2.vex.json. PER-17853 raised the floor to 3.13.18 / 3.14.10:
 # CVE-2026-19445 (critical, SSL sni_callback use-after-free) and nine more are fixed in
 # 3.13.16 / 3.14.8, and CVE-2026-114583 (tarfile tar_filter bypass through an empty-named
 # symlink), CVE-2026-115557 (ssl: distrust compromised intermediate certificates) and
 # CVE-2026-12345 (tempfile.TemporaryDirectory cleanup race) in 3.13.18 / 3.14.10.
+# The floor is now 3.14.11 (PER-21353): CVE-2026-115559 (imaplib STARTTLS), CVE-2026-115791
+# (gzip, tarfile and zipfile command lines) and CVE-2026-116566 (null bytes in
+# socket.getaddrinfo). 3.13 fixes them in 3.13.19, which was not released when the image moved
+# to 3.14.
 # Do not drop below the patched floor for whichever branch the base resolves to. The apk
-# layer below enforces exactly that, per branch - a flat `>= (3,13,18)` would pass 3.14.0
-# through 3.14.9, which still lack the fixes - and fails on a branch it has no floor for
-# (3.15.0 and 3.15.1 are affected too), so a move to another branch must set its floor on
+# layer below enforces exactly that, per branch, and fails on a branch it has no floor for
+# (3.15.0 through 3.15.2 are affected too), so a move to another branch must set its floor on
 # purpose. Scout and Trivy do not report interpreter CVEs, so this check is what stops a
-# digest rollback to an older 3.13 build.
+# digest rollback to an older 3.14 build.
 #
 # Removing the CVE-2026-15308 waiver is NOT what enforces it. Scout indexes the interpreter
 # - `docker scout sbom` reports `pkg:generic/python@3.13.15` for this base - but it does not
@@ -254,8 +257,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # the public wrappers are not reliable either: decimal.py and hashlib.py both fall back
 # silently to pure Python when their .so is missing, so importing them detects nothing,
 # while ssl/zlib/lzma/bz2/ctypes/pyexpat do propagate. Importing the underscore modules
-# removes that asymmetry. Between them these nine cover libssl, libcrypto, libz, liblzma,
-# libbz2, libffi, libuuid and lib-dynload itself - i.e. the `so:` deps the .python-rundeps
+# removes that asymmetry. Between them these ten cover libssl, libcrypto, libz, liblzma,
+# libbz2, libzstd, libffi, libuuid and lib-dynload itself - i.e. the `so:` deps the .python-rundeps
 # rework above could strip if its `grep '^so:'` list ever comes back short. Deliberately
 # NOT extended to readline/_curses/_gdbm: they guard libs the PDP never uses, and `_gdbm`
 # is absent from some perfectly good CPython builds, so requiring it would fail the build
@@ -270,17 +273,17 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 #
 # The patch version USED to float (see the previous python:3.10-alpine3.22 base and the
 # rebuild-picks-it-up posture in PER-15532). It no longer does - the digest below carries
-# 3.13.18 - because "a rebuild will pick it up" only holds if something rebuilds. See the
+# 3.14.11 - because "a rebuild will pick it up" only holds if something rebuilds. See the
 # pinning note below.
 #
-# The tag names the patch version (3.13.18-alpine3.23, not 3.13-alpine3.23) since PER-17853.
+# The tag names the patch version (3.14.11-alpine3.24, not 3.14-alpine3.24) since PER-17853.
 # Dependabot never bumped the 3.13.15 digest while the interpreter collected ten CVEs
 # (CVE-2026-19445 among them): the updater offers the highest tag of the same shape, so its
 # only python PRs were 3.14 moves nobody could merge (#391, #392), and the 7-day cooldown -
 # which dates every candidate tag, and digest-only refreshes, by Docker Hub's last push -
 # restarts whenever upstream re-pushes a tag in place, which it does for patch tags too.
 # What changes the outcome is .github/dependabot.yml's ignore of python minor and major
-# updates: the next 3.13 patch is now a candidate. The cooldown still applies to it, so do
+# updates: the next 3.14 patch is now a candidate. The cooldown still applies to it, so do
 # not rely on Dependabot alone for interpreter CVEs. Only a CPE-based scanner (Grype, for
 # example) reports them; Scout and Trivy do not (see the NOTE in tests.yml). The floor in the
 # apk layer below is the build-time check.
@@ -292,7 +295,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # pinning a per-arch digest instead would break the linux/amd64 + linux/arm64 build.
 #
 # Why pin at all, when floating the tag sounds strictly fresher: upstream rebuilds these
-# tags IN PLACE. `python:3.13.18-alpine3.23` can silently gain a new digest with patched
+# tags IN PLACE. `python:3.14.11-alpine3.24` can silently gain a new digest with patched
 # OpenSSL, and because the tag string never changes there is nothing for anyone - human
 # or bot - to notice. A floating tag is only fresh at the instant of a build, and nothing
 # triggers builds. Pinning inverts that: the drift arrives as a digest-bump PR that CI
@@ -308,7 +311,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # same Dependabot `docker` entry as the other base images.
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
-FROM python:3.13.18-alpine3.23@sha256:bf88c40985006a79ca25458159a4da1dffc457f9ae234e948b2d6df56ca5ebd2 AS main
+FROM python:3.14.11-alpine3.24@sha256:648478d95d4e8bc6962522ad90027fbef3ffce2cfe17f964138dfab8f2c5b6c7 AS main
 
 WORKDIR /app
 
@@ -321,8 +324,8 @@ RUN mkdir -p /app/backup && chmod -R 777 /app/backup
 
 # Install runtime libraries and remove sqlite-libs.
 # The ca-certificates floors are the eMudhra fix (CVE-2026-111943, PER-17672). The pinned base
-# ships 20260909-r0; the floor makes this RUN install 20261020-r0 from the live index, or fail
-# with a version error when the mirror lacks it. A cached copy of this layer cannot predate the
+# ships 20261020-r0; on an older base the floor makes this RUN install it from the live index, or
+# fail with a version error when the mirror lacks it. A cached copy of this layer cannot predate the
 # floor, which is part of the instruction. check_trust_store.py stays as the gate on what the
 # stores actually hold: a release that still ships a key, or a file added by something else.
 # Build deps (build-base, *-dev) are installed and removed in the Python dependency
@@ -363,7 +366,7 @@ RUN --mount=type=cache,target=/var/cache/apk \
     apk add --no-cache --virtual .python-rundeps-nosqlite \
         $(apk info -qR .python-rundeps | grep '^so:' | grep -v 'libsqlite3') && \
     apk del .python-rundeps sqlite-libs && \
-    python3 -c "import sys, _ssl, _hashlib, _decimal, zlib, _lzma, _bz2, _ctypes, pyexpat, _uuid; v = sys.version_info[:3]; f = {13: (3, 13, 18), 14: (3, 14, 10)}.get(v[1]); f and v >= f or sys.exit('CPython %s: no patched floor set for its branch, or below it' % sys.version)"
+    python3 -c "import sys, _ssl, _hashlib, _decimal, zlib, _lzma, _bz2, _zstd, _ctypes, pyexpat, _uuid; v = sys.version_info[:3]; f = {14: (3, 14, 11)}.get(v[1]); f and v >= f or sys.exit('CPython %s: no patched floor set for its branch, or below it' % sys.version)"
 
 
 # Copy OPA binary from the build stage
@@ -490,6 +493,10 @@ ENV PDP_HORIZON_PORT=7001
 ENV PDP_PORT=7000
 ENV PDP_PYTHON_PATH=python3
 ENV NO_PROXY=localhost,127.0.0.1,::1
+# With PDP_ENABLE_MONITORING, ddtrace leaves the trace stats to the Datadog agent, its default
+# before Python 3.14. From 3.14 it would compute them itself and send the agent only the traces
+# that sampling keeps.
+ENV DD_TRACE_STATS_COMPUTATION_ENABLED=false
 
 # 7000 pdp port
 # 7001 horizon port

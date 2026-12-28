@@ -162,7 +162,7 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # Keep in lockstep with the interpreter the image actually ships
-          # (Dockerfile: python:3.13.18-alpine3.23). This job pinned 3.11.8 while the image
+          # (Dockerfile: python:3.14.11-alpine3.24). This job pinned 3.11.8 while the image
           # ran 3.10, so the unit suite never executed on the shipped interpreter and a
           # regression that only reproduces there could not fail CI. The patch version floats
           # here while the Dockerfile pins it; the minor is what must match. Bump both
@@ -183,12 +183,16 @@ jobs:
 
       # uv ignores dependencies' Requires-Python UPPER bounds when it locks (that is how
       # opal-common 0.9.9, which declares <3.13, got through a uv check once). pip enforces
-      # them: install the exported runtime lock with pip on the image's 3.13, without
+      # them: install the exported runtime lock with pip on the image's 3.14, without
       # touching the environment, so an incompatible package fails here and not at runtime.
-      - name: Check every locked package supports Python 3.13
+      # opal-client and opal-common are left out while they are pinned to 0.10.0rc2, which
+      # declares <3.14; the test suite below runs them on 3.14. Check them again once PER-22039
+      # moves the pins to 0.10.0.
+      - name: Check every locked package supports Python 3.14
         run: |
           set -euo pipefail
           uv export --frozen --no-dev --no-emit-project --no-header \
+            --no-emit-package opal-client --no-emit-package opal-common \
             --output-file "$RUNNER_TEMP/lock.txt"
           python -m pip install --dry-run --quiet --disable-pip-version-check \
             --require-hashes --no-deps --requirement "$RUNNER_TEMP/lock.txt"

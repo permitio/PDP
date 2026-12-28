@@ -83,7 +83,8 @@ class EnvApiKeyFetcher:
         active_env_id = sidecar_config.ACTIVE_ENV
 
         if api_key_level == ApiKeyLevel.ENVIRONMENT:
-            return sidecar_config.API_KEY
+            # Unknown to ty until PER-22039; see IS_DEBUG_MODE in horizon/config.py.
+            return sidecar_config.API_KEY  # ty: ignore[unsound-return]
         if api_key_level == ApiKeyLevel.PROJECT:
             # A project key carries its own project: the control plane reports it in the key's
             # scope, so PDP_ACTIVE_PROJECT and PDP_ORG_API_KEY play no part here.

@@ -29,11 +29,12 @@ DD_ENV = {
 _PROPAGATION_ENV = re.compile(r"^(DD|OTEL)_.*PROPAGAT")
 
 
-def _run(code: str) -> subprocess.CompletedProcess[str]:
+def _run(code: str, **env: str) -> subprocess.CompletedProcess[str]:
+    inherited = {k: v for k, v in os.environ.items() if not _PROPAGATION_ENV.match(k)}
     return subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)],
         cwd=REPO_ROOT,
-        env={**{k: v for k, v in os.environ.items() if not _PROPAGATION_ENV.match(k)}, **DD_ENV},
+        env={**inherited, **DD_ENV, **env},
         capture_output=True,
         text=True,
         timeout=120,
@@ -104,3 +105,21 @@ def test_baggage_extraction_is_bounded():
     assert result.returncode == 0, result.stderr
     # 0 would mean extraction is off, not that it is bounded: that passes on a vulnerable ddtrace.
     assert 0 < int(result.stdout.strip().splitlines()[-1]) <= 64
+
+
+def test_image_leaves_trace_stats_to_the_agent() -> None:
+    """The Dockerfile keeps ddtrace from computing the trace stats, and the installed one obeys.
+
+    On Python 3.14 ddtrace does that by default, and then sends the agent only the traces that
+    sampling keeps (PER-21353). A ddtrace that renames the variable would bring that back unnoticed.
+    """
+    name = "DD_TRACE_STATS_COMPUTATION_ENABLED"
+    match = re.search(rf"^ENV {name}=(\S+)$", (REPO_ROOT / "Dockerfile").read_text(), re.MULTILINE)
+    assert match is not None, f"the Dockerfile no longer sets {name}"
+
+    result = _run(
+        "from ddtrace import config; print(config._trace_compute_stats)", **{name: match[1]}
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False"

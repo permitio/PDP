@@ -10,7 +10,7 @@ One image ships a Rust API server (`pdp-server/`), a Python service (`horizon/`)
 ## Prerequisites
 
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.12.19 or later. uv installs
-  Python 3.13, the only Python version the project supports.
+  Python 3.14, the only Python version the project supports.
 - [rustup](https://rustup.rs/). `rust-toolchain.toml` selects the Rust version, with rustfmt and
   clippy, and rustup installs it the first time you run `cargo` here.
 - Optional: [Helm](https://helm.sh/docs/intro/install/), for the chart tests in
