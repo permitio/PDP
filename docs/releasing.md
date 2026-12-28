@@ -102,7 +102,7 @@ It takes the same path: the image is on Docker Hub first, a pull request changes
 the same workflow publishes it after the same approval. Helm treats the version as a pre-release:
 a plain `helm install` or `helm upgrade` still gets the newest stable chart. To get the test chart,
 name it with `--version X.Y.Z-rcN`, for example `--version 0.2.0-rc1`. `--devel` picks the newest
-chart, pre-releases included, but it sorts release candidates as text: `rc10` comes before `rc2`.
+chart, pre-releases included, but it sorts release candidates as text, so `rc2` counts as newer than `rc10`.
 
 The stable chart `X.Y.Z` follows when the stable PDP image is on Docker Hub.
 
