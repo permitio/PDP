@@ -2,6 +2,26 @@ apiVersion: v1
 entries:
   pdp:
   - apiVersion: v2
+    appVersion: 0.10.0-rc2
+    created: "2026-12-28T23:49:22.522561048Z"
+    description: An official Helm chart for Permit.io PDP (Policy Decision Point)
+      with OpenShift support and configurable ports
+    digest: c1e97999424fc4f7a369e33811cd9a241046ff8f19ba9075262ce405f40870b8
+    keywords:
+    - policy
+    - authorization
+    - security
+    - permit
+    - openshift
+    - grpc
+    maintainers:
+    - name: Permit.io
+      url: https://permit.io
+    name: pdp
+    urls:
+    - https://github.com/permitio/PDP/releases/download/pdp-0.2.0-rc1/pdp-0.2.0-rc1.tgz
+    version: 0.2.0-rc1
+  - apiVersion: v2
     created: "2025-12-16T15:00:08.716231955Z"
     description: An official Helm chart for Permit.io PDP (Policy Decision Point)
       with OpenShift support and configurable ports
@@ -62,4 +82,4 @@ entries:
     urls:
     - https://github.com/permitio/sidecar/releases/download/pdp-0.0.2/pdp-0.0.2.tgz
     version: 0.0.2
-generated: "2025-12-16T15:00:08.71625092Z"
+generated: "2026-12-28T23:49:22.522576602Z"
