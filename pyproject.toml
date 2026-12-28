@@ -5,7 +5,7 @@
 name = "permit-pdp"
 version = "0.2.0"
 description = "The Python side of the Permit.io PDP: OPAL client, policy-store sync and the PDP API."
-# uv.lock is resolved for the interpreter the image ships (Dockerfile: python:3.14.11-alpine3.24)
+# uv.lock is resolved for the interpreter the image ships (Dockerfile: python:3.14.11-alpine3.25)
 # and nothing else. uv ignores Requires-Python UPPER bounds of dependencies when it locks, so
 # CI also installs the exported lock with pip on 3.14, which does enforce them.
 requires-python = "==3.14.*"
@@ -142,16 +142,11 @@ required-version = ">=0.12.19"
 # than that takes a per-package bypass, removed once the release is 7 days old:
 # exclude-newer-package = { "<package>" = "<a timestamp after the fix was uploaded>" }
 exclude-newer = "7 days"
-# urllib3 2.8.1 (uploaded 2026-12-15T06:58Z) fixes CVE-2026-141412 to -141415, three of them
-# HIGH; the release gates fail without it (PER-21353). Remove after 2026-12-22.
-# starlette 1.11.2 (uploaded 2026-12-19T14:19Z) fixes four CVEs published on 2026-12-18 and
-# 2026-12-19, one of them HIGH (PER-21353). Remove after 2026-12-26.
-exclude-newer-package = { "urllib3" = "2026-12-15T07:00:00Z", "starlette" = "2026-12-19T14:30:00Z" }
 # opal-client 0.10.0rc2 (like 0.10.0rc1 and 0.9.6) caps aiofiles<1, which admits only 0.8.0 (Nov 2021). Its tempfile shim
 # raises AttributeError on CPython >= 3.12, so OPAL's offline-mode backup_store() silently stops
-# updating the backup. 24.1.0 is the first release tested on 3.13 (23.2.0, the first with the
+# updating the backup. 25.1.0 is the first release tested on 3.14 (23.2.0, the first with the
 # fix, is yanked). Exit: drop this, check_opal_client_pin() in check_aiofiles_override.py and the
-# note at the opal-client pin once an opal-client admits aiofiles>=24.1.0. PER-16234,
+# note at the opal-client pin once an opal-client admits aiofiles>=25.1.0. PER-16234,
 # permitio/PDP#340.
 override-dependencies = [
     "aiofiles==25.1.0",

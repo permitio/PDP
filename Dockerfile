@@ -105,7 +105,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 #
 # Auditability: the toolchain is recorded in the binary's build info, survives `-s -w`,
 # and is readable with `go version` on an extracted copy - extracted, because the
-# runtime base is python:3.14.11-alpine3.24 and ships no Go. That is an after-the-fact
+# runtime base is python:3.14.11-alpine3.25 and ships no Go. That is an after-the-fact
 # audit, not a gate. The gates are the Docker Scout and Trivy scans in tests.yml and
 # release.yml, and scheduled-security-scan.yml re-scans published tags (PER-15358).
 #
@@ -212,13 +212,15 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # MAIN IMAGE ----------------------------------------
 # Main image setup (optimized)
 # ---------------------------------------------------
-# Python 3.14 (>= 3.14.11 since PER-21353; see the floor in the apk layer) on Alpine 3.24.
+# Python 3.14 (>= 3.14.11 since PER-21353; see the floor in the apk layer) on Alpine 3.25.
+# Not on 3.24: Docker Scout compares 3.24's busybox and musl with the versions that carry a fix in
+# 3.25, so the gate reports three HIGH findings that Alpine has fixed in 3.24 too (2026-12-28).
 # Moved off python:3.10-alpine3.22 to clear four CPython CVEs that CPE-based scanners raise
 # against the 3.10 interpreter (PER-15358):
 #   CVE-2026-6019  (http.cookies Morsel.js_output escaping) - fixed in 3.13.14
 #   CVE-2026-7210  (expat hash-flooding entropy)            - fixed in 3.13.14 AND needs
-#                                                             libexpat >= 2.8.0; this image
-#                                                             ships expat 2.8.1
+#                                                             libexpat >= 2.8.0; 3.14.11
+#                                                             bundles 2.11.0
 #   CVE-2023-36632 (email.utils.parseaddr recursion)        - DISPUTED by PSF and never
 #                                                             fixed, but its CPE range is
 #                                                             < 3.11.4, so 3.13 is out of it
@@ -243,7 +245,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # digest rollback to an older 3.14 build.
 #
 # Removing the CVE-2026-15308 waiver is NOT what enforces it. Scout indexes the interpreter
-# - `docker scout sbom` reports `pkg:generic/python@3.13.15` for this base - but it does not
+# - `docker scout sbom` lists it as `pkg:generic/python` with its version - but it does not
 # match CPython advisories against it the way a CPE-based scanner does (see the NOTE in
 # tests.yml). The gate no longer skips releases - this change removes that condition - but
 # that closes a COVERAGE gap, not this one: catching a stale interpreter through a scanner
@@ -276,7 +278,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # 3.14.11 - because "a rebuild will pick it up" only holds if something rebuilds. See the
 # pinning note below.
 #
-# The tag names the patch version (3.14.11-alpine3.24, not 3.14-alpine3.24) since PER-17853.
+# The tag names the patch version (3.14.11-alpine3.25, not 3.14-alpine3.25) since PER-17853.
 # Dependabot never bumped the 3.13.15 digest while the interpreter collected ten CVEs
 # (CVE-2026-19445 among them): the updater offers the highest tag of the same shape, so its
 # only python PRs were 3.14 moves nobody could merge (#391, #392), and the 7-day cooldown -
@@ -295,7 +297,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # pinning a per-arch digest instead would break the linux/amd64 + linux/arm64 build.
 #
 # Why pin at all, when floating the tag sounds strictly fresher: upstream rebuilds these
-# tags IN PLACE. `python:3.14.11-alpine3.24` can silently gain a new digest with patched
+# tags IN PLACE. `python:3.14.11-alpine3.25` can silently gain a new digest with patched
 # OpenSSL, and because the tag string never changes there is nothing for anyone - human
 # or bot - to notice. A floating tag is only fresh at the instant of a build, and nothing
 # triggers builds. Pinning inverts that: the drift arrives as a digest-bump PR that CI
@@ -311,7 +313,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # same Dependabot `docker` entry as the other base images.
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
-FROM python:3.14.11-alpine3.24@sha256:648478d95d4e8bc6962522ad90027fbef3ffce2cfe17f964138dfab8f2c5b6c7 AS main
+FROM python:3.14.11-alpine3.25@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a99626570ae0ce193 AS main
 
 WORKDIR /app
 
@@ -495,7 +497,8 @@ ENV PDP_PYTHON_PATH=python3
 ENV NO_PROXY=localhost,127.0.0.1,::1
 # With PDP_ENABLE_MONITORING, ddtrace leaves the trace stats to the Datadog agent, its default
 # before Python 3.14. From 3.14 it would compute them itself and send the agent only the traces
-# that sampling keeps.
+# that sampling keeps. Set it to true to run ddtrace without an agent (DD_AGENTLESS_ENABLED), where
+# nothing else computes them; the older name DD_TRACE_COMPUTE_STATS cannot override this one.
 ENV DD_TRACE_STATS_COMPUTATION_ENABLED=false
 
 # 7000 pdp port

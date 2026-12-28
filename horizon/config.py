@@ -379,7 +379,8 @@ class SidecarConfig(Confi):
 
     # None when DEBUG is unset; confi.bool() is typed as returning bool regardless. To ty it returns
     # Unknown on 3.14: Confi in opal-common 0.10.0rc2 has methods named bool, str and list, and its
-    # annotations now resolve to those. OPAL 0.10.0 fixes it, so PER-22039 removes these ignores.
+    # annotations now resolve to those. OPAL 0.10.0 fixes it, so the `unsound-` ignores end with
+    # PER-22039.
     IS_DEBUG_MODE: bool | None = confi.bool("DEBUG", None)  # ty: ignore[unsound-assignment]
 
     # enables the Kong integration endpoint. This shouldn't be enabled unless needed, as it's

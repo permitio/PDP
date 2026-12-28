@@ -162,7 +162,7 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # Keep in lockstep with the interpreter the image actually ships
-          # (Dockerfile: python:3.14.11-alpine3.24). This job pinned 3.11.8 while the image
+          # (Dockerfile: python:3.14.11-alpine3.25). This job pinned 3.11.8 while the image
           # ran 3.10, so the unit suite never executed on the shipped interpreter and a
           # regression that only reproduces there could not fail CI. The patch version floats
           # here while the Dockerfile pins it; the minor is what must match. Bump both

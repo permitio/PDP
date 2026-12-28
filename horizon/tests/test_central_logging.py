@@ -19,11 +19,13 @@ def test_sink_starts_no_helper_process() -> None:
     code = """
     from multiprocessing import resource_tracker
     from horizon.config import sidecar_config
-    from horizon.pdp import PermitPDP
+    from horizon.pdp import PermitPDP, logger
     sidecar_config.CENTRAL_LOG_ENABLED = True
     sidecar_config.CENTRAL_LOG_TOKEN = "fake-token"
     sidecar_config.CENTRAL_LOG_DRAIN_URL = "http://127.0.0.1:9"  # nothing listens there
+    before = len(logger._core.handlers)
     PermitPDP._configure_cloud_logging(object())  # self is unused
+    print("sinks added:", len(logger._core.handlers) - before)
     print("tracker pid:", resource_tracker._resource_tracker._pid)
     """
     result = subprocess.run(
@@ -35,4 +37,4 @@ def test_sink_starts_no_helper_process() -> None:
         check=False,  # asserted below, with stderr
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[-1] == "tracker pid: None"
+    assert result.stdout.splitlines()[-2:] == ["sinks added: 1", "tracker pid: None"]
