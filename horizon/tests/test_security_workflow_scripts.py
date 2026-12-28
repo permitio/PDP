@@ -196,8 +196,8 @@ def test_tag_resolution_fails_when_no_tag_is_left(tmp_path: Path) -> None:
     assert "matrix" not in _outputs(env)
 
 
-# The release list as `gh release list` gives it: newest first, the limit applied before the
-# drafts and prereleases are dropped, and the --jq filter run on what is left.
+# The release list as `gh release list` gives it: newest first, the drafts and prereleases
+# dropped, the limit applied to what is left, and the --jq filter run on the result.
 RELEASE_LIST_GH = """#!{python}
 import json
 import os
@@ -215,11 +215,12 @@ def value(flag):
 
 
 with open(os.environ["FAKE_RELEASES"], encoding="utf-8") as releases_file:
-    releases = json.load(releases_file)[: int(value("--limit"))]
+    releases = json.load(releases_file)
 if "--exclude-drafts" in args:
     releases = [release for release in releases if not release["isDraft"]]
 if "--exclude-pre-releases" in args:
     releases = [release for release in releases if not release["isPrerelease"]]
+releases = releases[: int(value("--limit"))]
 filtered = subprocess.run(
     ["jq", "-r", value("--jq")],
     input=json.dumps(releases),
@@ -266,7 +267,7 @@ def test_scheduled_scan_covers_latest_when_only_chart_releases_exist(tmp_path: P
 
 
 def test_scheduled_scan_finds_the_newest_pdp_release_past_thirty_entries(tmp_path: Path) -> None:
-    """Chart releases and prereleases count toward the fetched entries, so the limit is high."""
+    """Chart releases count toward the limit, so a long run of them must not hide the newest PDP."""
     releases = [_release(f"pdp-0.0.{number}") for number in range(40)] + [_release("0.9.17")]
     result, env = _resolve_with_release_list(tmp_path, releases)
     assert result.returncode == 0, result.stderr

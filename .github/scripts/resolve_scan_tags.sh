@@ -17,8 +17,9 @@ else
   # newer release ships it is no longer `latest`, so scanning only `latest`
   # would miss it. The repository also publishes chart releases (pdp-X.Y.Z) as
   # ordinary releases. Their tags are not PDP image tags, so only tags that start
-  # with a digit or with v and a digit are taken. The list covers 100 releases, so
-  # a run of chart releases and prereleases does not push the newest PDP release out of it.
+  # with a digit or with v and a digit are taken. The limit counts the releases left
+  # after prereleases are dropped, so only chart releases count toward it, and 100 leaves
+  # room for a long run of them ahead of the newest PDP release.
   release="$(gh release list --repo "$REPO" --limit 100 \
     --exclude-drafts --exclude-pre-releases \
     --json tagName --jq '[.[].tagName | select(test("^v?[0-9]"))][0] // empty')"
