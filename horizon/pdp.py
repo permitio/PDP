@@ -782,12 +782,16 @@ class PermitPDP:
             opal_client_config.INLINE_OPA_LOG_FORMAT = EngineLogFormat.FULL
 
     def _configure_opal_data_updater(self):
-        # Each data source fetch gets 14 attempts with random exponential backoff. The wait after
-        # attempt n is random between 0 and min(2**(n-1), 60) s: at most 1, 2, 4, 8, 16 and 32 s,
-        # then 60 s for the last 7, so the 13 waits come to at most 483 s (about 8 min). Without
-        # max_wait, OPAL's cap is effectively unlimited: the last wait could reach 4096 s (about
-        # 68 min) and the 13 together 8191 s (about 2.3 h) (PER-21373). After the 14 attempts OPAL
-        # fetches again by itself, unless the answer was a 4xx other than 408, 425 and 429.
+        # Each data source fetch gets at most 14 attempts, with random exponential backoff. The wait
+        # after attempt n is random between 0 and min(2**(n-1), 60) s: at most 1, 2, 4, 8, 16 and
+        # 32 s, then 60 s for the last 7, so the 13 waits come to at most 483 s (about 8 min).
+        # Without max_wait, OPAL's cap is effectively unlimited: the last wait could reach 4096 s
+        # (about 68 min) and the 13 together 8191 s (about 2.3 h) (PER-21373).
+        #
+        # OPAL stops the fetch after OPAL_FETCHING_CALLBACK_TIMEOUT, 10 s by default and 60 s from
+        # the control plane, so the 14 are hardly ever reached: when each request fails at once,
+        # there are about 5 attempts in 10 s and 7 in 60 s. After that OPAL sends single requests
+        # by itself until the data is saved, and gives up on a 4xx other than 408, 425 and 429.
         opal_client_config.DATA_UPDATER_CONN_RETRY = ConnRetryOptions(
             wait_strategy="random_exponential",
             attempts=14,

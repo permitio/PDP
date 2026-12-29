@@ -396,9 +396,10 @@ async def test_a_data_source_that_fails_is_asked_again_unless_it_refuses(
     *,
     stored: bool,
 ) -> None:
-    """OPAL goes on after the PDP's 14 attempts. It takes a 403 for final then, and stops.
+    """OPAL goes on by itself after the fetch. It takes a 403 for final then, and stops.
 
-    The source fails twenty times and has the data after that.
+    The waits are skipped here, so the fetch makes all of the PDP's 14 attempts before OPAL's
+    timeout stops it. The source fails twenty times and has the data after that.
     """
     url = "https://data.example.com/all"
     data = {"users": {"alice": {}}}
