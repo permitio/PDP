@@ -16,6 +16,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # No agent in tests: keep the tracer and its background services from reaching for one.
 DD_ENV = {
@@ -106,19 +108,32 @@ def test_baggage_extraction_is_bounded():
     assert 0 < int(result.stdout.strip().splitlines()[-1]) <= 64
 
 
-def test_image_leaves_trace_stats_to_the_agent() -> None:
-    """The Dockerfile keeps ddtrace from computing the trace stats, and the installed one obeys.
+@pytest.mark.parametrize(
+    ("set_by_user", "computed"),
+    [
+        pytest.param({}, "False", id="image-default"),
+        pytest.param({"DD_TRACE_STATS_COMPUTATION_ENABLED": "true"}, "True", id="current-name"),
+        pytest.param({"DD_TRACE_COMPUTE_STATS": "true"}, "True", id="older-name"),
+    ],
+)
+def test_image_leaves_trace_stats_to_the_agent(set_by_user: dict[str, str], computed: str) -> None:
+    """The image's ddtrace does not compute the trace stats, unless a user turns them on.
 
     On Python 3.14 ddtrace does that by default, and then sends the agent only the traces that
-    sampling keeps (PER-21353). A ddtrace that renames the variable would bring that back unnoticed.
+    sampling keeps (PER-21353). A ddtrace that drops a name would bring that back unnoticed.
     """
-    name = "DD_TRACE_STATS_COMPUTATION_ENABLED"
-    match = re.search(rf"^ENV {name}=(\S+)$", (REPO_ROOT / "Dockerfile").read_text(), re.MULTILINE)
-    assert match is not None, f"the Dockerfile no longer sets {name}"
+    image = dict(
+        re.findall(
+            r"^ENV (DD_TRACE_COMPUTE_STATS|DD_TRACE_STATS_COMPUTATION_ENABLED)=(\S+)$",
+            (REPO_ROOT / "Dockerfile").read_text(),
+            re.MULTILINE,
+        )
+    )
+    assert image, "the Dockerfile no longer sets a default"
 
     result = _run(
-        "from ddtrace import config; print(config._trace_compute_stats)", **{name: match[1]}
+        "from ddtrace import config; print(config._trace_compute_stats)", **{**image, **set_by_user}
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "False"
+    assert result.stdout.strip() == computed

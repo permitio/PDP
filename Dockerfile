@@ -492,9 +492,11 @@ ENV PDP_PYTHON_PATH=python3
 ENV NO_PROXY=localhost,127.0.0.1,::1
 # With PDP_ENABLE_MONITORING, ddtrace leaves the trace stats to the Datadog agent, its default
 # before Python 3.14. From 3.14 it would compute them itself and send the agent only the traces
-# that sampling keeps. Set it to true to run ddtrace without an agent (DD_AGENTLESS_ENABLED), where
-# nothing else computes them; the older name DD_TRACE_COMPUTE_STATS cannot override this one.
-ENV DD_TRACE_STATS_COMPUTATION_ENABLED=false
+# that sampling keeps. To run ddtrace without an agent (DD_AGENTLESS_ENABLED), where nothing else
+# computes them, set DD_TRACE_STATS_COMPUTATION_ENABLED=true. The default here is under that
+# setting's older name, which ddtrace reads only when the current one is unset, so a user can turn
+# the stats on with either name.
+ENV DD_TRACE_COMPUTE_STATS=false
 
 # 7000 pdp port
 # 7001 horizon port
