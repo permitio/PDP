@@ -79,7 +79,7 @@ def addresses(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
 
 @pytest.fixture
 def start_pdp(
-    monkeypatch: pytest.MonkeyPatch, addresses: dict[str, list[str]]
+    monkeypatch: pytest.MonkeyPatch, addresses: dict[str, list[str]], tmp_path: Path
 ) -> Callable[[], PermitPDP]:
     """Start a real PermitPDP with the settings as the test left them."""
     addresses["api.permit.io"] = ["203.0.113.7"]
@@ -99,6 +99,7 @@ def start_pdp(
     monkeypatch.setattr(opal_client.client, "configure_logs", lambda: None)
     for name, value in SIDECAR_SETTINGS.items():
         monkeypatch.setattr(sidecar_config, name, value)
+    monkeypatch.setattr(sidecar_config, "OPA_CONFIG_FILE_PATH", str(tmp_path / "opa.yaml"))
     for name in OPAL_CLIENT_SETTINGS_SET_AT_STARTUP:
         monkeypatch.setattr(opal_client_config, name, getattr(opal_client_config, name))
     # As the image has it: conftest.py turns OPAL's authentication off for every other test.

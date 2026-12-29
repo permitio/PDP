@@ -66,11 +66,6 @@ ALL_SETTINGS = [
         [True, False], [PLUGINS, {}], [True, False], [True, False], [True, False]
     )
 ]
-CONFIG_FILE_SETTINGS = [
-    settings
-    for settings in ALL_SETTINGS
-    if settings.decision_logs or settings.plugins or settings.console or settings.opal_healthcheck
-]
 
 
 @pytest.fixture
@@ -211,10 +206,11 @@ def test_of_the_system_packages_the_policy_api_may_write_the_log_one(
 
 
 @pytest.mark.usefixtures("inline_opa_config")
-@pytest.mark.parametrize("settings", CONFIG_FILE_SETTINGS, ids=lambda settings: settings.id)
-def test_opa_gets_the_config_file_when_decision_logs_console_plugins_or_opal_healthcheck_are_on(
+@pytest.mark.parametrize("settings", ALL_SETTINGS, ids=lambda settings: settings.id)
+def test_opa_gets_the_config_file_whatever_is_enabled(
     monkeypatch, opa_files, settings: OpaSettings
 ):
+    # With everything off too: without the file, OPA refuses a policy in system.log.
     _configure(monkeypatch, settings)
 
     configured = _configure_inline_opa_config()
@@ -222,6 +218,7 @@ def test_opa_gets_the_config_file_when_decision_logs_console_plugins_or_opal_hea
     assert configured.config_file == str(opa_files.config)
     assert yaml.safe_load(opa_files.config.read_text()) == _expected_config(settings)
     assert configured.authentication == ("token" if settings.bearer_required else "off")
+    assert configured.files == ([str(opa_files.authz)] if settings.bearer_required else None)
     assert configured.v0_compatible is True  # the image's own setting is kept
     # Console decision logs reach the PDP's output only with OPA's log lines shown.
     shown = opal_client_config.INLINE_OPA_LOG_FORMAT == EngineLogFormat.FULL
@@ -229,26 +226,31 @@ def test_opa_gets_the_config_file_when_decision_logs_console_plugins_or_opal_hea
 
 
 @pytest.mark.usefixtures("inline_opa_config")
-def test_a_required_bearer_token_alone_writes_no_config_file(monkeypatch, opa_files):
-    _configure(monkeypatch, OpaSettings(decision_logs=False, plugins={}, bearer_required=True))
+@pytest.mark.parametrize("bearer_required", [True, False], ids=["bearer", "no-bearer"])
+@pytest.mark.parametrize("named_in", ["inline config", "OPA_RUN_CONFIG_FILE"])
+def test_the_operators_config_file_is_kept_when_the_pdp_has_nothing_to_enable(
+    monkeypatch, opa_files, logged_warnings, named_in: str, *, bearer_required: bool
+):
+    """OPA reads OPA_RUN_CONFIG_FILE itself, unless it is started with a config file."""
+    user_config_file = "/etc/opa/user-config.yaml"
+    in_inline_config = user_config_file if named_in == "inline config" else None
+    if in_inline_config is None:
+        monkeypatch.setenv("OPA_RUN_CONFIG_FILE", user_config_file)
+    monkeypatch.setattr(
+        opal_client_config,
+        "INLINE_OPA_CONFIG",
+        OpaServerOptions(v0_compatible=True, config_file=in_inline_config),
+    )
+    _configure(
+        monkeypatch, OpaSettings(decision_logs=False, plugins={}, bearer_required=bearer_required)
+    )
 
     configured = _configure_inline_opa_config()
 
-    assert configured.config_file is None
+    assert configured.config_file == in_inline_config
     assert not opa_files.config.exists()
-    assert configured.authentication == "token"
-    assert configured.files == [str(opa_files.authz)]
-    assert configured.v0_compatible is True  # the image's own setting is kept
-
-
-@pytest.mark.usefixtures("inline_opa_config")
-def test_with_nothing_to_add_only_the_address_is_set(monkeypatch, opa_files):
-    _configure(monkeypatch, OpaSettings(decision_logs=False, plugins={}, bearer_required=False))
-
-    configured = _configure_inline_opa_config()
-
-    assert configured == OpaServerOptions(v0_compatible=True, addr=EVERY_INTERFACE)
-    assert not opa_files.config.exists()
+    assert configured.authentication == ("token" if bearer_required else "off")
+    assert logged_warnings == []
 
 
 @pytest.mark.usefixtures("opa_files", "inline_opa_config")

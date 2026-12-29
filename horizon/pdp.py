@@ -713,11 +713,13 @@ class PermitPDP:
         OPA listens on ``OPA_LISTEN_ADDRESS`` unless the inline config names an ``addr``.
 
         OPA reads decision log (upload or console), plugin and Policy API settings only from its
-        config file, so the file is written whenever any of them is on. OPAL's healthcheck policy
-        needs the file because OPA 1.23.3 and later refuse it through the Policy API unless its
-        package is allowed there. A different ``config_file`` already in the inline config is
-        replaced, with a warning. With none of them on and no bearer token required, only the
-        address is set.
+        config file. The file is written with all of them off too: it allows package
+        ``system.log``, and OPA 1.23.3 and later refuse a policy in that package without it. A
+        different ``config_file`` already in the inline config is replaced, with a warning.
+
+        Only an operator's own config file, named in the inline config or in
+        ``OPA_RUN_CONFIG_FILE``, is kept while decision logs, plugins and OPAL's healthcheck policy
+        are all off. That file then has to allow ``system.log`` itself.
         """
         # Before anything dumps the config: a dump sets every field, the default address too.
         if "addr" not in opal_client_config.INLINE_OPA_CONFIG.model_fields_set:
@@ -725,8 +727,13 @@ class PermitPDP:
                 update={"addr": OPA_LISTEN_ADDRESS}
             )
 
+        operator_has_config_file = bool(
+            opal_client_config.INLINE_OPA_CONFIG.config_file
+            or os.environ.get("OPA_RUN_CONFIG_FILE")
+        )
         config_file_needed = (
-            sidecar_config.OPA_DECISION_LOG_ENABLED
+            not operator_has_config_file
+            or sidecar_config.OPA_DECISION_LOG_ENABLED
             or sidecar_config.OPA_DECISION_LOG_CONSOLE
             or bool(sidecar_config.OPA_PLUGINS)
             or opal_client_config.OPA_HEALTH_CHECK_POLICY_ENABLED

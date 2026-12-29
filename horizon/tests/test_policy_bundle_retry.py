@@ -18,6 +18,7 @@ gets 14 attempts with at most 60 s between two of them (PER-21373).
 import asyncio
 import random
 import re
+from pathlib import Path
 from typing import Any, override
 from uuid import uuid4
 
@@ -79,7 +80,7 @@ def policy_store() -> RecordingPolicyStore:
 
 @pytest.fixture
 def policy_updater(
-    monkeypatch: pytest.MonkeyPatch, policy_store: RecordingPolicyStore
+    monkeypatch: pytest.MonkeyPatch, policy_store: RecordingPolicyStore, tmp_path: Path
 ) -> PolicyUpdater:
     """The OPAL policy updater of a real PermitPDP, writing to policy_store.
 
@@ -102,6 +103,7 @@ def policy_updater(
     monkeypatch.setattr(opal_client.client, "configure_logs", lambda: None)
     for name, value in SIDECAR_SETTINGS.items():
         monkeypatch.setattr(sidecar_config, name, value)
+    monkeypatch.setattr(sidecar_config, "OPA_CONFIG_FILE_PATH", str(tmp_path / "opa.yaml"))
     for name in OPAL_CLIENT_SETTINGS_SET_AT_STARTUP:
         monkeypatch.setattr(opal_client_config, name, getattr(opal_client_config, name))
     monkeypatch.setattr(opal_client_config, "SCOPE_ID", ENV_ID)
