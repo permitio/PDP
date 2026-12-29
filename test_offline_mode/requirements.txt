@@ -494,9 +494,9 @@ multidict==7.2.1 \
     #   aiohttp
     #   permit
     #   yarl
-permit==4.0.0 \
-    --hash=sha256:7b152cc2ef7bf2fb923814529b8a654585b6551772503cea3a60d827c74327dc \
-    --hash=sha256:c4d5c3668c9344049e7e7062b17a695fe8c3febe365ee2c1b462809be4ef9ab0
+permit==4.0.1 \
+    --hash=sha256:77b9ee762497a15bec1f226d17d67771a36a8cf1be5a1d4d63a33fc45b03cb0c \
+    --hash=sha256:be7f68d32cf6ac55f49baba7ce148d5657104339fc35d3137b8ae1f956358bd0
     # via -r requirements.in
 propcache==0.5.4 \
     --hash=sha256:004e685b315646c410771836e72a44f143bbe624f29653a42687815069a303d5 \
