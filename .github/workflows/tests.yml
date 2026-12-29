@@ -262,7 +262,7 @@ jobs:
       # App itself is installed on two.
       - name: Mint a read-only token for the OPA build repo
         id: permit-opa-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.CLONE_APP_CLIENT_ID }}
           private-key: ${{ secrets.CLONE_APP_PRIVATE_KEY }}
@@ -519,7 +519,7 @@ jobs:
       # repository this job reads.
       - name: Mint a read-only token for the end-to-end tester repo
         id: pdp-tester-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.CLONE_APP_CLIENT_ID }}
           private-key: ${{ secrets.CLONE_APP_PRIVATE_KEY }}
@@ -727,7 +727,7 @@ jobs:
       # As in pdp-tester.
       - name: Mint a read-only token for the end-to-end tester repo
         id: pdp-tester-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.CLONE_APP_CLIENT_ID }}
           private-key: ${{ secrets.CLONE_APP_PRIVATE_KEY }}
@@ -1177,7 +1177,7 @@ jobs:
       - name: Post the image gate's alert to Slack
         id: post
         if: ${{ always() }}
-        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d # v1.0.0
+        uses: permitio/actions/slack-notify@b38f402c198e473bcacc5c4ab2ed2844cf31f090 # v1.1.0
         with:
           webhook-url: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
           message: checks
@@ -1257,7 +1257,7 @@ jobs:
       - name: Post the CI alert to Slack
         id: post
         if: ${{ always() }}
-        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d # v1.0.0
+        uses: permitio/actions/slack-notify@b38f402c198e473bcacc5c4ab2ed2844cf31f090 # v1.1.0
         with:
           webhook-url: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
           message: checks
