@@ -19,6 +19,7 @@ Exit codes: 0 when the spec was written, 1 when it has no paths (nothing is writ
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,9 @@ def build_openapi(repo_root: Path) -> dict[str, Any]:
     # horizon is not an installed package (pyproject.toml: package = false); the image runs it
     # from /app and the tests from the repository root, so put the root on the path the same way.
     sys.path.insert(0, str(repo_root))
+    # OPAL builds no client without a public key unless its authentication is turned off by name.
+    # The OPAL of releases before 0.10.0-rc3 has no such setting and ignores this.
+    os.environ.setdefault("OPAL_AUTH_DISABLED", "true")
     from opal_client.client import OpalClient  # noqa: PLC0415 - needs the path set above
 
     from horizon.pdp import PermitPDP  # noqa: PLC0415 - needs the path set above

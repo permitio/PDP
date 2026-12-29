@@ -12,10 +12,10 @@ from horizon.startup.api_keys import get_env_api_key
 # (horizon/tests/test_route_auth_audit.py) and the upcoming PER-15249 CI guard.
 #
 # It must stay exact-match: a naive startswith("/health") check would wrongly expose the
-# gated "/healthchecks/opa/*" OPA proxy routes. "/docs/oauth2-redirect" is registered by
-# FastAPI by default and is needed for the Swagger "Authorize" flow. "/scalar" is the
-# API explorer, registered in _configure_api_routes like every other route so the audit
-# sees it - every entry here must match a route the audit-built app actually mounts.
+# gated "/healthchecks/opa/*" OPA proxy routes. "/docs" and "/redoc" are OPAL's own pages.
+# "/scalar" is the API explorer, registered in _configure_api_routes like every other route
+# so the audit sees it - every entry here must match a route the audit-built app actually
+# mounts.
 PUBLIC_ROUTE_PATHS: frozenset[str] = frozenset(
     {
         "/",
@@ -24,7 +24,6 @@ PUBLIC_ROUTE_PATHS: frozenset[str] = frozenset(
         "/healthy",
         "/ready",
         "/docs",
-        "/docs/oauth2-redirect",
         "/redoc",
         "/scalar",
         "/openapi.json",

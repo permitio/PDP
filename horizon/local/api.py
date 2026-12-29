@@ -1,4 +1,4 @@
-from typing import Annotated, Any, cast
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 from opal_client.policy_store.base_policy_store_client import BasePolicyStoreClient
@@ -90,14 +90,9 @@ def init_local_cache_api_router(policy_store: BasePolicyStoreClient | None = Non
             per_page=per_page,
         )
 
-        # the type hint of the get_data_with_input is incorrect, it claims it returns a dict but it
-        # actually returns a Response
-        result = cast(
-            "Response | dict[str, Any]",
-            await policy_store.get_data_with_input(
-                "/permit/api/role_assignments/list_role_assignments",
-                ListRoleAssignmentsPDPBody(filters=filters, pagination=pagination),
-            ),
+        result = await policy_store.get_data_with_input(
+            "/permit/api/role_assignments/list_role_assignments",
+            ListRoleAssignmentsPDPBody(filters=filters, pagination=pagination),
         )
         if isinstance(result, Response):
             return WrappedResponse.model_validate_json(bytes(result.body)).result

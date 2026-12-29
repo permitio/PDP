@@ -6,8 +6,9 @@ requires-python = "==3.14.*"
 exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
 exclude-newer-span = "P7D"
 
-[manifest]
-overrides = [{ name = "aiofiles", specifier = "==25.1.0" }]
+[options.exclude-newer-package]
+opal-client = "2026-12-22T19:28:00Z"
+opal-common = "2026-12-22T19:28:00Z"
 
 [[package]]
 name = "aiofiles"
@@ -155,15 +156,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/a1/98/7e457a3b014976887a050561955c0b76e1e7e2d6e27b78ecef2ef80518f2/anyio-4.16.0.tar.gz", hash = "sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb", size = 310971, upload-time = "2026-11-01T11:20:07.282Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl", hash = "sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026", size = 134521, upload-time = "2026-11-01T11:20:05.59Z" },
-]
-
-[[package]]
-name = "asyncio-redis"
-version = "0.16.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/05/5e/9639218ee3c4a2d9923fb48486721277773a259e428866faa90246016365/asyncio_redis-0.16.0.tar.gz", hash = "sha256:ff8ce4e7e22a08e2688ae6b397aeac355473e343ce3c68ae3b713494318d848b", size = 31668, upload-time = "2020-06-08T08:35:09.093Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/12/d2/a8439844ff26cfc03520f5053c0dfe8b90d869553913c6b94164de357072/asyncio_redis-0.16.0-py2.py3-none-any.whl", hash = "sha256:4a134fde5ea3628ff0c7118e2424b0f26140a1bd21d5e4632058f1f662773686", size = 34062, upload-time = "2020-06-08T08:35:07.688Z" },
 ]
 
 [[package]]
@@ -455,15 +447,6 @@ wheels = [
 ]
 
 [[package]]
-name = "dpath"
-version = "2.2.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/b5/ce/e1fd64d36e4a5717bd5e6b2ad188f5eaa2e902fde871ea73a79875793fc9/dpath-2.2.0.tar.gz", hash = "sha256:34f7e630dc55ea3f219e555726f5da4b4b25f2200319c8e6902c394258dd6a3e", size = 28266, upload-time = "2024-06-12T22:08:03.686Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/05/d1/8952806fbf9583004ab479d8f58a9496c3d35f6b6009ddd458bdd9978eaf/dpath-2.2.0-py3-none-any.whl", hash = "sha256:b330a375ded0a0d2ed404440f6c6a715deae5313af40bbb01c8a41d891900576", size = 17618, upload-time = "2024-06-12T22:08:01.881Z" },
-]
-
-[[package]]
 name = "email-validator"
 version = "2.4.0"
 source = { registry = "https://pypi.org/simple" }
@@ -520,8 +503,11 @@ wheels = [
 ]
 
 [package.optional-dependencies]
-all = [
-    { name = "permit-broadcaster", extra = ["kafka", "postgres", "redis"] },
+kafka = [
+    { name = "permit-broadcaster", extra = ["kafka"] },
+]
+postgres = [
+    { name = "permit-broadcaster", extra = ["postgres"] },
 ]
 
 [[package]]
@@ -880,15 +866,14 @@ wheels = [
 
 [[package]]
 name = "opal-client"
-version = "0.10.0rc2"
+version = "0.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiofiles" },
     { name = "aiohttp" },
     { name = "anyio" },
-    { name = "dpath" },
     { name = "fastapi" },
-    { name = "fastapi-websocket-pubsub", extra = ["all"] },
+    { name = "fastapi-websocket-pubsub", extra = ["kafka", "postgres"] },
     { name = "fastapi-websocket-rpc" },
     { name = "gunicorn" },
     { name = "idna" },
@@ -896,21 +881,21 @@ dependencies = [
     { name = "opal-common" },
     { name = "psutil" },
     { name = "pydantic", extra = ["email"] },
-    { name = "setuptools" },
     { name = "starlette" },
     { name = "tenacity" },
     { name = "typer" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "uvicorn-worker" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/98/8b/b95601ec59f1fe5331a82ec7376bc83ae55c53ad4c792dacd9f65219dcee/opal_client-0.10.0rc2.tar.gz", hash = "sha256:475a9e39b7b08f48d73ce49cad10df18906823ed2a939200b0d36cacee2ba0d2", size = 88597, upload-time = "2026-10-27T20:48:29.959Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c9/b9/b206603245f0cf912681ee0df98e2ff6e98e9de900a1c3499a85ec9b6494/opal_client-0.10.0.tar.gz", hash = "sha256:ca38080892f095e9d3689e4c91e6cbbbb1d77df3171e194f8e8ce5c39bae8aac", size = 129482, upload-time = "2026-12-22T19:27:53.498Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c2/17/02136c6f0e222042b344405bb43214746a4156883827273fd51d67981fb4/opal_client-0.10.0rc2-py3-none-any.whl", hash = "sha256:a3c4da9e2bbaaa9a368e6c801fae31c833588c4c9d9fd0d4ca795c65eb5be101", size = 104307, upload-time = "2026-10-27T20:48:28.615Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/00/1f3bac87108d2ffd54949948f56b69516cda418ec6c0e515d674c0ae8c15/opal_client-0.10.0-py3-none-any.whl", hash = "sha256:b076b282598b8b4ce5b2578bb3e4bacf629fccf743734204b0b2e793e0aa0f00", size = 150285, upload-time = "2026-12-22T19:27:51.86Z" },
 ]
 
 [[package]]
 name = "opal-common"
-version = "0.10.0rc2"
+version = "0.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -920,8 +905,9 @@ dependencies = [
     { name = "cryptography" },
     { name = "datadog" },
     { name = "ddtrace" },
+    { name = "dnspython" },
     { name = "fastapi" },
-    { name = "fastapi-websocket-pubsub", extra = ["all"] },
+    { name = "fastapi-websocket-pubsub", extra = ["kafka", "postgres"] },
     { name = "fastapi-websocket-rpc" },
     { name = "gitpython" },
     { name = "gunicorn" },
@@ -932,17 +918,17 @@ dependencies = [
     { name = "pyjwt", extra = ["crypto"] },
     { name = "python-decouple" },
     { name = "requests" },
-    { name = "setuptools" },
     { name = "starlette" },
     { name = "tenacity" },
     { name = "typer" },
     { name = "urllib3" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "uvicorn-worker" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/10/44/1e101faffa0085a1379bad33ceab266bbaaf4e33cdf1fcffdb5714e456d9/opal_common-0.10.0rc2.tar.gz", hash = "sha256:82a77aad6d690729f5f5f50b86ac41ad0f1dbefde373dce5bba992d3a9168c76", size = 162813, upload-time = "2026-10-27T20:48:24.851Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d6/99/13b9374026c18afbf71cda4fb87434f44dd879b1efc3e78dfca93a67a028/opal_common-0.10.0.tar.gz", hash = "sha256:443cdb2307e507e0e738aeee7b142e26f91b25a892eb2a6852ed00eefacad124", size = 174890, upload-time = "2026-12-22T19:27:44.363Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8a/35/ed5d82fcaa81bbd05174fe2520dfaf95d4f5b2553f229766def33807bf06/opal_common-0.10.0rc2-py3-none-any.whl", hash = "sha256:7255d86e00dec4c4b3f556cdc2cd7a32603c8ab701d37478674d1fdc551ca0c9", size = 201714, upload-time = "2026-10-27T20:48:23.294Z" },
+    { url = "https://files.pythonhosted.org/packages/01/55/1fa694c645cf5bd43404e58d95e8973f62bce08a70fa59db0e4403382c8e/opal_common-0.10.0-py3-none-any.whl", hash = "sha256:f1ffd66e02ad7521e46d00eae37fd8c3bf4c6512f2124b23c6b7709a50a759ff", size = 216924, upload-time = "2026-12-22T19:27:42.957Z" },
 ]
 
 [[package]]
@@ -981,9 +967,6 @@ kafka = [
 ]
 postgres = [
     { name = "asyncpg" },
-]
-redis = [
-    { name = "asyncio-redis" },
 ]
 
 [[package]]
@@ -1043,8 +1026,8 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27.0,<1" },
     { name = "jinja2", specifier = ">=3.1.2,<4" },
     { name = "logzio-python-handler" },
-    { name = "opal-client", specifier = "==0.10.0rc2" },
-    { name = "opal-common", specifier = "==0.10.0rc2" },
+    { name = "opal-client", specifier = "==0.10.0" },
+    { name = "opal-common", specifier = "==0.10.0" },
     { name = "opentelemetry-api", specifier = ">=1.45.2" },
     { name = "protobuf", specifier = ">=7.36.2" },
     { name = "pydantic", extras = ["email"], specifier = ">=2.14.2,<3" },
@@ -1397,15 +1380,6 @@ wheels = [
 ]
 
 [[package]]
-name = "setuptools"
-version = "84.2.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/70/b3/c19426f783614d625699a4b247faf628ea9ab1db228674491767b417f9e1/setuptools-84.2.1.tar.gz", hash = "sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc", size = 1230289, upload-time = "2026-10-20T19:01:37.742Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl", hash = "sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2", size = 876263, upload-time = "2026-10-20T19:01:35.678Z" },
-]
-
-[[package]]
 name = "shellingham"
 version = "1.5.4"
 source = { registry = "https://pypi.org/simple" }
@@ -1536,6 +1510,19 @@ standard = [
     { name = "uvloop", marker = "platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'" },
     { name = "watchfiles" },
     { name = "websockets" },
+]
+
+[[package]]
+name = "uvicorn-worker"
+version = "0.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "gunicorn" },
+    { name = "uvicorn" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/80/59/9101b9c0680fd80e9d26c07deb822a5d18a324339fcf9cd017885ee808ad/uvicorn_worker-0.4.0.tar.gz", hash = "sha256:8ee5306070d8f38dce124adce488c3c0b50f20cf0c0222b12c66188da7214493", size = 9361, upload-time = "2025-09-20T10:47:01.218Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/90/25/09cd7a90c8bb7fb693be0d6704fccd5f9778d5513214b7a01cc4a94ff314/uvicorn_worker-0.4.0-py3-none-any.whl", hash = "sha256:e2ed952cef976f5e9e429d7269640bbcafbd36c80aa80f1003c8c77a6797abde", size = 5364, upload-time = "2025-09-20T10:46:59.776Z" },
 ]
 
 [[package]]

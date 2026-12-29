@@ -393,22 +393,19 @@ COPY kong_routes.json /config/kong_routes.json
 # Install the locked Python dependencies (uv.lock) in one layer.
 #
 # uv comes from the `uv` stage and pyproject.toml/uv.lock are bind-mounted, so none of them
-# ship. `uv export` writes the exact, hash-pinned set for this platform - including the
-# [tool.uv] overrides that lift opal-client's aiofiles<1 cap (PER-16234) and opal-common's
-# ddtrace<4 cap (PER-17853) - and `--no-deps` installs exactly that set. `--compile-bytecode`
-# precompiles .pyc as pip did: the runtime user cannot write to site-packages, so without it
-# every start would recompile. Nothing here resolves: a dependency only changes when uv.lock
-# does. `--link-mode=copy`: the uv cache is a cache mount on another filesystem, where uv cannot
-# hardlink and would warn before copying anyway.
+# ship. `uv export` writes the exact, hash-pinned set for this platform, and `--no-deps` installs
+# exactly that set. `--compile-bytecode` precompiles .pyc as pip did: the runtime user cannot
+# write to site-packages, so without it every start would recompile. Nothing here resolves: a
+# dependency only changes when uv.lock does. `--link-mode=copy`: the uv cache is a cache mount on
+# another filesystem, where uv cannot hardlink and would warn before copying anyway.
 #
-# pip and setuptools (locked for opal-client and opal-common, which never import it) are removed
-# after the install. The base image has no wheel to remove since Python 3.12.
+# pip is removed after the install. The base image has no setuptools or wheel to remove since
+# Python 3.12, and uv.lock has neither.
 #
-# check_aiofiles_override.py and check_trust_store.py are bind-mounted, so they never ship,
-# and run after the install: the first fails the build if opal-client leaves the version it
-# expects or the real backup_store() stops working here, the second if certifi's bundle or the
-# system trust store (from the apk layer above) still trusts the compromised eMudhra roots
-# (PER-17672).
+# Two checks run after the install. Importing OPAL's client fails the build when a locked package
+# cannot be imported on this image. check_trust_store.py, bind-mounted so it never ships, fails it
+# when certifi's bundle or the system trust store (from the apk layer above) still trusts the
+# compromised eMudhra roots (PER-17672).
 #
 # uv leaves an empty /tmp/uv-<hash>.lock (its lock on the environment it installs into) that
 # would otherwise ship. ddtrace, which opal_client imports, touches an empty file named with 16
@@ -419,7 +416,6 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
     --mount=type=bind,source=pyproject.toml,target=/tmp/project/pyproject.toml \
     --mount=type=bind,source=uv.lock,target=/tmp/project/uv.lock \
-    --mount=type=bind,source=check_aiofiles_override.py,target=/tmp/check_aiofiles_override.py \
     --mount=type=bind,source=check_trust_store.py,target=/tmp/check_trust_store.py \
     apk add --no-cache --virtual .build-deps build-base libffi-dev libressl-dev musl-dev zlib-dev && \
     uv export --project /tmp/project --frozen --no-dev --no-emit-project --no-header \
@@ -427,15 +423,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --system --require-hashes --no-deps --compile-bytecode --link-mode=copy \
         --requirements /tmp/requirements.lock && \
     rm /tmp/requirements.lock && rm -f /tmp/uv-*.lock && \
-    python -m pip uninstall -y --root-user-action=ignore pip setuptools && \
+    python -m pip uninstall -y --root-user-action=ignore pip && \
     rm -r "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"])')/ensurepip" && \
     apk del .build-deps && \
     checks_tmp="$(mktemp -d)" && \
-    TMPDIR="$checks_tmp" python /tmp/check_aiofiles_override.py && \
+    TMPDIR="$checks_tmp" python -c 'import opal_client.client' && \
     TMPDIR="$checks_tmp" python /tmp/check_trust_store.py && \
     rm -r "$checks_tmp" && \
-    left="$(find /tmp -mindepth 1 -maxdepth 1 ! -name project \
-        ! -name check_aiofiles_override.py ! -name check_trust_store.py)" && \
+    left="$(find /tmp -mindepth 1 -maxdepth 1 ! -name project ! -name check_trust_store.py)" && \
     { [ -z "$left" ] || { echo "the dependency layer left files in /tmp: $left" >&2; exit 1; }; }
 
 USER permit

@@ -1,9 +1,8 @@
 """The PDP's ddtrace paths against the installed ddtrace (PER-17853).
 
-opal-common 0.10.0rc2 requires ddtrace>=4.8.2 (the CVE-2026-50271 fix); 0.9.6 and 0.10.0rc1 capped
-it below 4. These tests check that the PDP and the OPAL code it runs work on 4.x. Nothing else
-exercises these paths: monitoring is off by default (``PDP_ENABLE_MONITORING``), so a ddtrace major
-that broke them would pass every other test.
+opal-common 0.10.0 requires a 4.x ddtrace. These tests check that the PDP and the OPAL code it runs
+work on the locked one. Nothing else exercises these paths: monitoring is off by default
+(``PDP_ENABLE_MONITORING``), so a ddtrace major that broke them would pass every other test.
 
 Each check runs in a child interpreter. ``patch()`` instruments FastAPI process-wide, and importing
 ddtrace has side effects of its own (see ``_configure_monitoring``), so neither may leak into the

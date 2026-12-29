@@ -345,7 +345,7 @@ class SidecarConfig(Confi):
             return _OPA_PLUGINS.validate_json(value)
         return _OPA_PLUGINS.validate_python(value)
 
-    OPA_PLUGINS: OpaPlugins = confi.str(  # ty: ignore[unsound-assignment]  # cast= sets the type
+    OPA_PLUGINS: OpaPlugins = confi.str(  # ty: ignore[invalid-assignment]  # cast= sets the type
         "OPA_PLUGINS",
         {},
         description="List of plugins to be loaded into OPA, "
@@ -377,11 +377,8 @@ class SidecarConfig(Confi):
         ),
     )
 
-    # None when DEBUG is unset; confi.bool() is typed as returning bool regardless. To ty it returns
-    # Unknown on 3.14: Confi in opal-common 0.10.0rc2 has methods named bool, str and list, and its
-    # annotations now resolve to those. OPAL 0.10.0 fixes it, so the `unsound-` ignores end with
-    # PER-22039.
-    IS_DEBUG_MODE: bool | None = confi.bool("DEBUG", None)  # ty: ignore[unsound-assignment]
+    # None when DEBUG is unset; confi.bool() is typed as returning bool regardless.
+    IS_DEBUG_MODE: bool | None = confi.bool("DEBUG", None)
 
     # enables the Kong integration endpoint. This shouldn't be enabled unless needed, as it's
     # unauthenticated
@@ -451,7 +448,7 @@ class SidecarConfig(Confi):
             return _CALLBACKS.validate_json(value)
         return _CALLBACKS.validate_python(value)
 
-    DATA_UPDATE_CALLBACKS: list[CallbackEntry] = confi.str(  # ty: ignore[unsound-assignment]  # cast= sets the type
+    DATA_UPDATE_CALLBACKS: list[CallbackEntry] = confi.str(  # ty: ignore[invalid-assignment]  # cast= sets the type
         "DATA_UPDATE_CALLBACKS",
         [],
         description="List of callbacks to be triggered when data is updated",
@@ -504,7 +501,7 @@ class SidecarConfig(Confi):
                 )
         return [url.strip() for url in parsed if url.strip()]
 
-    IGNORE_DEFAULT_DATA_UPDATE_CALLBACKS_URLS: list[str] = confi.str(  # ty: ignore[unsound-assignment]  # cast= sets the type
+    IGNORE_DEFAULT_DATA_UPDATE_CALLBACKS_URLS: list[str] = confi.str(  # ty: ignore[invalid-assignment]  # cast= sets the type
         "IGNORE_DEFAULT_DATA_UPDATE_CALLBACKS_URLS",
         [],
         description=(

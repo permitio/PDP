@@ -62,7 +62,7 @@ async def patch_handler(response: Response) -> Response:
         store = OpalClientConfig.load_policy_store()
 
         patch = TypeAdapter(list[JSONPatchAction]).validate_python(patch_json)
-        await store.patch_data("", patch)
+        await store.patch_data("", patch)  # ty: ignore[missing-attribute]  # no OPAL store has it
     except Exception as ex:  # noqa: BLE001 - the backend write already succeeded; a failed local patch must not 500
         logger.exception("Failed to update OPAL store with: {err}", err=ex)
 

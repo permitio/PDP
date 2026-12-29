@@ -185,14 +185,10 @@ jobs:
       # opal-common 0.9.9, which declares <3.13, got through a uv check once). pip enforces
       # them: install the exported runtime lock with pip on the image's 3.14, without
       # touching the environment, so an incompatible package fails here and not at runtime.
-      # opal-client and opal-common are left out while they are pinned to 0.10.0rc2, which
-      # declares <3.14; the test suite below runs them on 3.14. Check them again once PER-22039
-      # moves the pins to 0.10.0.
       - name: Check every locked package supports Python 3.14
         run: |
           set -euo pipefail
           uv export --frozen --no-dev --no-emit-project --no-header \
-            --no-emit-package opal-client --no-emit-package opal-common \
             --output-file "$RUNNER_TEMP/lock.txt"
           python -m pip install --dry-run --quiet --disable-pip-version-check \
             --require-hashes --no-deps --requirement "$RUNNER_TEMP/lock.txt"

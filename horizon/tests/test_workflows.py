@@ -7,7 +7,6 @@ version comments on `uses:` lines are read from the raw text, because YAML drops
 """
 
 import re
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -243,26 +242,6 @@ def test_the_redis_test_server_comes_from_an_image_pinned_by_digest() -> None:
         if "apt-get install" in str(step.get("run", ""))
     ]
     assert apt == []
-
-
-def test_the_pip_check_leaves_opal_out_only_while_it_is_pinned_to_0_10_0rc2() -> None:
-    """A later OPAL that does not support the image's Python must fail that check (PER-22039).
-
-    0.10.0rc2 declares Python <3.14, so the check that every locked package supports 3.14 leaves
-    opal-client and opal-common out. The exception has to end with that version.
-    """
-    [check] = [
-        step["run"]
-        for step in _steps(_jobs("tests.yml")["pytests"])
-        if "pip install --dry-run" in step.get("run", "")
-    ]
-    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
-    capped = {
-        package["name"]
-        for package in lock["package"]
-        if package["name"].startswith("opal-") and package["version"] == "0.10.0rc2"
-    }
-    assert set(re.findall(r"--no-emit-package\s+(\S+)", check)) == capped
 
 
 def test_a_failed_workflow_hardening_on_main_alerts_slack() -> None:

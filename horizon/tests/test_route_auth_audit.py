@@ -243,6 +243,11 @@ def test_remove_opal_trigger_routes_exits_when_a_path_is_missing(present: tuple[
     assert exit_info.value.code == GUNICORN_EXIT_APP
 
 
+def _app_without_docs() -> FastAPI:
+    """An app without FastAPI's own docs routes. The audit refuses one: the PDP has no such page."""
+    return FastAPI(openapi_url=None)
+
+
 def test_audit_detects_a_bare_ungated_route():
     """The audit must have teeth: an unguarded route is flagged (guards against a vacuous pass)."""
     app = FastAPI()
@@ -255,7 +260,7 @@ def test_audit_detects_a_bare_ungated_route():
 
 
 def test_audit_accepts_a_gated_route():
-    app = FastAPI()
+    app = _app_without_docs()
 
     @app.get("/guarded", dependencies=[Depends(enforce_pdp_token)])
     async def _guarded():
@@ -271,7 +276,7 @@ def test_audit_detects_an_ungated_route_inside_an_included_router():
     async def _oops():
         return {}
 
-    app = FastAPI()
+    app = _app_without_docs()
     app.include_router(router, prefix="/nested")
 
     assert _find_unprotected_routes(app) == ["['GET'] /nested/oops-included"]
@@ -284,7 +289,7 @@ def test_audit_accepts_a_route_gated_by_its_include_router():
     async def _guarded():
         return {}
 
-    app = FastAPI()
+    app = _app_without_docs()
     app.include_router(router, dependencies=[Depends(enforce_pdp_token)])
 
     assert _find_unprotected_routes(app) == []

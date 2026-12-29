@@ -92,8 +92,8 @@ dependencies (`build`, `test`, `clippy`) passes `--locked`. `cargo fmt` does not
 
 A few pins are bumped by hand, and each has a comment saying why. Read it before you change one:
 `websockets`, the OPAL packages (`opal-common`, `opal-client`) and the two pub/sub packages beside
-them, the `aiofiles` override, the Rust toolchain (it moves together with the `Dockerfile`) and the
-OPA source commit, which must be the same in `tests.yml` and `release.yml`.
+them, the Rust toolchain (it moves together with the `Dockerfile`) and the OPA source commit, which
+must be the same in `tests.yml` and `release.yml`.
 
 ## Waivers
 

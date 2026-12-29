@@ -1,10 +1,10 @@
 """A PDP keeps fetching a policy bundle that fails for a transient reason, until it gets it.
 
 PER-21372: OPAL's scopes API answers 409 while it cannot resolve a new environment's policy
-branch. OPAL tries the fetch POLICY_UPDATER_CONN_RETRY's attempts (5 by default) and then waits
-for the next policy update, so the PDP lifts that limit for a transient failure: a 409, 429, 5xx
-other than 501, connection error or timeout. Any other failure, such as the 401 of an expired
-token or the 404 of an unknown scope, still gets OPAL's 5 attempts.
+branch. OPAL tries the fetch POLICY_UPDATER_CONN_RETRY's attempts (5 by default) and after them
+does not try a 409 again until the next policy update, so the PDP lifts that limit for a transient
+failure: a 409, 429, 5xx other than 501, connection error or timeout. Any other failure, such as
+the 401 of an expired token, still gets OPAL's 5 attempts, and the 404 of an unknown scope one.
 
 Each test starts a real PermitPDP against a faked control plane and runs one policy update, as
 OPAL's update loop does when it connects. Only the boundaries are faked: aioresponses answers the
@@ -189,8 +189,6 @@ async def test_a_transient_bundle_fetch_failure_is_retried_until_the_bundle_land
         pytest.param({"status": 401}, id="401"),
         # The scopes API answers 403 when the token's allowed_scopes leave the scope out.
         pytest.param({"status": 403}, id="403"),
-        # An unknown scope on a server with no default scope, or a path not in the policy repo.
-        pytest.param({"status": 404}, id="404"),
         # The scope's policy source is not a git repository.
         pytest.param({"status": 501}, id="501"),
     ],
@@ -201,13 +199,28 @@ async def test_any_other_bundle_fetch_failure_gets_opals_default_attempts(
     waits: list[float],
     failure: dict[str, Any],
 ) -> None:
-    """The PDP stops after OPAL's 5 attempts, and the bundle waits for the next policy update."""
+    """One policy update makes OPAL's 5 attempts and then ends, without a bundle."""
     fetches = await _update_policy_after_failed_fetches(policy_updater, failure)
 
     assert policy_store.bundles == []
     assert fetches == OPAL_DEFAULT_ATTEMPTS
     assert len(waits) == OPAL_DEFAULT_ATTEMPTS - 1
     assert all(0 <= wait <= MAX_WAIT_SECONDS for wait in waits), waits
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_scope_is_fetched_once(
+    policy_updater: PolicyUpdater, policy_store: RecordingPolicyStore, waits: list[float]
+) -> None:
+    """A 404 means a scope the server does not store, or a path that is not in the policy repo.
+
+    The next attempt would get the same answer, so OPAL makes none.
+    """
+    fetches = await _update_policy_after_failed_fetches(policy_updater, {"status": 404})
+
+    assert policy_store.bundles == []
+    assert fetches == 1
+    assert waits == []
 
 
 @pytest.mark.asyncio
