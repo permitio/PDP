@@ -82,7 +82,7 @@ PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload --port=7000
 
 ## Rules
 
-- **uv only.** No pip, poetry or hand-written requirements files. Python 3.13 only
+- **uv only.** No pip, poetry or hand-written requirements files. Python 3.14 only
   (`requires-python`, `.python-version` and the image's interpreter agree). The one requirements
   file, `test_offline_mode/requirements.txt`, is generated with hashes by `uv pip compile` from
   `test_offline_mode/requirements.in` for the offline-mode checker image; its header holds the
@@ -94,9 +94,8 @@ PDP_API_KEY=<key> uv run --locked uvicorn horizon.main:app --reload --port=7000
   `Dockerfile`'s Rust image moves with it.
 - **Pins that are bumped by hand**, each with a comment saying why and what to check: `websockets`
   (pdp-tester checks a bump only on `main`: watch that run after the merge), `opal-common` and
-  `opal-client` with `fastapi-websocket-pubsub` and `fastapi-websocket-rpc`, the `aiofiles`
-  override (the image build fails if the OPAL pin changes without re-checking it), the `fastapi`
-  upper bound, the OPA source commit (identical in `tests.yml` and `release.yml`), the commit the
+  `opal-client` with `fastapi-websocket-pubsub` and `fastapi-websocket-rpc`, the `fastapi` upper
+  bound, the OPA source commit (identical in `tests.yml` and `release.yml`), the commit the
   `pdp-tester` job checks out, and the tool versions (uv, the prek hooks' frozen SHAs). Read the
   comment beside a pin before you change it.
 - **Waiver parity.** `.trivyignore.yaml` and `.docker/scout/pdp-v2.vex.json` waive the same CVEs,

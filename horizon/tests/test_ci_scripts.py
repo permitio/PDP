@@ -1132,7 +1132,7 @@ def test_exact_pins_reads_dependencies_and_uv_overrides(tmp_path):
 
 def test_exact_pins_reads_the_repo_pyproject():
     pins = classifier.exact_pins(REPO_ROOT / "pyproject.toml")
-    assert {"websockets", "aiofiles"} <= pins
+    assert {"websockets", "opal-client"} <= pins
     # ddtrace and starlette were pinned exactly to bind their waivers, until PER-17853 and PER-16197
     # replaced the pins with floors that carry the fixes.
     assert "fastapi" not in pins

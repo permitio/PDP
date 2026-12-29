@@ -1,74 +1,83 @@
-"""Unit tests for OPAL's offline-mode ``OpalClient.backup_store()`` (PER-16234, permitio/PDP#340).
+"""The policy backup that OPAL writes for offline mode, with a real OPAL client (PER-22169).
 
-On CPython >= 3.12 the only aiofiles that opal-client admits (0.8.0; 0.9.6, 0.10.0rc1 and 0.10.0rc2
-alike) breaks ``backup_store()``, and the ``override-dependencies`` entry in pyproject.toml installs
-a working one
-- see its note. These tests run OPAL's real ``backup_store()``, so on CPython >= 3.12 they fail if
-the override is missing.
-
-``backup_store()`` catches every exception and only logs it, so a broken backup never raises: it
-leaves the previous backup in place plus a stray zero-byte ``*.json.tmp``. Every assertion is
-therefore on what is left on disk, never on whether the call raised.
-
-Clients are built with ``object.__new__(OpalClient)``, so ``__init__`` never runs: only the
-attributes ``backup_store()`` reads (``_backup_lock``, ``store_backup_path``, ``policy_store``)
-are set, and no policy engine, PubSub client or updater task starts.
+``OpalClient.backup_store()`` catches every exception and only logs it, so a backup that breaks
+never raises. Every assertion is therefore on the file on disk, never on whether the call raised.
+The client is never started, so no OPA and no connection to the OPAL server.
 """
 
-import asyncio
 import json
 from pathlib import Path
+from typing import override
 
 import pytest
+from aiofiles.threadpool.text import AsyncTextIOWrapper
+from loguru import logger
 from opal_client.client import OpalClient
+from opal_client.policy_store.mock_policy_store_client import MockPolicyStoreClient
 
 EXPORT = {"policies": {"p.rego": "package p"}, "data": {"k": "v"}}
 
 
-class _StubPolicyStore:
-    """The only collaborator ``backup_store()`` calls - writes the fixed ``EXPORT`` payload."""
+class ExportingPolicyStore(MockPolicyStoreClient):
+    """Stands in for OPA: it exports a fixed policy, and takes no backup back."""
 
-    async def full_export(self, writer) -> None:
-        await writer.write(json.dumps(EXPORT))
+    @override
+    async def full_export(self, writer: AsyncTextIOWrapper) -> None:
+        """Write EXPORT, as OPAL's OPA client writes what OPA holds."""
+        await writer.write(json.dumps(EXPORT))  # ty: ignore[missing-attribute]  # aiofiles adds the file's methods at run time
+
+    @override
+    async def full_import(self, reader: AsyncTextIOWrapper) -> None:
+        """Refuse the backup, as OPA refuses a policy that it cannot compile."""
+        del reader
+        message = "the policy does not compile"
+        raise ValueError(message)
 
 
-def _client_without_init(backup_path: Path) -> OpalClient:
-    """Build an ``OpalClient`` with only what ``backup_store()`` touches - see module docstring."""
-    client = object.__new__(OpalClient)
-    client._backup_lock = asyncio.Lock()
-    client.store_backup_path = str(backup_path)
-    client.policy_store = _StubPolicyStore()  # ty: ignore[invalid-assignment]  # backup_store() only calls full_export()
-    return client
+def _offline_client(backup_path: Path) -> OpalClient:
+    """An OPAL client in offline mode that keeps its backup at backup_path."""
+    return OpalClient(
+        policy_store=ExportingPolicyStore(),
+        store_backup_path=str(backup_path),
+        offline_mode_enabled=True,
+    )
 
 
 @pytest.mark.asyncio
-async def test_backup_store_writes_the_export(tmp_path: Path) -> None:
+@pytest.mark.parametrize("previous", [None, '{"stale": true}'], ids=["first", "replaces-one"])
+async def test_a_backup_is_written_whole(tmp_path: Path, previous: str | None) -> None:
+    """The file holds the whole export, and the temporary file it was written to is gone."""
+    backup_path = tmp_path / "backup" / "opa_backup.json"
+    if previous is not None:
+        backup_path.parent.mkdir()
+        backup_path.write_text(previous)
+
+    await _offline_client(backup_path).backup_store()
+
+    assert json.loads(backup_path.read_text()) == EXPORT
+    assert [path.name for path in backup_path.parent.iterdir()] == [backup_path.name]
+
+
+@pytest.mark.asyncio
+async def test_no_backup_before_a_policy_is_loaded(tmp_path: Path) -> None:
+    """OPA took neither the backup nor a policy yet: its empty state must not replace the file."""
     backup_path = tmp_path / "opa_backup.json"
+    backup_path.write_text("the last good backup")
+    client = _offline_client(backup_path)
+    assert await client.load_store_from_backup() is False
+    # Added after the client, which configures OPAL's logging and removes every sink.
+    warnings: list[str] = []
+    sink_id = logger.add(
+        lambda message: warnings.append(message.record["message"]),
+        level="WARNING",
+        filter=lambda record: record["level"].name == "WARNING",
+    )
 
-    await _client_without_init(backup_path).backup_store()
+    try:
+        await client.backup_store()
+    finally:
+        logger.remove(sink_id)
 
-    assert json.loads(backup_path.read_text()) == EXPORT
-    assert list(tmp_path.glob("*.json.tmp")) == [], "a failed export must not leak its tmp file"
-
-
-@pytest.mark.asyncio
-async def test_backup_store_replaces_a_previous_backup(tmp_path: Path) -> None:
-    backup_path = tmp_path / "opa_backup.json"
-    backup_path.write_text('{"stale": true}')
-
-    await _client_without_init(backup_path).backup_store()
-
-    assert json.loads(backup_path.read_text()) == EXPORT
-    assert list(tmp_path.glob("*.json.tmp")) == [], "a failed export must not leak its tmp file"
-
-
-@pytest.mark.asyncio
-async def test_backup_store_creates_the_backup_directory_when_missing(tmp_path: Path) -> None:
-    """Offline mode's backup directory (``/app/backup`` in the image) may not exist on first run."""
-    backup_dir = tmp_path / "backup"
-    backup_path = backup_dir / "opa_backup.json"
-
-    await _client_without_init(backup_path).backup_store()
-
-    assert json.loads(backup_path.read_text()) == EXPORT
-    assert list(backup_dir.glob("*.json.tmp")) == [], "a failed export must not leak its tmp file"
+    assert backup_path.read_text() == "the last good backup"
+    assert [path.name for path in tmp_path.iterdir()] == [backup_path.name]
+    assert [text for text in warnings if "not backing up the policy store" in text]

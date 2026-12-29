@@ -4,8 +4,9 @@ OPA reads decision log and plugin settings only from its config file. The file u
 only with decision logs on, so a PDP with them off never loaded its plugins (permit_graph among
 them) and its ReBAC user permissions came back empty.
 
-OPA 1.23.3 and later refuse Policy API access to package `system` and below. With OPAL's
-healthcheck policy on, the file allows its package, and only that one.
+OPA 1.23.3 and later refuse Policy API access to package `system` and below. The file allows
+`system.log`, where the operator's policy may mask decision logs, and with OPAL's healthcheck policy
+on its package, and no other.
 """
 
 import importlib.util
@@ -19,7 +20,7 @@ from typing import Any, NamedTuple
 import pytest
 import yaml
 from loguru import logger
-from opal_client.config import EngineLogFormat, opal_client_config, opal_common_config
+from opal_client.config import EngineLogFormat, opal_client_config
 from opal_client.engine.options import OpaServerOptions
 
 from horizon.config import sidecar_config
@@ -28,10 +29,11 @@ from horizon.enforcer.opa.config_maker import (
     OPAL_HEALTHCHECK_POLICY_PACKAGE,
     get_opa_config_file_path,
 )
-from horizon.pdp import OPA_LOGGER_MODULE, PermitPDP
+from horizon.pdp import PermitPDP
 
 API_KEY = "test-pdp-api-key"
 BACKEND_TIER = "https://logs.example.test"
+EVERY_INTERFACE = "0.0.0.0:8181"
 PLUGINS: dict[str, dict[str, int | bool | str]] = {
     "permit_graph": {},
     "envoy_ext_authz_grpc": {"addr": ":9191", "path": "permit/root"},
@@ -64,11 +66,6 @@ ALL_SETTINGS = [
         [True, False], [PLUGINS, {}], [True, False], [True, False], [True, False]
     )
 ]
-CONFIG_FILE_SETTINGS = [
-    settings
-    for settings in ALL_SETTINGS
-    if settings.decision_logs or settings.plugins or settings.console or settings.opal_healthcheck
-]
 
 
 @pytest.fixture
@@ -100,9 +97,6 @@ def inline_opa_config(monkeypatch) -> OpaServerOptions:
         opal_client_config, "POLICY_STORE_AUTH_TYPE", opal_client_config.POLICY_STORE_AUTH_TYPE
     )
     monkeypatch.setattr(opal_client_config, "INLINE_OPA_LOG_FORMAT", EngineLogFormat.NONE)
-    monkeypatch.setattr(
-        opal_common_config, "LOG_MODULE_EXCLUDE_LIST", ["uvicorn", OPA_LOGGER_MODULE]
-    )
     return shipped
 
 
@@ -153,8 +147,10 @@ def _expected_config(settings: OpaSettings) -> dict[str, Any]:
             plugin_id: plugin_config or None
             for plugin_id, plugin_config in settings.plugins.items()
         }
+    allowed_packages = ["system.log"]
     if settings.opal_healthcheck:
-        expected["server"] = {"apis": {"policy": {"allowed_packages": ["system.opal"]}}}
+        allowed_packages.append("system.opal")
+    expected["server"] = {"apis": {"policy": {"allowed_packages": allowed_packages}}}
     return expected
 
 
@@ -175,15 +171,46 @@ def test_the_config_file_holds_what_is_enabled(monkeypatch, opa_files, settings:
 
     assert path == str(opa_files.config)
     contents = Path(path).read_text()
-    assert (yaml.safe_load(contents) or {}) == _expected_config(settings)
+    assert yaml.safe_load(contents) == _expected_config(settings)
     assert (API_KEY in contents) == settings.decision_logs
 
 
+@pytest.mark.usefixtures("opa_files")
+@pytest.mark.parametrize("opal_healthcheck", [True, False], ids=["healthcheck", "no-healthcheck"])
+@pytest.mark.parametrize(
+    ("package", "allowed"),
+    [
+        ("system.log", True),
+        ("system.log.fields", True),
+        ("system", False),
+        ("system.authz", False),
+        ("system.logs", False),
+        ("system.health", False),
+    ],
+)
+def test_of_the_system_packages_the_policy_api_may_write_the_log_one(
+    monkeypatch, package: str, *, allowed: bool, opal_healthcheck: bool
+):
+    """OPA allows a listed package and those below it."""
+    _configure(
+        monkeypatch,
+        OpaSettings(
+            decision_logs=True, plugins={}, bearer_required=True, opal_healthcheck=opal_healthcheck
+        ),
+    )
+
+    config = yaml.safe_load(Path(get_opa_config_file_path(sidecar_config)).read_text())
+
+    listed = config["server"]["apis"]["policy"]["allowed_packages"]
+    assert any(f"{package}.".startswith(f"{name}.") for name in listed) == allowed
+
+
 @pytest.mark.usefixtures("inline_opa_config")
-@pytest.mark.parametrize("settings", CONFIG_FILE_SETTINGS, ids=lambda settings: settings.id)
-def test_opa_gets_the_config_file_when_decision_logs_console_plugins_or_opal_healthcheck_are_on(
+@pytest.mark.parametrize("settings", ALL_SETTINGS, ids=lambda settings: settings.id)
+def test_opa_gets_the_config_file_whatever_is_enabled(
     monkeypatch, opa_files, settings: OpaSettings
 ):
+    # With everything off too: without the file, OPA refuses a policy in system.log.
     _configure(monkeypatch, settings)
 
     configured = _configure_inline_opa_config()
@@ -191,35 +218,71 @@ def test_opa_gets_the_config_file_when_decision_logs_console_plugins_or_opal_hea
     assert configured.config_file == str(opa_files.config)
     assert yaml.safe_load(opa_files.config.read_text()) == _expected_config(settings)
     assert configured.authentication == ("token" if settings.bearer_required else "off")
+    assert configured.files == ([str(opa_files.authz)] if settings.bearer_required else None)
     assert configured.v0_compatible is True  # the image's own setting is kept
     # Console decision logs reach the PDP's output only with OPA's log lines shown.
     shown = opal_client_config.INLINE_OPA_LOG_FORMAT == EngineLogFormat.FULL
     assert shown == settings.console
-    assert (OPA_LOGGER_MODULE not in opal_common_config.LOG_MODULE_EXCLUDE_LIST) == settings.console
 
 
 @pytest.mark.usefixtures("inline_opa_config")
-def test_a_required_bearer_token_alone_writes_no_config_file(monkeypatch, opa_files):
-    _configure(monkeypatch, OpaSettings(decision_logs=False, plugins={}, bearer_required=True))
-
-    configured = _configure_inline_opa_config()
-
-    assert configured.config_file is None
-    assert not opa_files.config.exists()
-    assert configured.authentication == "token"
-    assert configured.files == [str(opa_files.authz)]
-    assert configured.v0_compatible is True  # the image's own setting is kept
-
-
-def test_with_nothing_to_add_the_inline_config_is_left_as_it_is(
-    monkeypatch, opa_files, inline_opa_config
+@pytest.mark.parametrize("bearer_required", [True, False], ids=["bearer", "no-bearer"])
+@pytest.mark.parametrize("named_in", ["inline config", "OPA_RUN_CONFIG_FILE"])
+def test_the_operators_config_file_is_kept_when_the_pdp_has_nothing_to_enable(
+    monkeypatch, opa_files, logged_warnings, named_in: str, *, bearer_required: bool
 ):
-    _configure(monkeypatch, OpaSettings(decision_logs=False, plugins={}, bearer_required=False))
+    """OPA reads OPA_RUN_CONFIG_FILE itself, unless it is started with a config file."""
+    user_config_file = "/etc/opa/user-config.yaml"
+    in_inline_config = user_config_file if named_in == "inline config" else None
+    if in_inline_config is None:
+        monkeypatch.setenv("OPA_RUN_CONFIG_FILE", user_config_file)
+    monkeypatch.setattr(
+        opal_client_config,
+        "INLINE_OPA_CONFIG",
+        OpaServerOptions(v0_compatible=True, config_file=in_inline_config),
+    )
+    _configure(
+        monkeypatch, OpaSettings(decision_logs=False, plugins={}, bearer_required=bearer_required)
+    )
 
     configured = _configure_inline_opa_config()
 
-    assert configured is inline_opa_config
+    assert configured.config_file == in_inline_config
     assert not opa_files.config.exists()
+    assert configured.authentication == ("token" if bearer_required else "off")
+    assert logged_warnings == []
+
+
+@pytest.mark.usefixtures("opa_files", "inline_opa_config")
+@pytest.mark.parametrize("bearer_required", [True, False], ids=["bearer", "no-bearer"])
+@pytest.mark.parametrize("inline", [{}, {"v0_compatible": True}], ids=["empty", "image-default"])
+def test_opa_listens_on_every_interface_unless_the_config_names_an_address(
+    monkeypatch, inline: dict[str, Any], *, bearer_required: bool
+):
+    """OPAL's default from 0.10.0 on, loopback, closes 8181 to applications that query OPA."""
+    monkeypatch.setattr(
+        opal_client_config, "INLINE_OPA_CONFIG", OpaServerOptions.model_validate(inline)
+    )
+    _configure(
+        monkeypatch, OpaSettings(decision_logs=False, plugins={}, bearer_required=bearer_required)
+    )
+
+    assert _configure_inline_opa_config().addr == EVERY_INTERFACE
+
+
+@pytest.mark.usefixtures("opa_files", "inline_opa_config")
+@pytest.mark.parametrize("bearer_required", [True, False], ids=["bearer", "no-bearer"])
+def test_an_address_in_the_inline_config_is_kept(monkeypatch, *, bearer_required: bool):
+    monkeypatch.setattr(
+        opal_client_config,
+        "INLINE_OPA_CONFIG",
+        OpaServerOptions.model_validate({"addr": "127.0.0.1:8181"}),
+    )
+    _configure(
+        monkeypatch, OpaSettings(decision_logs=False, plugins={}, bearer_required=bearer_required)
+    )
+
+    assert _configure_inline_opa_config().addr == "127.0.0.1:8181"
 
 
 @pytest.mark.usefixtures("inline_opa_config")

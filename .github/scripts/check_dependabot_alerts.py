@@ -39,7 +39,7 @@ exits non-zero with a message naming the file.
 # way the tests and .github/scripts/ generally load these standalone CLIs. The result is
 # an `AttributeError: 'NoneType' object has no attribute '__dict__'` at import time, in
 # the tests only. Native annotations need Python 3.10, which the runner and the image
-# (3.13) both exceed.
+# (3.14) both exceed.
 import argparse
 import importlib.util
 import json

@@ -9,9 +9,12 @@ from horizon.startup.api_keys import get_env_api_key
 
 TEMPLATES_PATH = Path(__file__).parent.parent.parent / "static" / "templates"
 
-# The package of opal-client's healthcheck policy (engine/healthcheck/opal.rego), which it loads
-# through OPA's Policy API. OPA 1.23.3 and later refuse Policy API access to package `system` and
-# everything below it unless the package is allowed in server.apis.policy.allowed_packages.
+# OPA 1.23.3 and later refuse Policy API access to package `system` and everything below it unless
+# the package is allowed in server.apis.policy.allowed_packages. OPAL loads every policy through it.
+# In this package OPA looks for the rules that mask or drop decision logs, which the operator's
+# policy may hold.
+DECISION_LOG_POLICY_PACKAGE = "system.log"
+# The package of opal-client's healthcheck policy (engine/healthcheck/opal.rego).
 OPAL_HEALTHCHECK_POLICY_PACKAGE = "system.opal"
 
 
@@ -43,8 +46,8 @@ def get_opa_config_file_path(
     key OPA sends to it are written only when decision logs are enabled: uploading them is the
     service's only use. Console decision logs do not depend on the upload.
 
-    With OPAL's healthcheck policy enabled, its package (and the packages below it) is the one
-    `system` package the Policy API may write; every other `system` package stays protected.
+    Of the `system` packages, the Policy API may write `system.log` and, with OPAL's healthcheck
+    policy enabled, that policy's (and the packages below them). Every other one stays protected.
     """
     env = get_jinja_environment()
     target_path = sidecar_config.OPA_CONFIG_FILE_PATH
@@ -52,11 +55,9 @@ def get_opa_config_file_path(
     decision_logs_backend_tier = (
         sidecar_config.OPA_DECISION_LOG_INGRESS_BACKEND_TIER_URL or sidecar_config.CONTROL_PLANE
     )
-    policy_api_allowed_package = (
-        OPAL_HEALTHCHECK_POLICY_PACKAGE
-        if opal_client_config.OPA_HEALTH_CHECK_POLICY_ENABLED
-        else None
-    )
+    policy_api_allowed_packages = [DECISION_LOG_POLICY_PACKAGE]
+    if opal_client_config.OPA_HEALTH_CHECK_POLICY_ENABLED:
+        policy_api_allowed_packages.append(OPAL_HEALTHCHECK_POLICY_PACKAGE)
     logger.info(
         (
             "Writing the OPA config file: decision log upload {upload}; console decision "
@@ -65,7 +66,7 @@ def get_opa_config_file_path(
         upload=f"to {decision_logs_backend_tier}" if decision_logs_enabled else "disabled",
         console="enabled" if sidecar_config.OPA_DECISION_LOG_CONSOLE else "disabled",
         plugins=", ".join(sidecar_config.OPA_PLUGINS) or "none",
-        allowed=policy_api_allowed_package or "none",
+        allowed=", ".join(policy_api_allowed_packages),
     )
 
     try:
@@ -80,7 +81,7 @@ def get_opa_config_file_path(
             upload_size_limit_bytes=sidecar_config.OPA_DECISION_LOG_UPLOAD_SIZE_LIMIT,
             log_to_console=sidecar_config.OPA_DECISION_LOG_CONSOLE,
             plugins=sidecar_config.OPA_PLUGINS,
-            policy_api_allowed_package=policy_api_allowed_package,
+            policy_api_allowed_packages=policy_api_allowed_packages,
         )
     except jinja2.TemplateNotFound:
         logger.error(f"could not find the template: {template_path}")
