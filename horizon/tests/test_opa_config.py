@@ -4,8 +4,9 @@ OPA reads decision log and plugin settings only from its config file. The file u
 only with decision logs on, so a PDP with them off never loaded its plugins (permit_graph among
 them) and its ReBAC user permissions came back empty.
 
-OPA 1.23.3 and later refuse Policy API access to package `system` and below. With OPAL's
-healthcheck policy on, the file allows its package, and only that one.
+OPA 1.23.3 and later refuse Policy API access to package `system` and below. The file allows
+`system.log`, where the operator's policy may mask decision logs, and with OPAL's healthcheck policy
+on its package, and no other.
 """
 
 import importlib.util
@@ -153,8 +154,10 @@ def _expected_config(settings: OpaSettings) -> dict[str, Any]:
             plugin_id: plugin_config or None
             for plugin_id, plugin_config in settings.plugins.items()
         }
+    allowed_packages = ["system.log"]
     if settings.opal_healthcheck:
-        expected["server"] = {"apis": {"policy": {"allowed_packages": ["system.opal"]}}}
+        allowed_packages.append("system.opal")
+    expected["server"] = {"apis": {"policy": {"allowed_packages": allowed_packages}}}
     return expected
 
 
@@ -175,8 +178,38 @@ def test_the_config_file_holds_what_is_enabled(monkeypatch, opa_files, settings:
 
     assert path == str(opa_files.config)
     contents = Path(path).read_text()
-    assert (yaml.safe_load(contents) or {}) == _expected_config(settings)
+    assert yaml.safe_load(contents) == _expected_config(settings)
     assert (API_KEY in contents) == settings.decision_logs
+
+
+@pytest.mark.usefixtures("opa_files")
+@pytest.mark.parametrize("opal_healthcheck", [True, False], ids=["healthcheck", "no-healthcheck"])
+@pytest.mark.parametrize(
+    ("package", "allowed"),
+    [
+        ("system.log", True),
+        ("system.log.fields", True),
+        ("system", False),
+        ("system.authz", False),
+        ("system.logs", False),
+        ("system.health", False),
+    ],
+)
+def test_of_the_system_packages_the_policy_api_may_write_the_log_one(
+    monkeypatch, package: str, *, allowed: bool, opal_healthcheck: bool
+):
+    """OPA allows a listed package and those below it."""
+    _configure(
+        monkeypatch,
+        OpaSettings(
+            decision_logs=True, plugins={}, bearer_required=True, opal_healthcheck=opal_healthcheck
+        ),
+    )
+
+    config = yaml.safe_load(Path(get_opa_config_file_path(sidecar_config)).read_text())
+
+    listed = config["server"]["apis"]["policy"]["allowed_packages"]
+    assert any(f"{package}.".startswith(f"{name}.") for name in listed) == allowed
 
 
 @pytest.mark.usefixtures("inline_opa_config")
