@@ -1,9 +1,8 @@
 """The PDP's ddtrace paths against the installed ddtrace (PER-17853).
 
-opal-common 0.10.0rc2 requires ddtrace>=4.8.2 (the CVE-2026-50271 fix); 0.9.6 and 0.10.0rc1 capped
-it below 4. These tests check that the PDP and the OPAL code it runs work on 4.x. Nothing else
-exercises these paths: monitoring is off by default (``PDP_ENABLE_MONITORING``), so a ddtrace major
-that broke them would pass every other test.
+opal-common 0.10.0 requires a 4.x ddtrace. These tests check that the PDP and the OPAL code it runs
+work on the locked one. Nothing else exercises these paths: monitoring is off by default
+(``PDP_ENABLE_MONITORING``), so a ddtrace major that broke them would pass every other test.
 
 Each check runs in a child interpreter. ``patch()`` instruments FastAPI process-wide, and importing
 ddtrace has side effects of its own (see ``_configure_monitoring``), so neither may leak into the
@@ -17,6 +16,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # No agent in tests: keep the tracer and its background services from reaching for one.
 DD_ENV = {
@@ -29,11 +30,12 @@ DD_ENV = {
 _PROPAGATION_ENV = re.compile(r"^(DD|OTEL)_.*PROPAGAT")
 
 
-def _run(code: str) -> subprocess.CompletedProcess[str]:
+def _run(code: str, **env: str) -> subprocess.CompletedProcess[str]:
+    inherited = {k: v for k, v in os.environ.items() if not _PROPAGATION_ENV.match(k)}
     return subprocess.run(
         [sys.executable, "-c", textwrap.dedent(code)],
         cwd=REPO_ROOT,
-        env={**{k: v for k, v in os.environ.items() if not _PROPAGATION_ENV.match(k)}, **DD_ENV},
+        env={**inherited, **DD_ENV, **env},
         capture_output=True,
         text=True,
         timeout=120,
@@ -104,3 +106,34 @@ def test_baggage_extraction_is_bounded():
     assert result.returncode == 0, result.stderr
     # 0 would mean extraction is off, not that it is bounded: that passes on a vulnerable ddtrace.
     assert 0 < int(result.stdout.strip().splitlines()[-1]) <= 64
+
+
+@pytest.mark.parametrize(
+    ("set_by_user", "computed"),
+    [
+        pytest.param({}, "False", id="image-default"),
+        pytest.param({"DD_TRACE_STATS_COMPUTATION_ENABLED": "true"}, "True", id="current-name"),
+        pytest.param({"DD_TRACE_COMPUTE_STATS": "true"}, "True", id="older-name"),
+    ],
+)
+def test_image_leaves_trace_stats_to_the_agent(set_by_user: dict[str, str], computed: str) -> None:
+    """The image's ddtrace does not compute the trace stats, unless a user turns them on.
+
+    On Python 3.14 ddtrace does that by default, and then sends the agent only the traces that
+    sampling keeps (PER-21353). A ddtrace that drops a name would bring that back unnoticed.
+    """
+    image = dict(
+        re.findall(
+            r"^ENV (DD_TRACE_COMPUTE_STATS|DD_TRACE_STATS_COMPUTATION_ENABLED)=(\S+)$",
+            (REPO_ROOT / "Dockerfile").read_text(),
+            re.MULTILINE,
+        )
+    )
+    assert image, "the Dockerfile no longer sets a default"
+
+    result = _run(
+        "from ddtrace import config; print(config._trace_compute_stats)", **{**image, **set_by_user}
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == computed

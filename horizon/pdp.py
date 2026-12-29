@@ -1,10 +1,11 @@
 import logging
 import math
 import os
-import re
+import socket
 import sys
+import threading
 from pathlib import Path
-from typing import Any, Literal, cast, override
+from typing import Any, Literal, override
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -12,7 +13,6 @@ import aiohttp
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, status
 from fastapi.routing import APIRoute, iter_route_contexts
 from loguru import logger
-from logzio.handler import LogzioHandler
 from opal_client.client import OpalClient
 from opal_client.config import (
     ConnRetryOptions,
@@ -22,11 +22,13 @@ from opal_client.config import (
     opal_common_config,
 )
 from opal_client.engine.options import OpaServerOptions
-from opal_common.confi import Confi, UndefinedValueError, cast_boolean
+from opal_common.confi import Confi, UndefinedValueError, cast_boolean, settings_reader
 from opal_common.fetcher.providers.http_fetch_provider import (
     HttpFetcherConfig,
     HttpMethods,
 )
+from opal_common.http_utils import UnexpectedStatusError
+from opal_common.local_addresses import is_local_host
 from opal_common.logging_utils.formatter import Formatter
 from opal_common.logging_utils.scrubbing import CredentialScrubbingStream
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,6 +37,7 @@ from tenacity import RetryCallState, stop_all
 from tenacity.stop import stop_base
 
 from horizon.authentication import enforce_pdp_token
+from horizon.central_log import CentralLogHandler
 from horizon.config import IGNORED_CALLBACK_URLS_SETTING, OpaPlugins, sidecar_config
 from horizon.connectivity.api import init_connectivity_router
 from horizon.debounce import MAX_DEBOUNCE_SECONDS, DebouncedTrigger, clamp_window, resolve_window
@@ -49,6 +52,7 @@ from horizon.enforcer.opa.config_maker import (
 )
 from horizon.facts.router import facts_router
 from horizon.local.api import init_local_cache_api_router
+from horizon.log_masking import show_object_keys_in_logs
 from horizon.opal_relay_api import OpalRelayAPIClient
 from horizon.proxy.api import router as proxy_router
 from horizon.startup.api_keys import get_env_api_key, hand_off_env_api_key
@@ -58,7 +62,10 @@ from horizon.state import PersistentStateHandler
 from horizon.system.api import init_system_api_router
 from horizon.system.consts import GUNICORN_EXIT_APP
 
-OPA_LOGGER_MODULE = "opal_client.opa.logger"
+# OPAL starts OPA on loopback by default. OPA's port is part of the image's interface: applications
+# query OPA directly, and OPA asks them for the PDP's token unless PDP_OPA_BEARER_TOKEN_REQUIRED is
+# off.
+OPA_LISTEN_ADDRESS = "0.0.0.0:8181"
 
 # The control plane registers this default data-update callback. Calling it has OPA rebuild the
 # ReBAC cache that the permit_rebac builtins read. The permit_graph OPA plugin keeps that cache
@@ -217,9 +224,10 @@ def apply_pdp_overrides(overrides_dict: dict[str, Any]) -> None:
     """Apply the control plane's PDP config overrides to ``sidecar_config``.
 
     The control plane sends the same ``OPA_DECISION_LOG_ENABLED`` to every PDP. When
-    ``PDP_OPA_DECISION_LOG_ENABLED`` is set to a boolean in this PDP's environment, the local
-    value is kept and that one override is skipped. An empty or non-boolean value is logged as a
-    warning and the control plane's value is used. Which of the two values is used is logged.
+    ``PDP_OPA_DECISION_LOG_ENABLED`` is set to a boolean for this PDP, in its environment or its
+    settings file, the local value is kept and that one override is skipped. An empty value is
+    logged as a warning and the control plane's value is used; a value that is not a boolean has
+    already stopped the start. Which of the two values is used is logged.
 
     Args:
         overrides_dict: the ``pdp`` section of the remote config.
@@ -228,7 +236,7 @@ def apply_pdp_overrides(overrides_dict: dict[str, Any]) -> None:
     if DECISION_LOG_ENABLED_KEY in overrides:
         env_name = sidecar_config._prefix_key(DECISION_LOG_ENABLED_KEY)
         remote_value = overrides[DECISION_LOG_ENABLED_KEY]
-        local_text = os.environ.get(env_name)
+        local_text = settings_reader()(env_name, default=None)
         if local_text is None:
             logger.info(
                 "{env_name} is not set for this PDP; using the control plane's value ({remote}).",
@@ -240,10 +248,9 @@ def apply_pdp_overrides(overrides_dict: dict[str, Any]) -> None:
                 local_value = cast_boolean(local_text)
             except UndefinedValueError:
                 logger.warning(
-                    "{env_name} is set to {local!r}, which is not true, false, 1 or 0; "
+                    "{env_name} is set to an empty value; "
                     "using the control plane's value ({remote}).",
                     env_name=env_name,
-                    local=local_text,
                     remote=remote_value,
                 )
             else:
@@ -256,6 +263,43 @@ def apply_pdp_overrides(overrides_dict: dict[str, Any]) -> None:
                     remote=remote_value,
                 )
     apply_config(overrides, sidecar_config)
+
+
+# How long the start waits for the addresses of PDP_CONTROL_PLANE's host. The lookup goes on in its
+# own thread after that. A later answer counts for the data loads after it: OPAL does not repeat a
+# fetch that it refused.
+CONTROL_PLANE_LOOKUP_WAIT_SECONDS = 1
+CONTROL_PLANE_LOOKUP_THREAD = "control-plane-lookup"
+
+
+def _allow_local_data_sources(control_plane_host: str) -> None:
+    """Let OPAL fetch data from this machine and its link, where the control plane is."""
+    opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES = True
+    logger.info(
+        "PDP_CONTROL_PLANE's host {host} is on this machine or its link, so data sources on local "
+        "addresses are allowed. OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=false refuses them.",
+        host=control_plane_host,
+    )
+
+
+def _allow_local_data_sources_if_resolved_to_one(control_plane_host: str) -> None:
+    """Look the control plane's name up, and allow local data sources when it is a local one.
+
+    One local address among several is enough: OPAL refuses a host for any of its addresses.
+    """
+    try:
+        found = socket.getaddrinfo(control_plane_host, None, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as error:
+        logger.info(
+            "Could not resolve PDP_CONTROL_PLANE's host {host} ({error}), so data sources on local "
+            "addresses stay refused. If the control plane is on this machine, set "
+            "OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true.",
+            host=control_plane_host,
+            error=error,
+        )
+        return
+    if any(is_local_host(str(info[4][0]).partition("%")[0]) for info in found):
+        _allow_local_data_sources(control_plane_host)
 
 
 # Declared as a ``response_model`` (rather than left as a bare dict) because the trigger routes'
@@ -386,10 +430,6 @@ def _warn_if_opal_verifier_disabled(opal_client: OpalClient) -> None:
         )
 
 
-# OPAL's policy fetcher gives a bad status only in this ValueError's message
-# (opal_common.utils.throw_if_bad_status_code). Should OPAL reword it, no status matches, and every
-# bad status gets the attempt limit again.
-_BAD_BUNDLE_STATUS = re.compile(r"unexpected response code while fetching bundle: (\d{3})")
 _RETRIED_BUNDLE_STATUSES = frozenset({status.HTTP_409_CONFLICT, status.HTTP_429_TOO_MANY_REQUESTS})
 _SERVER_ERROR_STATUSES = range(500, 600)
 
@@ -399,19 +439,17 @@ def _is_transient_bundle_fetch_failure(error: BaseException | None) -> bool:
 
     True for a connection error or timeout, and for a 409 (the OPAL server cannot resolve the
     scope's policy branch yet), a 429, or a 5xx other than 501 (the scope's policy source is not
-    supported). A 401, 403 or 404, a malformed bundle and anything else are not transient.
+    supported). A 401 or 403, a malformed bundle and anything else are not transient.
     """
     if isinstance(error, aiohttp.ClientConnectionError | TimeoutError):
         return True
-    if not isinstance(error, ValueError):
+    if not isinstance(error, UnexpectedStatusError):
         return False
-    bad_status = _BAD_BUNDLE_STATUS.fullmatch(str(error))
-    if bad_status is None:
-        return False
-    status_code = int(bad_status[1])
-    if status_code in _RETRIED_BUNDLE_STATUSES:
+    if error.status in _RETRIED_BUNDLE_STATUSES:
         return True
-    return status_code in _SERVER_ERROR_STATUSES and status_code != status.HTTP_501_NOT_IMPLEMENTED
+    return (
+        error.status in _SERVER_ERROR_STATUSES and error.status != status.HTTP_501_NOT_IMPLEMENTED
+    )
 
 
 class _StopOnPermanentFailure(stop_base):
@@ -427,7 +465,7 @@ class PolicyFetchRetryOptions(ConnRetryOptions):
     """OPAL's policy bundle fetch retry, without an attempt limit for a transient failure.
 
     ``attempts`` bounds only a failure that is not transient: OPAL's fetcher stops when it has
-    made that many attempts and the last one failed for good.
+    made that many attempts and the last one failed for good. OPAL stops at a 404 at once.
     """
 
     @override
@@ -460,6 +498,7 @@ class PermitPDP:
     """
 
     def __init__(self):
+        show_object_keys_in_logs()
         self._setup_temp_logger()
         # The front server cannot serve until it has this key: hand it off before the remote config
         # fetch and before OPA and OPAL start.
@@ -487,6 +526,8 @@ class PermitPDP:
 
         self._log_environment(remote_config.context)
 
+        self._configure_opal_authentication()
+        self._configure_opal_data_sources()
         self._configure_inline_opa_config()
 
         self._configure_opal_data_updater()
@@ -531,7 +572,7 @@ class PermitPDP:
 
         self._app: FastAPI = app
 
-        @app.on_event("startup")  # ty: ignore[deprecated]  # OPAL builds this app with on_event handlers
+        @app.on_event("startup")  # ty: ignore[deprecated]  # event handlers, as OPAL adds to this app
         async def _initialize_opal_relay():
             await self._opal_relay.initialize()
 
@@ -583,7 +624,7 @@ class PermitPDP:
             logger.warning("Centralized log is enabled, but token is not valid. Disabling sink.")
             return
 
-        logzio_handler = LogzioHandler(
+        central_log_handler = CentralLogHandler(
             token=sidecar_config.CENTRAL_LOG_TOKEN,
             logs_drain_timeout=sidecar_config.CENTRAL_LOG_DRAIN_TIMEOUT,
             url=sidecar_config.CENTRAL_LOG_DRAIN_URL,
@@ -599,28 +640,102 @@ class PermitPDP:
 
         logger.configure(extra=extra_context)
         logger.add(
-            logzio_handler,
+            central_log_handler,
             serialize=True,
             level=logging.INFO,
             format=formatter.format,
             colorize=False,  # no colors
+            diagnose=False,  # as OPAL's own sinks: tracebacks without the values of variables
             enqueue=True,  # make sure logging to cloud is done asynchronously and thread-safe
+            # The queue is made of multiprocessing locks. With forkserver, Linux's default since
+            # Python 3.14, they keep a helper process running that warns about leaked semaphores
+            # at every shutdown. No process is ever started from here, so fork is safe.
+            context="fork",
             catch=True,  # if sink throws exceptions, swallow them as not critical
         )
 
     @staticmethod
+    def _configure_opal_authentication() -> None:
+        """Let a PDP without an OPAL public key start, with OPAL's authentication off.
+
+        OPAL refuses to start without a key unless its authentication is turned off by name. The
+        image ships a key and the control plane sends one, so only a PDP that runs from source, or
+        whose control plane sends null for the key, has none; ``_warn_if_opal_verifier_disabled``
+        warns about it. An empty ``OPAL_AUTH_PUBLIC_KEY`` stops the PDP. With a key nothing
+        changes: OPAL refuses the key together with ``OPAL_AUTH_DISABLED=true``.
+        """
+        if opal_common_config.AUTH_PUBLIC_KEY is None:
+            opal_common_config.AUTH_DISABLED = True
+
+    @staticmethod
+    def _configure_opal_data_sources() -> None:
+        """Allow data sources on local addresses when the control plane itself is on one.
+
+        OPAL refuses to fetch data from this machine or its link, because an update message names
+        the URL. PDP_CONTROL_PLANE comes from the operator, so when it is local, the data sources
+        that the control plane names are too. OPAL checks both the host in the URL and the
+        addresses it resolves to, and so does this.
+
+        ``OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES``, when the operator sets it, holds instead,
+        whatever the control plane sends for it.
+        """
+        setting = opal_common_config._prefix_key("DATA_UPDATE_ALLOW_LOCAL_ADDRESSES")
+        try:
+            operators_choice = cast_boolean(settings_reader()(setting, default=""))
+        except UndefinedValueError:
+            pass
+        else:
+            opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES = operators_choice
+            logger.info(
+                "{setting} is set for this PDP ({value}); using it.",
+                setting=setting,
+                value=operators_choice,
+            )
+            return
+
+        host = (urlsplit(sidecar_config.CONTROL_PLANE).hostname or "").partition("%")[0]
+        if is_local_host(host.rstrip(".")):
+            _allow_local_data_sources(host)
+        elif host:
+            # In a thread, because a name server that does not answer holds a lookup up for longer
+            # than the start may wait.
+            lookup = threading.Thread(
+                target=_allow_local_data_sources_if_resolved_to_one,
+                args=(host,),
+                name=CONTROL_PLANE_LOOKUP_THREAD,
+                daemon=True,
+            )
+            lookup.start()
+            lookup.join(timeout=CONTROL_PLANE_LOOKUP_WAIT_SECONDS)
+
+    @staticmethod
     def _configure_inline_opa_config():
-        """Pass OPAL the inline OPA config that OPA's config file and bearer auth need.
+        """Pass OPAL the inline OPA config that OPA's address, config file and bearer auth need.
+
+        OPA listens on ``OPA_LISTEN_ADDRESS`` unless the inline config names an ``addr``.
 
         OPA reads decision log (upload or console), plugin and Policy API settings only from its
-        config file, so the file is written whenever any of them is on. OPAL's healthcheck policy
-        needs the file because OPA 1.23.3 and later refuse it through the Policy API unless its
-        package is allowed there. A different ``config_file`` already in the inline config is
-        replaced, with a warning. With none of them on and no bearer token required, the inline
-        config is left as it is.
+        config file. The file is written with all of them off too: it allows package
+        ``system.log``, and OPA 1.23.3 and later refuse a policy in that package without it. A
+        different ``config_file`` already in the inline config is replaced, with a warning.
+
+        Only an operator's own config file, named in the inline config or in
+        ``OPA_RUN_CONFIG_FILE``, is kept while decision logs, plugins and OPAL's healthcheck policy
+        are all off. That file then has to allow ``system.log`` itself.
         """
+        # Before anything dumps the config: a dump sets every field, the default address too.
+        if "addr" not in opal_client_config.INLINE_OPA_CONFIG.model_fields_set:
+            opal_client_config.INLINE_OPA_CONFIG = opal_client_config.INLINE_OPA_CONFIG.model_copy(
+                update={"addr": OPA_LISTEN_ADDRESS}
+            )
+
+        operator_has_config_file = bool(
+            opal_client_config.INLINE_OPA_CONFIG.config_file
+            or os.environ.get("OPA_RUN_CONFIG_FILE")
+        )
         config_file_needed = (
-            sidecar_config.OPA_DECISION_LOG_ENABLED
+            not operator_has_config_file
+            or sidecar_config.OPA_DECISION_LOG_ENABLED
             or sidecar_config.OPA_DECISION_LOG_CONSOLE
             or bool(sidecar_config.OPA_PLUGINS)
             or opal_client_config.OPA_HEALTH_CHECK_POLICY_ENABLED
@@ -656,7 +771,7 @@ class PermitPDP:
         if sidecar_config.OPA_BEARER_TOKEN_REQUIRED:
             # overrides OPAL client config so that OPAL passes the bearer token in requests
             opal_client_config.POLICY_STORE_AUTH_TOKEN = get_env_api_key()
-            opal_client_config.POLICY_STORE_AUTH_TYPE = PolicyStoreAuth.TOKEN  # ty: ignore[invalid-assignment]  # confi.enum() is typed as returning the class
+            opal_client_config.POLICY_STORE_AUTH_TYPE = PolicyStoreAuth.TOKEN
 
             # append the bearer token authz policy to inline OPA config
             auth_policy_file_path = get_opa_authz_policy_file_path(sidecar_config)
@@ -676,18 +791,18 @@ class PermitPDP:
         # override OPAL client default config to show OPA logs
         if sidecar_config.OPA_DECISION_LOG_CONSOLE:
             opal_client_config.INLINE_OPA_LOG_FORMAT = EngineLogFormat.FULL
-            # confi.list() is typed as returning a bare list.
-            exclude_list = cast("list[str]", opal_common_config.LOG_MODULE_EXCLUDE_LIST).copy()
-            if OPA_LOGGER_MODULE in exclude_list:
-                exclude_list.remove(OPA_LOGGER_MODULE)
-                opal_common_config.LOG_MODULE_EXCLUDE_LIST = exclude_list
 
     def _configure_opal_data_updater(self):
-        # Each data source fetch gets 14 attempts with random exponential backoff. The wait after
-        # attempt n is random between 0 and min(2**(n-1), 60) s: at most 1, 2, 4, 8, 16 and 32 s,
-        # then 60 s for the last 7, so the 13 waits come to at most 483 s (about 8 min). Without
-        # max_wait, OPAL's cap is effectively unlimited: the last wait could reach 4096 s (about
-        # 68 min) and the 13 together 8191 s (about 2.3 h) (PER-21373).
+        # Each data source fetch gets at most 14 attempts, with random exponential backoff. The wait
+        # after attempt n is random between 0 and min(2**(n-1), 60) s: at most 1, 2, 4, 8, 16 and
+        # 32 s, then 60 s for the last 7, so the 13 waits come to at most 483 s (about 8 min).
+        # Without max_wait, OPAL's cap is effectively unlimited: the last wait could reach 4096 s
+        # (about 68 min) and the 13 together 8191 s (about 2.3 h) (PER-21373).
+        #
+        # OPAL stops the fetch after OPAL_FETCHING_CALLBACK_TIMEOUT, 10 s by default and 60 s from
+        # the control plane, so the 14 are hardly ever reached: when each request fails at once,
+        # there are about 5 attempts in 10 s and 7 in 60 s. After that OPAL sends single requests
+        # by itself until the data is saved, and gives up on a 4xx other than 408, 425 and 429.
         opal_client_config.DATA_UPDATER_CONN_RETRY = ConnRetryOptions(
             wait_strategy="random_exponential",
             attempts=14,
@@ -698,13 +813,16 @@ class PermitPDP:
     def _configure_opal_policy_updater(self) -> None:
         """Retry a policy bundle fetch that fails for a transient reason until it succeeds.
 
-        OPAL gives the fetch POLICY_UPDATER_CONN_RETRY's attempts (5 by default, at most 15 s)
-        and then fetches nothing until the next policy update, reconnect or OPA restart. The OPAL
-        server answers 409 while it cannot resolve the scope's policy branch, which for a new
-        environment can last longer than that and left the PDP without a policy (PER-21372).
+        OPAL gives the fetch POLICY_UPDATER_CONN_RETRY's attempts (5 by default, at most 15 s).
+        After them it goes on by itself, unless the server answered with a 4xx other than 408, 425
+        and 429. The OPAL server answers 409 while it cannot resolve the scope's policy branch,
+        which for a new environment can last longer than the attempts; OPAL would then fetch nothing
+        until the next policy update, reconnect or OPA restart, and leave the PDP without a policy
+        (PER-21372).
+
         This keeps OPAL's defaults, random exponential backoff with at most 10 s between attempts
-        and 5 attempts, but the 5 bound only a failure that will not pass by itself (a 401, 403
-        or 404, say); a 409, 429, 5xx, connection error or timeout is retried until it succeeds.
+        and 5 attempts, but the 5 bound only a failure that will not pass by itself (a 401 or 403,
+        say); a 409, 429, 5xx, connection error or timeout is retried until it succeeds.
         """
         opal_client_config.POLICY_UPDATER_CONN_RETRY = PolicyFetchRetryOptions(
             wait_strategy="random_exponential",
@@ -718,7 +836,7 @@ class PermitPDP:
 
         When OPAL's data updater is disabled, say so instead.
         """
-        data_updater = self._opal.data_updater
+        data_updater = self._opal.data_updater or None
         if data_updater is None:
             logger.warning(
                 "OPAL's data updater is disabled (OPAL_DATA_UPDATER_ENABLED=false), so "
@@ -768,8 +886,7 @@ class PermitPDP:
         and reported subscribed topics are expected to match the topics used in publish.
             (relay ignores the hierarchical structure of topics - this could be fixed in the future)
         """
-        # confi.list() is typed as returning a bare list.
-        data_topics = cast("list[str]", opal_client_config.DATA_TOPICS)
+        data_topics = opal_client_config.DATA_TOPICS
         if opal_client_config.SCOPE_ID == "default":
             return data_topics
 
@@ -795,8 +912,8 @@ class PermitPDP:
     def _configure_api_routes(self, app: FastAPI):
         """Mounts the api routes on the app object."""
         # Init api routers with required dependencies
-        app.on_event("startup")(stats_manager.run)  # ty: ignore[deprecated]  # OPAL builds this app with on_event handlers
-        app.on_event("shutdown")(stats_manager.stop_tasks)  # ty: ignore[deprecated]  # OPAL builds this app with on_event handlers
+        app.on_event("startup")(stats_manager.run)  # ty: ignore[deprecated]  # event handlers, as OPAL adds to this app
+        app.on_event("shutdown")(stats_manager.stop_tasks)  # ty: ignore[deprecated]  # event handlers, as OPAL adds to this app
 
         enforcer_health_router = init_enforcer_health_router()
         enforcer_router = init_enforcer_api_router(policy_store=self._opal.policy_store)
@@ -892,7 +1009,7 @@ class PermitPDP:
 
         # A trailing reload is a background task, so it has to be cancelled on the way down or
         # it outlives the event loop as a "Task was destroyed but it is pending" warning.
-        app.on_event("shutdown")(self._policy_trigger_debounce.aclose)  # ty: ignore[deprecated]  # OPAL builds this app with on_event handlers
+        app.on_event("shutdown")(self._policy_trigger_debounce.aclose)  # ty: ignore[deprecated]  # event handlers, as OPAL adds to this app
         app.on_event("shutdown")(self._data_trigger_debounce.aclose)  # ty: ignore[deprecated]  # as above
 
         # Log the EFFECTIVE window, not the configured one: the value is remote-config
@@ -1060,7 +1177,7 @@ class PermitPDP:
 
         Returns True if this call dispatched a reload, False if it was coalesced.
         """
-        policy_updater = self._opal.policy_updater
+        policy_updater = self._opal.policy_updater or None
         if policy_updater is None:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1087,7 +1204,7 @@ class PermitPDP:
 
         Returns True if this call dispatched a reload, False if it was coalesced.
         """
-        data_updater = self._opal.data_updater
+        data_updater = self._opal.data_updater or None
         if data_updater is None:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

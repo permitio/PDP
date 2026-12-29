@@ -94,8 +94,10 @@ MALFORMED_AUTH_HEADERS = [
 ]
 
 # Nested deeper than json.loads can decode: it raises RecursionError, which is not a ValueError.
-# Kept under aiohttp's 128 KiB stream buffer, which a larger body mocked by aioresponses overflows.
-DEEPLY_NESTED_OPA_BODY = '{"result": ' + "[" * 30_000 + "]" * 30_000 + "}"
+# Python 3.14 decodes about 50,000 levels on glibc and 117,000 in a macOS thread, where TestClient
+# runs the app, so the brackets stay unclosed: closing them too would pass aiohttp's 128 KiB stream
+# buffer, which a larger body mocked by aioresponses overflows.
+DEEPLY_NESTED_OPA_BODY = '{"result": ' + "[" * 130_000
 
 KONG_QUERY = {
     "input": {

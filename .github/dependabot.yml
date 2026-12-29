@@ -56,10 +56,6 @@ updates:
       # starlette, pydantic and scalar-fastapi used to be listed here: opal-common/opal-client
       # 0.9.6 capped starlette<1 and pydantic<2 (and scalar-fastapi 1.9.0+ needs pydantic 2).
       # The PDP is on OPAL 0.10 now, which lifts both caps (PER-16197).
-      # tenacity is still capped <9 by opal-common/opal-client 0.10. Drop this once the OPAL
-      # release the PDP pins allows tenacity 9.
-      - dependency-name: "tenacity"
-        versions: [">=9"]
       # fastapi is capped a minor at a time in pyproject.toml, because its minors have broken
       # the PDP's OPAL trigger-route swap and route-auth audit (see the fastapi note there). A PR
       # past the cap would fail the resolve; move this with the cap.
@@ -125,7 +121,7 @@ updates:
   # (Dependabot only supports it on semver-strict ecosystems like uv and cargo).
   #
   # This entry only earns its place because the Dockerfile now pins base images BY
-  # DIGEST. Against a floating tag like `python:3.13-alpine3.23`, Dependabot has
+  # DIGEST. Against a floating tag like `python:3.14-alpine3.25`, Dependabot has
   # nothing to propose when upstream rebuilds that tag in place - the tag string is
   # already current - so the silent rebuild stays invisible. With `tag@sha256:...`,
   # a rebuilt base becomes a digest-bump PR that CI actually validates. See the
@@ -146,9 +142,9 @@ updates:
       security:
         applies-to: "security-updates"
         patterns: ["*"]
-    # The image runs 3.13 (requires-python ==3.13.*, and ddtrace 4.16 declares <3.15): a minor or
+    # The image runs 3.14 (requires-python ==3.14.*, and ddtrace 4.16 declares <3.15): a minor or
     # major python bump is a migration, not a dependency update. Without this, the updater offers
-    # the highest tag of the same shape (3.15.x-alpine3.23) instead of the next 3.13 patch
+    # the highest tag of the same shape (3.15.x-alpine3.25) instead of the next 3.14 patch
     # (PER-17853).
     ignore:
       - dependency-name: "python"
@@ -171,7 +167,7 @@ updates:
       security:
         applies-to: "security-updates"
         patterns: ["*"]
-    # Follows the main image's 3.13 line so the two move together; without this the updater
+    # Follows the main image's 3.14 line so the two move together; without this the updater
     # offers the highest tag of the same shape (another #391). See the "/" docker entry.
     ignore:
       - dependency-name: "python"

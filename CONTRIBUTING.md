@@ -10,7 +10,7 @@ One image ships a Rust API server (`pdp-server/`), a Python service (`horizon/`)
 ## Prerequisites
 
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.12.19 or later. uv installs
-  Python 3.13, the only Python version the project supports.
+  Python 3.14, the only Python version the project supports.
 - [rustup](https://rustup.rs/). `rust-toolchain.toml` selects the Rust version, with rustfmt and
   clippy, and rustup installs it the first time you run `cargo` here.
 - Optional: [Helm](https://helm.sh/docs/intro/install/), for the chart tests in
@@ -92,8 +92,8 @@ dependencies (`build`, `test`, `clippy`) passes `--locked`. `cargo fmt` does not
 
 A few pins are bumped by hand, and each has a comment saying why. Read it before you change one:
 `websockets`, the OPAL packages (`opal-common`, `opal-client`) and the two pub/sub packages beside
-them, the `aiofiles` override, the Rust toolchain (it moves together with the `Dockerfile`) and the
-OPA source commit, which must be the same in `tests.yml` and `release.yml`.
+them, the Rust toolchain (it moves together with the `Dockerfile`) and the OPA source commit, which
+must be the same in `tests.yml` and `release.yml`.
 
 ## Waivers
 

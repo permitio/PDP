@@ -8,10 +8,12 @@ without overwriting a chart release pushed in the meantime.
 """
 
 import importlib.util
+import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -106,6 +108,27 @@ def test_main_refuses_a_spec_without_paths(
     assert generator.main() == 1
     assert "has no paths" in capsys.readouterr().out
     assert not output.exists()
+
+
+def test_the_script_needs_no_opal_setting(tmp_path: Path) -> None:
+    """api_reference.yml sets none, and OPAL by itself builds no client without a public key.
+
+    In a child process, because conftest.py turns OPAL's authentication off in this one.
+    """
+    output = tmp_path / "openapi.json"
+    env = {name: value for name, value in os.environ.items() if not name.startswith("OPAL_")}
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS / "generate_openapi.py"), "--output", str(output)],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "/allowed" in json.loads(output.read_text(encoding="utf-8"))["paths"]
 
 
 def _tool(name: str) -> str:

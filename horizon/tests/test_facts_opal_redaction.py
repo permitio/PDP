@@ -73,6 +73,9 @@ class OpalServerEcho:
         await self._updater.trigger_data_update(DataUpdate.model_validate(data))
         return True
 
+    async def disconnect(self) -> None:
+        """Nothing to close: the updater calls this when it stops."""
+
 
 @dataclass
 class Logged:
@@ -221,10 +224,12 @@ async def forwarded(
     report_update_results = reporter.report_update_results
 
     async def report_update_results_then_signal(
-        report: DataUpdateReport, extra_callbacks: list[CallbackConfig] | None = None
+        report: DataUpdateReport,
+        extra_callbacks: list[CallbackConfig] | None = None,
+        operator_callbacks: list[CallbackConfig] | None = None,
     ) -> None:
         try:
-            await report_update_results(report, extra_callbacks)
+            await report_update_results(report, extra_callbacks, operator_callbacks)
         finally:
             reported.set()
 
@@ -240,8 +245,8 @@ async def forwarded(
             assert await facts_path.subscriber.publish_and_wait(update, timeout=10)
             await asyncio.wait_for(reported.wait(), timeout=5)
         finally:
-            await reporter.stop()
-            await facts_path.fetcher.stop()
+            # Also stops the reporter and the fetcher, and the retries of the entry that failed.
+            await facts_path.updater.stop()
         yield Forwarded(
             update=update,
             fetch=_requests(http, "GET", entry.url)[0],

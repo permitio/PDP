@@ -7,6 +7,7 @@ connection to the OPAL server.
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -45,7 +46,8 @@ OPAL_CLIENT_SETTINGS_SET_AT_STARTUP = [
     "STORE_BACKUP_PATH",
     "DEFAULT_OPAL_SERVER_CONNECTIVITY_DISABLED",
 ]
-# Startup features that write files, change the process or add log sinks, all off.
+# Startup features that write files, change the process or add log sinks, all off. OPA's config
+# file is written in any case, so a test that uses these also sends that file to tmp_path.
 SIDECAR_SETTINGS = {
     "API_KEY_HANDOFF_FILE": None,
     "ENABLE_OFFLINE_MODE": False,
@@ -69,7 +71,7 @@ class StartedPDP:
 
 
 @pytest.fixture
-def start_pdp(monkeypatch) -> Iterator[Callable[..., StartedPDP]]:
+def start_pdp(monkeypatch, tmp_path: Path) -> Iterator[Callable[..., StartedPDP]]:
     """Start a real PermitPDP with OPAL's data updater on or off.
 
     The remote config and the environment API key are the ones the control plane would send, and
@@ -91,6 +93,7 @@ def start_pdp(monkeypatch) -> Iterator[Callable[..., StartedPDP]]:
     monkeypatch.setattr(opal_client.client, "configure_logs", lambda: None)
     for name, value in SIDECAR_SETTINGS.items():
         monkeypatch.setattr(sidecar_config, name, value)
+    monkeypatch.setattr(sidecar_config, "OPA_CONFIG_FILE_PATH", str(tmp_path / "opa.yaml"))
     for name in OPAL_CLIENT_SETTINGS_SET_AT_STARTUP:
         monkeypatch.setattr(opal_client_config, name, getattr(opal_client_config, name))
     # Built on the first facts write and shared after it: start without one, and leave none behind.

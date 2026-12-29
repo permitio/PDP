@@ -1,8 +1,9 @@
 """Which PDP_OPA_DECISION_LOG_ENABLED a PDP ends up with, its own or the control plane's.
 
 The control plane sends OPA_DECISION_LOG_ENABLED to every PDP with its config overrides. A boolean
-set in the PDP's environment is kept; without one, or with an empty or non-boolean value, the
-control plane's value is used.
+set in the PDP's environment or its .env file is kept; without one, or with an empty value, the
+control plane's value is used. A value that is not a boolean stops the start
+(test_pdp_opal_settings.py).
 
 Each case runs in a new interpreter, because horizon.config reads the environment once, at import.
 """
@@ -14,21 +15,20 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENV_NAME = "PDP_OPA_DECISION_LOG_ENABLED"
 ROUTE = "/v1/decision_logs/custom-ingress"
 
 
 def _apply_overrides(
-    env_value: str | None, overrides: dict[str, Any]
+    env_value: str | None, overrides: dict[str, Any], folder: Path = REPO_ROOT
 ) -> tuple[dict[str, Any], str]:
-    """Start with ENV_NAME set to env_value (unset for None), apply the overrides as the PDP does.
+    """Start in folder with ENV_NAME set to env_value (unset for None), apply the overrides.
 
     Returns the resulting decision log settings and everything the interpreter logged.
     """
     env = {name: value for name, value in os.environ.items() if name != ENV_NAME}
+    env["PYTHONPATH"] = str(REPO_ROOT)
     if env_value is not None:
         env[ENV_NAME] = env_value
     code = (
@@ -41,7 +41,7 @@ def _apply_overrides(
     )
     result = subprocess.run(
         [sys.executable, "-c", code, json.dumps(overrides)],
-        cwd=REPO_ROOT,
+        cwd=folder,
         env=env,
         capture_output=True,
         text=True,
@@ -62,6 +62,19 @@ def test_false_set_for_the_pdp_is_kept_over_the_control_plane_true():
         f"{ENV_NAME} is set for this PDP (False); using it instead of the control "
         "plane's value (True)."
     ) in logged
+
+
+def test_false_in_the_env_file_is_kept_over_the_control_plane_true(tmp_path: Path):
+    (tmp_path / ".env").write_text(f"{ENV_NAME}=false\n")
+
+    settings, logged = _apply_overrides(
+        None,
+        {"OPA_DECISION_LOG_ENABLED": True, "OPA_DECISION_LOG_INGRESS_ROUTE": ROUTE},
+        folder=tmp_path,
+    )
+
+    assert settings == {"enabled": False, "route": ROUTE}
+    assert f"{ENV_NAME} is set for this PDP (False)" in logged
 
 
 def test_true_set_for_the_pdp_is_kept_over_the_control_plane_false():
@@ -85,17 +98,13 @@ def test_without_a_value_set_for_the_pdp_the_control_plane_value_is_used():
     assert f"{ENV_NAME} is not set for this PDP; using the control plane's value (False)." in logged
 
 
-@pytest.mark.parametrize("env_value", ["", "maybe"], ids=["empty", "not-a-boolean"])
-def test_a_pdp_value_that_is_not_a_boolean_is_ignored_with_a_warning(env_value: str):
+def test_an_empty_pdp_value_is_ignored_with_a_warning():
     settings, logged = _apply_overrides(
-        env_value, {"OPA_DECISION_LOG_ENABLED": False, "OPA_DECISION_LOG_INGRESS_ROUTE": ROUTE}
+        "", {"OPA_DECISION_LOG_ENABLED": False, "OPA_DECISION_LOG_INGRESS_ROUTE": ROUTE}
     )
 
     assert settings == {"enabled": False, "route": ROUTE}
-    message = (
-        f"{ENV_NAME} is set to {env_value!r}, which is not true, false, 1 or 0; "
-        "using the control plane's value (False)."
-    )
+    message = f"{ENV_NAME} is set to an empty value; using the control plane's value (False)."
     assert [line for line in logged.splitlines() if message in line and "WARNING" in line]
 
 

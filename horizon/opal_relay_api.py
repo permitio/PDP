@@ -213,7 +213,7 @@ class OpalRelayAPIClient:
         session = await self.relay_session()
         # OPAL has no policy updater when OPAL_POLICY_UPDATER_ENABLED is false; the PDP then listens
         # on no policy topic.
-        policy_updater = self._opal_client.policy_updater
+        policy_updater = self._opal_client.policy_updater or None
         policy_topics = [] if policy_updater is None else policy_updater.topics
         data_topics = opal_client_config.DATA_TOPICS
         if opal_client_config.SCOPE_ID != "default":

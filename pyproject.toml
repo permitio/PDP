@@ -5,10 +5,10 @@
 name = "permit-pdp"
 version = "0.2.0"
 description = "The Python side of the Permit.io PDP: OPAL client, policy-store sync and the PDP API."
-# uv.lock is resolved for the interpreter the image ships (Dockerfile: python:3.13.18-alpine3.23)
+# uv.lock is resolved for the interpreter the image ships (Dockerfile: python:3.14.11-alpine3.25)
 # and nothing else. uv ignores Requires-Python UPPER bounds of dependencies when it locks, so
-# CI also installs the exported lock with pip on 3.13, which does enforce them.
-requires-python = "==3.13.*"
+# CI also installs the exported lock with pip on 3.14, which does enforce them.
+requires-python = "==3.14.*"
 dependencies = [
     "aiohttp>=3.14.3,<4",
     # The floor clears CVE-2026-155328 (GHSA-f56c-v883-vx8r, quadratic processing of request
@@ -23,7 +23,7 @@ dependencies = [
     # test_route_auth_audit.py and test_opal_trigger_auth.py on the new version.
     "fastapi>=0.163.2,<0.169",
     "Jinja2>=3.1.2,<4",
-    # opal-common/opal-client 0.10 are pydantic 2 (their floor is 2.9.0). PER-16197.
+    # opal-common/opal-client 0.10 are pydantic 2 (their floor is 2.12.0). PER-16197.
     # The floor clears CVE-2026-133424 and CVE-2026-133429 (keys that fail validation kept as extra
     # data), fixed in 2.14.2. PER-21353.
     "pydantic[email]>=2.14.2,<3",
@@ -38,12 +38,11 @@ dependencies = [
     "typer>=0.27.2,<1",
     "uvicorn[standard]>=0.54.0,<1",
     "logzio-python-handler",
-    # The floor clears CVE-2026-50271 (W3C baggage DoS), fixed only in 4.8.2. opal-common
-    # 0.10.0rc2 requires ddtrace>=4.8.2,<5 itself (opal#983); 0.10.0rc1 and 0.9.6 capped it
-    # below 4, which took a scoped override here until rc2. OPAL calls
-    # only patch(), tracer.configure(trace_processors=...), tracer.trace/wrap, TraceFilter and
-    # Span.get_tag, and horizon/pdp.py only patch() and config.fastapi: none of them changed in
-    # 4.x (see the v4.0.0 upgrade notes). PER-17853.
+    # The floor clears CVE-2026-50271 (W3C baggage DoS), fixed only in 4.8.2. opal-common 0.10.0
+    # requires ddtrace>=4.15.6,<5 itself. OPAL calls only patch(),
+    # tracer.configure(trace_processors=...), tracer.trace, TraceFilter and Span.get_tag, and
+    # horizon/pdp.py only patch() and config.fastapi: none of them changed in 4.x (see the v4.0.0
+    # upgrade notes). PER-17853.
     # uv.lock stays on 4.16.0: from 4.17 it raises on import, so the PDP does not start, with
     # OTEL_TRACES_EXPORTER=otlp, the grpc protocol and an endpoint that is https:// or has no
     # scheme.
@@ -61,8 +60,8 @@ dependencies = [
     # TODO: switch regex matching to google-re2 once it builds on Alpine (C++ library issues).
     "protobuf>=7.36.2", # floor clears CVE-2026-0994
     # Floor 50.0.0 clears CVE-2026-69249 and CVE-2026-69247 (and the earlier GHSA-537c-gmf6-5ccf,
-    # CVE-2026-26007). Nothing else bounds cryptography (opal-common takes it unpinned), so the <52
-    # cap is ours, to keep a major out of a lock refresh. musllinux wheels exist for x86_64 and
+    # CVE-2026-26007). Nothing else caps cryptography (opal-common only sets the same floor), so the
+    # <52 cap is ours, to keep a major out of a lock refresh. musllinux wheels exist for x86_64 and
     # aarch64, so the Alpine build needs no Rust toolchain for it.
     "cryptography>=50.0.0,<52",
     # The floor clears the five starlette CVEs 0.50.0 carried: CVE-2026-48710 (fixed in 1.0.1),
@@ -73,7 +72,7 @@ dependencies = [
     # CVE-2026-155940 (a path ending in a newline matches a route, 1.11.1), and CVE-2026-156195
     # and CVE-2026-152758 (1.11.2). PER-21353.
     "starlette>=1.11.2,<2",
-    # Pinned exactly because nothing else bounds it (OPAL allows >=10.3) and it sits on the OPAL
+    # Pinned exactly because nothing else bounds it (OPAL allows >=16.0) and it sits on the OPAL
     # pub/sub path: during #329 a rebuild would have taken a new major hours after validation.
     # Bump it deliberately and watch pdp-tester's run on main after the merge (it skips PRs) - a
     # lock refresh must not pick a major on its own. PER-15358. 17.4 (from 17.0) clears
@@ -95,11 +94,14 @@ dependencies = [
     # check_trust_store.py fails the image build if either bundle still carries that root.
     # See PER-17672.
     "certifi>=2026.10.19",
-    # 0.10 is OPAL's pydantic 2 / starlette 1.x line, and admits Python 3.13 (opal#960). PER-16197.
-    "opal-common==0.10.0rc2",
-    # opal-client caps aiofiles<1; the override is in [tool.uv] below. Changing this pin fails the
-    # image build (check_aiofiles_override.py) until that override is re-evaluated (PER-16234).
-    "opal-client==0.10.0rc2",
+    # 0.10 is OPAL's pydantic 2 / starlette 1.x line (PER-16197), and 0.10.0 is for Python 3.14.
+    # Pinned exactly because the PDP builds on OPAL's client: it replaces two of its routes, sets
+    # its settings at start and reads its errors. On a bump, read OPAL's release notes for changed
+    # defaults; horizon/tests/test_pdp_opal_settings.py holds the ones the PDP depends on.
+    # horizon/log_masking.py is for this version only: test_log_masking.py says when to remove it.
+    # PER-22039.
+    "opal-common==0.10.0",
+    "opal-client==0.10.0",
 ]
 
 [dependency-groups]
@@ -140,20 +142,10 @@ required-version = ">=0.12.19"
 # than that takes a per-package bypass, removed once the release is 7 days old:
 # exclude-newer-package = { "<package>" = "<a timestamp after the fix was uploaded>" }
 exclude-newer = "7 days"
-# urllib3 2.8.1 (uploaded 2026-12-15T06:58Z) fixes CVE-2026-141412 to -141415, three of them
-# HIGH; the release gates fail without it (PER-21353). Remove after 2026-12-22.
-# starlette 1.11.2 (uploaded 2026-12-19T14:19Z) fixes four CVEs published on 2026-12-18 and
-# 2026-12-19, one of them HIGH (PER-21353). Remove after 2026-12-26.
-exclude-newer-package = { "urllib3" = "2026-12-15T07:00:00Z", "starlette" = "2026-12-19T14:30:00Z" }
-# opal-client 0.10.0rc2 (like 0.10.0rc1 and 0.9.6) caps aiofiles<1, which admits only 0.8.0 (Nov 2021). Its tempfile shim
-# raises AttributeError on CPython >= 3.12, so OPAL's offline-mode backup_store() silently stops
-# updating the backup. 24.1.0 is the first release tested on 3.13 (23.2.0, the first with the
-# fix, is yanked). Exit: drop this, check_opal_client_pin() in check_aiofiles_override.py and the
-# note at the opal-client pin once an opal-client admits aiofiles>=24.1.0. PER-16234,
-# permitio/PDP#340.
-override-dependencies = [
-    "aiofiles==25.1.0",
-]
+# opal-client and opal-common are our own packages, so 0.10.0, uploaded on 2026-12-22, did not have
+# to wait the 7 days. Both entries can go with the next change of the pin: until then `uv lock`
+# finds no release of the two that is newer than these dates. PER-22039.
+exclude-newer-package = { "opal-client" = "2026-12-22T19:28:00Z", "opal-common" = "2026-12-22T19:28:00Z" }
 
 [tool.pytest.ini_options]
 # Every strictness option pytest has: an unknown setting or mark, an xfail test that passes and a
@@ -168,11 +160,10 @@ filterwarnings = [
     # the dev group installs httpx2. (StarletteDeprecationWarning is a UserWarning, not a
     # DeprecationWarning.)
     "ignore:Using `httpx` with `starlette.testclient` is deprecated:UserWarning",
-    # opal_client builds the FastAPI app with on_event startup and shutdown handlers, and
-    # horizon/pdp.py adds its own to that app the same way (FastAPI's on_event warns again as it
-    # hands each one to the router). Only these three modules are exempt; drop them once
-    # opal-client builds its app with a lifespan handler and pdp.py moves to it.
-    'ignore:\s*on_event is deprecated:DeprecationWarning:opal_client\.client$',
+    # opal_client starts and stops with event handlers of the FastAPI app it builds, so
+    # horizon/pdp.py adds its own to that app with on_event (FastAPI's on_event warns again as it
+    # hands each one to the router). Only these two modules are exempt; drop them once opal-client
+    # builds its app with a lifespan handler and pdp.py moves to it.
     'ignore:\s*on_event is deprecated:DeprecationWarning:fastapi\.applications$',
     'ignore:\s*on_event is deprecated:DeprecationWarning:horizon\.pdp$',
 ]
@@ -191,9 +182,12 @@ testpaths = ["horizon/tests"]
 
 [tool.ruff]
 line-length = 100
-# target-version comes from [project] requires-python (3.13), the interpreter the image ships.
-# The CI helper scripts are the exception: the scheduled jobs run them on the runner's own
-# python3 (3.12 on ubuntu-24.04), so ruff must not suggest 3.13-only idioms there.
+# One minor behind the interpreter the image ships (3.14), on purpose. With py314 ruff assumes that
+# annotations are never evaluated and wants 60 imports moved under TYPE_CHECKING, but FastAPI and
+# pydantic do evaluate them: applying its fixes breaks the facts routes. PER-21353.
+target-version = "py313"
+# The CI helper scripts are lower still: the scheduled jobs run them on the runner's own python3
+# (3.12 on ubuntu-24.04), so ruff must not suggest newer idioms there.
 per-file-target-version = { ".github/scripts/*.py" = "py312" }
 
 [tool.ruff.lint]
@@ -332,7 +326,6 @@ ignore = [
 ]
 "horizon/tests/test_local_api.py" = ["ANN204", "D101", "D103", "SLF001"]  # PER-20489
 "horizon/tests/test_mapping_rules_utils.py" = ["ANN201", "D103", "D205"]  # PER-20489
-"horizon/tests/test_offline_backup.py" = ["ANN001", "D103", "SLF001"]  # PER-20489
 "horizon/tests/test_opa_config.py" = [  # PER-20489
     "ANN001", "ANN201", "D101", "D102", "D103", "SLF001",
 ]
@@ -373,7 +366,7 @@ ban-relative-imports = "all"
 [tool.ty.environment]
 # The interpreter the image ships and uv.lock is resolved for. ty has no per-path version, so the
 # CI helper scripts are checked against it too although the scheduled jobs run them on 3.12.
-python-version = "3.13"
+python-version = "3.14"
 # "." resolves `horizon` (not installed, see [tool.uv] package = false). horizon/tests has no
 # __init__.py and its modules import each other by basename (from test_enforcer_api import ...),
 # as pytest's prepend import mode allows. .github/scripts is not a package either: its scripts load

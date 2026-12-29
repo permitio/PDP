@@ -27,7 +27,7 @@ def get_data_update_subscriber(
     None when OPAL's data updater is disabled (OPAL_DATA_UPDATER_ENABLED=false): the PDP then
     applies no data updates, so it has none to publish or wait for.
     """
-    data_updater = opal_client.data_updater
+    data_updater = opal_client.data_updater or None
     if data_updater is None:
         return None
     global _data_update_subscriber  # noqa: PLW0603 - built on first use, then shared by every request
