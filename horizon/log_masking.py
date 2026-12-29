@@ -48,7 +48,8 @@ def show_object_keys_in_logs() -> None:
     """Have every log line of this process show the values named ``key``, and stay JSON if it was.
 
     Every other name that OPAL masks stays masked, such as ``api_key``, and so does a parameter
-    named ``key`` in a URL.
+    named ``key`` in a URL. Of a value named ``key``, only the pairs, headers and URLs in it that
+    OPAL masks are.
     """
     http_utils._QUOTED_PAIR_RE = _PAIR  # noqa: SLF001 - see the module's docstring
     http_utils._QUOTED_AUTH_HEADER_RE = _AUTHORIZATION_PAIR  # noqa: SLF001 - as above

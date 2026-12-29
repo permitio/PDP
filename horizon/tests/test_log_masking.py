@@ -224,6 +224,13 @@ def test_every_other_name_stays_masked(mask: Callable[[str], str], name: str) ->
         assert json.loads(json.loads(mask(json.dumps(json.dumps(pair))))) == shown
 
 
+def test_a_credential_in_a_value_named_key_stays_masked(mask: Callable[[str], str]) -> None:
+    """A key can be JSON too."""
+    line = json.dumps({"key": json.dumps({"id": "alice", "token": FAKE})})
+
+    assert json.loads(json.loads(mask(line))["key"]) == {"id": "alice", "token": "***"}
+
+
 def test_a_value_without_an_end_is_masked_to_its_first_quote(mask: Callable[[str], str]) -> None:
     """As OPAL does it: text that is cut off can end in the middle of a value."""
     assert mask(f'"token": "{FAKE}\\" is cut') == '"token": "***" is cut'
