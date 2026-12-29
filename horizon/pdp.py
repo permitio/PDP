@@ -13,7 +13,6 @@ import aiohttp
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, status
 from fastapi.routing import APIRoute, iter_route_contexts
 from loguru import logger
-from logzio.handler import LogzioHandler
 from opal_client.client import OpalClient
 from opal_client.config import (
     ConnRetryOptions,
@@ -38,6 +37,7 @@ from tenacity import RetryCallState, stop_all
 from tenacity.stop import stop_base
 
 from horizon.authentication import enforce_pdp_token
+from horizon.central_log import CentralLogHandler
 from horizon.config import IGNORED_CALLBACK_URLS_SETTING, OpaPlugins, sidecar_config
 from horizon.connectivity.api import init_connectivity_router
 from horizon.debounce import MAX_DEBOUNCE_SECONDS, DebouncedTrigger, clamp_window, resolve_window
@@ -624,7 +624,7 @@ class PermitPDP:
             logger.warning("Centralized log is enabled, but token is not valid. Disabling sink.")
             return
 
-        logzio_handler = LogzioHandler(
+        central_log_handler = CentralLogHandler(
             token=sidecar_config.CENTRAL_LOG_TOKEN,
             logs_drain_timeout=sidecar_config.CENTRAL_LOG_DRAIN_TIMEOUT,
             url=sidecar_config.CENTRAL_LOG_DRAIN_URL,
@@ -640,11 +640,12 @@ class PermitPDP:
 
         logger.configure(extra=extra_context)
         logger.add(
-            logzio_handler,
+            central_log_handler,
             serialize=True,
             level=logging.INFO,
             format=formatter.format,
             colorize=False,  # no colors
+            diagnose=False,  # as OPAL's own sinks: tracebacks without the values of variables
             enqueue=True,  # make sure logging to cloud is done asynchronously and thread-safe
             # The queue is made of multiprocessing locks. With forkserver, Linux's default since
             # Python 3.14, they keep a helper process running that warns about leaked semaphores
