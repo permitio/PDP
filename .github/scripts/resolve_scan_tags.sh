@@ -15,10 +15,14 @@ else
   # `latest` is what an unpinned `docker pull` gets. The newest non-prerelease
   # release tag is what a customer who pinned a version is running, and once a
   # newer release ships it is no longer `latest`, so scanning only `latest`
-  # would miss it.
-  release="$(gh release list --repo "$REPO" --limit 30 \
+  # would miss it. The repository also publishes chart releases (pdp-X.Y.Z) as
+  # ordinary releases. Their tags are not PDP image tags, so only tags that start
+  # with a digit or with v and a digit are taken. The limit counts the releases left
+  # after prereleases are dropped, so only chart releases count toward it, and 100 leaves
+  # room for a long run of them ahead of the newest PDP release.
+  release="$(gh release list --repo "$REPO" --limit 100 \
     --exclude-drafts --exclude-pre-releases \
-    --json tagName --jq '.[0].tagName // empty')"
+    --json tagName --jq '[.[].tagName | select(test("^v?[0-9]"))][0] // empty')"
   tags="latest ${release}"
 fi
 # `read -a` splits on IFS without glob-expanding, which leaving $tags unquoted
