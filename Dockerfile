@@ -402,9 +402,10 @@ COPY kong_routes.json /config/kong_routes.json
 # pip is removed after the install. The base image has no setuptools or wheel to remove since
 # Python 3.12, and uv.lock has neither.
 #
-# Two checks run after the install. Importing OPAL's client fails the build when a locked package
-# cannot be imported on this image. check_trust_store.py, bind-mounted so it never ships, fails it
-# when certifi's bundle or the system trust store (from the apk layer above) still trusts the
+# Two checks run after the install. Importing OPAL's client fails the build when a package that the
+# client loads cannot be imported on this image; packages that only horizon imports, such as
+# jinja2, are not checked here. check_trust_store.py, bind-mounted so it never ships, fails it when
+# certifi's bundle or the system trust store (from the apk layer above) still trusts the
 # compromised eMudhra roots (PER-17672).
 #
 # uv leaves an empty /tmp/uv-<hash>.lock (its lock on the environment it installs into) that
