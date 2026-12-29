@@ -224,10 +224,10 @@ def apply_pdp_overrides(overrides_dict: dict[str, Any]) -> None:
     """Apply the control plane's PDP config overrides to ``sidecar_config``.
 
     The control plane sends the same ``OPA_DECISION_LOG_ENABLED`` to every PDP. When
-    ``PDP_OPA_DECISION_LOG_ENABLED`` is set to a boolean in this PDP's environment, the local
-    value is kept and that one override is skipped. An empty value is logged as a warning and the
-    control plane's value is used; a value that is not a boolean has already stopped the start.
-    Which of the two values is used is logged.
+    ``PDP_OPA_DECISION_LOG_ENABLED`` is set to a boolean for this PDP, in its environment or its
+    settings file, the local value is kept and that one override is skipped. An empty value is
+    logged as a warning and the control plane's value is used; a value that is not a boolean has
+    already stopped the start. Which of the two values is used is logged.
 
     Args:
         overrides_dict: the ``pdp`` section of the remote config.
@@ -236,7 +236,7 @@ def apply_pdp_overrides(overrides_dict: dict[str, Any]) -> None:
     if DECISION_LOG_ENABLED_KEY in overrides:
         env_name = sidecar_config._prefix_key(DECISION_LOG_ENABLED_KEY)
         remote_value = overrides[DECISION_LOG_ENABLED_KEY]
-        local_text = os.environ.get(env_name)
+        local_text = settings_reader()(env_name, default=None)
         if local_text is None:
             logger.info(
                 "{env_name} is not set for this PDP; using the control plane's value ({remote}).",
@@ -266,7 +266,8 @@ def apply_pdp_overrides(overrides_dict: dict[str, Any]) -> None:
 
 
 # How long the start waits for the addresses of PDP_CONTROL_PLANE's host. The lookup goes on in its
-# own thread after that, and a later answer still counts.
+# own thread after that. A later answer counts for the data loads after it: OPAL does not repeat a
+# fetch that it refused.
 CONTROL_PLANE_LOOKUP_WAIT_SECONDS = 1
 CONTROL_PLANE_LOOKUP_THREAD = "control-plane-lookup"
 
