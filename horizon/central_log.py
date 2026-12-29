@@ -55,24 +55,21 @@ def _mask_strings(document: dict[str, Any]) -> None:
 
 
 class CentralLogHandler(LogzioHandler):
-    """Ships each record masked as OPAL masks the lines of the console and the log file.
+    """Ships each record with the masking of the console and the log file.
 
-    OPAL masks what it writes itself. In a record for another sink it masks only the message and
-    the extra values that are strings: a traceback and a dict stay as they are.
-
-    For a sink with ``serialize=True``: the record then has loguru's ``text`` and ``record``.
+    It covers the message, the extra values at any depth, and the traceback. For a sink with
+    ``serialize=True``, whose records have loguru's ``text`` and ``record``.
     """
 
     @override
     def format_message(self, message: logging.LogRecord) -> dict[str, Any]:
-        """The record's fields, masked in every one of them.
+        """The record's fields, each of them masked.
 
-        ``message`` holds the text and the record once more, as JSON. It is written again from
-        the masked ones: OPAL's patterns do not see a value in JSON that is inside other JSON,
-        and what they change in JSON can end up as text that is none.
+        ``message`` holds the text and the record once more, as JSON. It is written from the
+        masked ones, since the masking is made for text and not for JSON inside other JSON.
         """
         fields = super().format_message(message)
-        del fields["message"]  # written again below
+        del fields["message"]  # written below
         masked = json.loads(json.dumps(fields, default=str))
         _mask_strings(masked)
         masked["message"] = json.dumps(

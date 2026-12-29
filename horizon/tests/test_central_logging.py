@@ -126,7 +126,7 @@ def test_records_are_masked_as_on_the_console() -> None:
     for record, message in zip(records, messages, strict=True):
         assert message in record["text"]
         assert json.loads(record["message"]) == {key: record[key] for key in ("text", "record")}
-    assert "ValueError: refused" in failed["text"]
+    assert "\nValueError: refused" in failed["text"]
     assert "ValueError: refused" in failed["exception"]
     user = decided["extra"]["debug"]["user"]
     assert user["key"] == "alice"
