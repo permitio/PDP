@@ -24,6 +24,7 @@ vulnerabilities:
   # CI dependencies, .github/pdp-tester/requirements.txt, which the python-audit job scans.
   # No orjson release fixes these three yet (3.13.0, the pinned version, is the latest).
   # Remove them when orjson ships a fix and the tester's requirements move to it.
+  # Checked again on 2026-12-28: still no fixed release, so the expiry moved to 2027-02-05.
   - id: CVE-2026-120506
     ghsa: GHSA-x24x-6cph-g679
     # Bound to the pinned version: if the pin moves, Trivy reports the CVE again.
@@ -34,7 +35,7 @@ vulnerabilities:
       buffer when closing nested arrays. orjson is only in the end-to-end tester's CI
       dependencies (.github/pdp-tester/requirements.txt), not in the pdp-v2 image; no fixed
       release yet. Remove when orjson ships a fix. See .docker/scout/pdp-v2.vex.json.
-    expired_at: 2027-01-05
+    expired_at: 2027-02-05
   - id: CVE-2026-111182
     ghsa: GHSA-8w9h-qcf8-jg86
     # Bound to the pinned version: if the pin moves, Trivy reports the CVE again.
@@ -45,7 +46,7 @@ vulnerabilities:
       hash collision. orjson is only in the end-to-end tester's CI dependencies
       (.github/pdp-tester/requirements.txt), not in the pdp-v2 image; no fixed release yet.
       Remove when orjson ships a fix. See .docker/scout/pdp-v2.vex.json.
-    expired_at: 2027-01-05
+    expired_at: 2027-02-05
   - id: CVE-2026-111186
     ghsa: GHSA-gxwc-9pfr-x84p
     # Bound to the pinned version: if the pin moves, Trivy reports the CVE again.
@@ -56,4 +57,4 @@ vulnerabilities:
       serializing strings followed by numbers. orjson is only in the end-to-end tester's CI
       dependencies (.github/pdp-tester/requirements.txt), not in the pdp-v2 image; no fixed
       release yet. Remove when orjson ships a fix. See .docker/scout/pdp-v2.vex.json.
-    expired_at: 2027-01-05
+    expired_at: 2027-02-05
