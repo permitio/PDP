@@ -52,6 +52,7 @@ from horizon.enforcer.opa.config_maker import (
 )
 from horizon.facts.router import facts_router
 from horizon.local.api import init_local_cache_api_router
+from horizon.log_masking import show_object_keys_in_logs
 from horizon.opal_relay_api import OpalRelayAPIClient
 from horizon.proxy.api import router as proxy_router
 from horizon.startup.api_keys import get_env_api_key, hand_off_env_api_key
@@ -496,6 +497,7 @@ class PermitPDP:
     """
 
     def __init__(self):
+        show_object_keys_in_logs()
         self._setup_temp_logger()
         # The front server cannot serve until it has this key: hand it off before the remote config
         # fetch and before OPA and OPAL start.

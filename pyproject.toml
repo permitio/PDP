@@ -98,6 +98,7 @@ dependencies = [
     # Pinned exactly because the PDP builds on OPAL's client: it replaces two of its routes, sets
     # its settings at start and reads its errors. On a bump, read OPAL's release notes for changed
     # defaults; horizon/tests/test_pdp_opal_settings.py holds the ones the PDP depends on.
+    # horizon/log_masking.py is for this version only: test_log_masking.py says when to remove it.
     # PER-22039.
     "opal-common==0.10.0",
     "opal-client==0.10.0",
