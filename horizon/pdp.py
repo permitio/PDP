@@ -60,6 +60,11 @@ from horizon.system.consts import GUNICORN_EXIT_APP
 
 OPA_LOGGER_MODULE = "opal_client.opa.logger"
 
+# OPA's port is part of the image's interface: applications query OPA directly, and OPA asks them
+# for the PDP's token unless PDP_OPA_BEARER_TOKEN_REQUIRED is off. The PDP names the address itself,
+# because OPAL's default differs between releases: from 0.10.0 on it is loopback.
+OPA_LISTEN_ADDRESS = "0.0.0.0:8181"
+
 # The control plane registers this default data-update callback. Calling it has OPA rebuild the
 # ReBAC cache that the permit_rebac builtins read. The permit_graph OPA plugin keeps that cache
 # current by itself; without the plugin, this callback is the only thing that fills it.
@@ -614,15 +619,23 @@ class PermitPDP:
 
     @staticmethod
     def _configure_inline_opa_config():
-        """Pass OPAL the inline OPA config that OPA's config file and bearer auth need.
+        """Pass OPAL the inline OPA config that OPA's address, config file and bearer auth need.
+
+        OPA listens on ``OPA_LISTEN_ADDRESS`` unless the inline config names an ``addr``.
 
         OPA reads decision log (upload or console), plugin and Policy API settings only from its
         config file, so the file is written whenever any of them is on. OPAL's healthcheck policy
         needs the file because OPA 1.23.3 and later refuse it through the Policy API unless its
         package is allowed there. A different ``config_file`` already in the inline config is
-        replaced, with a warning. With none of them on and no bearer token required, the inline
-        config is left as it is.
+        replaced, with a warning. With none of them on and no bearer token required, only the
+        address is set.
         """
+        # Before anything dumps the config: a dump sets every field, the default address too.
+        if "addr" not in opal_client_config.INLINE_OPA_CONFIG.model_fields_set:
+            opal_client_config.INLINE_OPA_CONFIG = opal_client_config.INLINE_OPA_CONFIG.model_copy(
+                update={"addr": OPA_LISTEN_ADDRESS}
+            )
+
         config_file_needed = (
             sidecar_config.OPA_DECISION_LOG_ENABLED
             or sidecar_config.OPA_DECISION_LOG_CONSOLE

@@ -33,6 +33,7 @@ from horizon.pdp import OPA_LOGGER_MODULE, PermitPDP
 
 API_KEY = "test-pdp-api-key"
 BACKEND_TIER = "https://logs.example.test"
+EVERY_INTERFACE = "0.0.0.0:8181"
 PLUGINS: dict[str, dict[str, int | bool | str]] = {
     "permit_graph": {},
     "envoy_ext_authz_grpc": {"addr": ":9191", "path": "permit/root"},
@@ -244,15 +245,46 @@ def test_a_required_bearer_token_alone_writes_no_config_file(monkeypatch, opa_fi
     assert configured.v0_compatible is True  # the image's own setting is kept
 
 
-def test_with_nothing_to_add_the_inline_config_is_left_as_it_is(
-    monkeypatch, opa_files, inline_opa_config
-):
+@pytest.mark.usefixtures("inline_opa_config")
+def test_with_nothing_to_add_only_the_address_is_set(monkeypatch, opa_files):
     _configure(monkeypatch, OpaSettings(decision_logs=False, plugins={}, bearer_required=False))
 
     configured = _configure_inline_opa_config()
 
-    assert configured is inline_opa_config
+    assert configured == OpaServerOptions(v0_compatible=True, addr=EVERY_INTERFACE)
     assert not opa_files.config.exists()
+
+
+@pytest.mark.usefixtures("opa_files", "inline_opa_config")
+@pytest.mark.parametrize("bearer_required", [True, False], ids=["bearer", "no-bearer"])
+@pytest.mark.parametrize("inline", [{}, {"v0_compatible": True}], ids=["empty", "image-default"])
+def test_opa_listens_on_every_interface_unless_the_config_names_an_address(
+    monkeypatch, inline: dict[str, Any], *, bearer_required: bool
+):
+    """OPAL's default from 0.10.0 on, loopback, closes 8181 to applications that query OPA."""
+    monkeypatch.setattr(
+        opal_client_config, "INLINE_OPA_CONFIG", OpaServerOptions.model_validate(inline)
+    )
+    _configure(
+        monkeypatch, OpaSettings(decision_logs=False, plugins={}, bearer_required=bearer_required)
+    )
+
+    assert _configure_inline_opa_config().addr == EVERY_INTERFACE
+
+
+@pytest.mark.usefixtures("opa_files", "inline_opa_config")
+@pytest.mark.parametrize("bearer_required", [True, False], ids=["bearer", "no-bearer"])
+def test_an_address_in_the_inline_config_is_kept(monkeypatch, *, bearer_required: bool):
+    monkeypatch.setattr(
+        opal_client_config,
+        "INLINE_OPA_CONFIG",
+        OpaServerOptions.model_validate({"addr": "127.0.0.1:8181"}),
+    )
+    _configure(
+        monkeypatch, OpaSettings(decision_logs=False, plugins={}, bearer_required=bearer_required)
+    )
+
+    assert _configure_inline_opa_config().addr == "127.0.0.1:8181"
 
 
 @pytest.mark.usefixtures("inline_opa_config")

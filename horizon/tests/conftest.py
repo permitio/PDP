@@ -22,7 +22,9 @@ import inspect
 from unittest.mock import Mock
 
 import aioresponses.core as _aioresponses_core
+import pytest
 from aiohttp.client_reqrep import ClientResponse as _ClientResponse
+from opal_client.config import opal_client_config
 
 if "stream_writer" in inspect.signature(_ClientResponse.__init__).parameters:
 
@@ -38,3 +40,11 @@ if "stream_writer" in inspect.signature(_ClientResponse.__init__).parameters:
     # matcher has no explicit response_class, which is the case for all of our
     # mocks. Patching it here routes every mocked response through the subclass.
     _aioresponses_core.ClientResponse = _StreamWriterCompatClientResponse  # ty: ignore[invalid-assignment]  # a subclass, see above
+
+
+@pytest.fixture(autouse=True)
+def _restore_opal_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test the OPAL settings that every start of a PermitPDP changes, as loaded."""
+    monkeypatch.setattr(
+        opal_client_config, "INLINE_OPA_CONFIG", opal_client_config.INLINE_OPA_CONFIG
+    )
