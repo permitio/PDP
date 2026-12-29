@@ -1,7 +1,9 @@
 import logging
 import math
 import os
+import socket
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Literal, override
 from urllib.parse import urlsplit
@@ -21,7 +23,7 @@ from opal_client.config import (
     opal_common_config,
 )
 from opal_client.engine.options import OpaServerOptions
-from opal_common.confi import Confi, UndefinedValueError, cast_boolean
+from opal_common.confi import Confi, UndefinedValueError, cast_boolean, settings_reader
 from opal_common.fetcher.providers.http_fetch_provider import (
     HttpFetcherConfig,
     HttpMethods,
@@ -260,6 +262,42 @@ def apply_pdp_overrides(overrides_dict: dict[str, Any]) -> None:
                     remote=remote_value,
                 )
     apply_config(overrides, sidecar_config)
+
+
+# How long the start waits for the addresses of PDP_CONTROL_PLANE's host. The lookup goes on in its
+# own thread after that, and a later answer still counts.
+CONTROL_PLANE_LOOKUP_WAIT_SECONDS = 1
+CONTROL_PLANE_LOOKUP_THREAD = "control-plane-lookup"
+
+
+def _allow_local_data_sources(control_plane_host: str) -> None:
+    """Let OPAL fetch data from this machine and its link, where the control plane is."""
+    opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES = True
+    logger.info(
+        "PDP_CONTROL_PLANE's host {host} is on this machine or its link, so data sources on local "
+        "addresses are allowed. OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=false refuses them.",
+        host=control_plane_host,
+    )
+
+
+def _allow_local_data_sources_if_resolved_to_one(control_plane_host: str) -> None:
+    """Look the control plane's name up, and allow local data sources when it is a local one.
+
+    One local address among several is enough: OPAL refuses a host for any of its addresses.
+    """
+    try:
+        found = socket.getaddrinfo(control_plane_host, None, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as error:
+        logger.info(
+            "Could not resolve PDP_CONTROL_PLANE's host {host} ({error}), so data sources on local "
+            "addresses stay refused. If the control plane is on this machine, set "
+            "OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true.",
+            host=control_plane_host,
+            error=error,
+        )
+        return
+    if any(is_local_host(str(info[4][0]).partition("%")[0]) for info in found):
+        _allow_local_data_sources(control_plane_host)
 
 
 # Declared as a ``response_model`` (rather than left as a bare dict) because the trigger routes'
@@ -631,15 +669,40 @@ class PermitPDP:
 
         OPAL refuses to fetch data from this machine or its link, because an update message names
         the URL. PDP_CONTROL_PLANE comes from the operator, so when it is local, the data sources
-        that the control plane names are too.
+        that the control plane names are too. OPAL checks both the host in the URL and the
+        addresses it resolves to, and so does this.
+
+        ``OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES``, when the operator sets it, holds instead,
+        whatever the control plane sends for it.
         """
+        setting = opal_common_config._prefix_key("DATA_UPDATE_ALLOW_LOCAL_ADDRESSES")
+        try:
+            operators_choice = cast_boolean(settings_reader()(setting, default=""))
+        except UndefinedValueError:
+            pass
+        else:
+            opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES = operators_choice
+            logger.info(
+                "{setting} is set for this PDP ({value}); using it.",
+                setting=setting,
+                value=operators_choice,
+            )
+            return
+
         host = (urlsplit(sidecar_config.CONTROL_PLANE).hostname or "").partition("%")[0]
         if is_local_host(host.rstrip(".")):
-            opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES = True
-            logger.info(
-                "PDP_CONTROL_PLANE is on this machine, so data sources on local addresses are "
-                "allowed."
+            _allow_local_data_sources(host)
+        elif host:
+            # In a thread, because a name server that does not answer holds a lookup up for longer
+            # than the start may wait.
+            lookup = threading.Thread(
+                target=_allow_local_data_sources_if_resolved_to_one,
+                args=(host,),
+                name=CONTROL_PLANE_LOOKUP_THREAD,
+                daemon=True,
             )
+            lookup.start()
+            lookup.join(timeout=CONTROL_PLANE_LOOKUP_WAIT_SECONDS)
 
     @staticmethod
     def _configure_inline_opa_config():

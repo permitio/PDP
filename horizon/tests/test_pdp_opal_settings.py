@@ -9,10 +9,13 @@ lifespan never runs, so no OPA starts and nothing connects to OPAL.
 import asyncio
 import os
 import re
+import socket
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import opal_client.client
@@ -36,18 +39,51 @@ from test_data_updater_disabled import OPAL_CLIENT_SETTINGS_SET_AT_STARTUP, SIDE
 from yarl import URL
 
 from horizon.config import sidecar_config
-from horizon.pdp import REBAC_CACHE_REBUILD_CALLBACK_URL, PermitPDP
-from horizon.startup import api_keys
+from horizon.pdp import (
+    CONTROL_PLANE_LOOKUP_THREAD,
+    REBAC_CACHE_REBUILD_CALLBACK_URL,
+    PermitPDP,
+)
+from horizon.startup import api_keys, remote_config
 from horizon.startup.schemas import RemoteConfig
 from horizon.state import PersistentStateHandler
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+ALLOW_LOCAL_ADDRESSES = "OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES"
 
 
 @pytest.fixture
-def start_pdp(monkeypatch: pytest.MonkeyPatch) -> Callable[[], PermitPDP]:
+def addresses(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    """The addresses each host resolves to. A host that a test does not add does not resolve."""
+    known: dict[str, list[str]] = {}
+
+    def getaddrinfo(
+        host: str, port: int | None, *_args: object, **_kwargs: object
+    ) -> list[tuple[int, int, int, str, tuple[str, int]]]:
+        if host not in known:
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        return [
+            (
+                socket.AF_INET6 if ":" in address else socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                (address, port or 0),
+            )
+            for address in known[host]
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    return known
+
+
+@pytest.fixture
+def start_pdp(
+    monkeypatch: pytest.MonkeyPatch, addresses: dict[str, list[str]]
+) -> Callable[[], PermitPDP]:
     """Start a real PermitPDP with the settings as the test left them."""
-    remote_config = RemoteConfig(
+    addresses["api.permit.io"] = ["203.0.113.7"]
+    received = RemoteConfig(
         context={
             "org_id": str(uuid4()),
             "project_id": str(uuid4()),
@@ -55,7 +91,7 @@ def start_pdp(monkeypatch: pytest.MonkeyPatch) -> Callable[[], PermitPDP]:
             "client_id": "pdp",
         }
     )
-    monkeypatch.setattr("horizon.startup.remote_config._remote_config", remote_config)
+    monkeypatch.setattr(remote_config, "_remote_config", received)
     monkeypatch.setattr(api_keys, "_env_api_key", "opal-settings-test-token")
     monkeypatch.setattr(PersistentStateHandler, "_instance", None)
     # Both remove every loguru handler, the tests' included.
@@ -68,6 +104,8 @@ def start_pdp(monkeypatch: pytest.MonkeyPatch) -> Callable[[], PermitPDP]:
     # As the image has it: conftest.py turns OPAL's authentication off for every other test.
     monkeypatch.setattr(opal_common_config, "AUTH_DISABLED", False)
     monkeypatch.setattr(opal_common_config, "AUTH_PUBLIC_KEY", None)
+    monkeypatch.delenv(ALLOW_LOCAL_ADDRESSES, raising=False)
+    monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", False)
     return PermitPDP
 
 
@@ -116,17 +154,20 @@ def test_a_public_key_leaves_authentication_on(
         ("http://[::1]:8000", True),
         ("https://api.permit.io", False),
         ("http://10.0.0.5", False),
+        # A URL without a scheme names no host.
+        ("localhost:8000", False),
     ],
 )
 def test_local_data_sources_follow_the_control_plane(
     start_pdp: Callable[[], PermitPDP],
+    addresses: dict[str, list[str]],
     monkeypatch: pytest.MonkeyPatch,
     control_plane: str,
     *,
     allowed: bool,
 ) -> None:
     """Data sources on this machine are fetched only when the control plane is on it too."""
-    monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", False)
+    addresses["10.0.0.5"] = ["10.0.0.5"]
     monkeypatch.setattr(sidecar_config, "CONTROL_PLANE", control_plane)
 
     start_pdp()
@@ -134,12 +175,127 @@ def test_local_data_sources_follow_the_control_plane(
     assert opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is allowed
 
 
-def test_local_data_sources_that_the_operator_allowed_stay_allowed(
+@pytest.mark.parametrize(
+    ("resolved", "allowed"),
+    [
+        pytest.param(["127.0.0.1"], True, id="loopback"),
+        pytest.param(["::1"], True, id="ipv6-loopback"),
+        # What some container engines give the name of the machine they run on.
+        pytest.param(["169.254.1.2"], True, id="link-local"),
+        pytest.param(["fe80::1%eth0"], True, id="ipv6-link-local"),
+        # OPAL refuses a host for any one of its addresses.
+        pytest.param(["192.168.65.254", "fe80::1"], True, id="one-of-two"),
+        pytest.param(["203.0.113.7", "2001:db8::7"], False, id="public"),
+        pytest.param(["10.0.0.5"], False, id="private"),
+    ],
+)
+def test_local_data_sources_follow_what_the_control_planes_name_resolves_to(
+    start_pdp: Callable[[], PermitPDP],
+    addresses: dict[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    resolved: list[str],
+    *,
+    allowed: bool,
+) -> None:
+    """OPAL checks the address of a data source as well as its name, so the PDP does too."""
+    addresses["control-plane.example.com"] = resolved
+    monkeypatch.setattr(sidecar_config, "CONTROL_PLANE", "https://control-plane.example.com")
+
+    start_pdp()
+
+    assert opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is allowed
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        socket.gaierror(socket.EAI_NONAME, "Name or service not known"),
+        UnicodeError("label too long"),
+    ],
+    ids=["unknown-name", "not-a-name"],
+)
+def test_the_pdp_starts_when_the_control_planes_name_does_not_resolve(
+    start_pdp: Callable[[], PermitPDP], monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """A PDP in offline mode starts from its backup without a network. Nothing local is allowed."""
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(socket, "getaddrinfo", fail)
+    monkeypatch.setattr(sidecar_config, "CONTROL_PLANE", "https://control-plane.example.com")
+
+    start_pdp()
+
+    assert opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is False
+
+
+def test_a_slow_lookup_does_not_hold_up_the_start_and_still_counts(
+    start_pdp: Callable[[], PermitPDP],
+    addresses: dict[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A name server that does not answer can take a lookup half a minute to give up on."""
+    addresses["control-plane.example.com"] = ["127.0.0.1"]
+    monkeypatch.setattr(sidecar_config, "CONTROL_PLANE", "https://control-plane.example.com")
+    monkeypatch.setattr("horizon.pdp.CONTROL_PLANE_LOOKUP_WAIT_SECONDS", 0.01)
+    answer = threading.Event()
+    getaddrinfo = socket.getaddrinfo
+
+    def answer_late(host: str, port: int | None, **kwargs: int) -> list[Any]:
+        assert answer.wait(timeout=30)
+        return getaddrinfo(host, port, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", answer_late)
+
+    start_pdp()
+
+    allowed_at_start = opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES
+    (lookup,) = [t for t in threading.enumerate() if t.name == CONTROL_PLANE_LOOKUP_THREAD]
+    answer.set()
+    lookup.join(timeout=30)
+    assert allowed_at_start is False
+    assert opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is True
+
+
+@pytest.mark.parametrize("sent", [None, True, False], ids=["unsent", "sent-true", "sent-false"])
+@pytest.mark.parametrize(
+    ("control_plane", "setting", "allowed"),
+    [
+        ("http://localhost:8000", "false", False),
+        ("https://control-plane.example.com", "off", False),
+        ("https://api.permit.io", "true", True),
+    ],
+)
+def test_the_operators_choice_on_local_data_sources_holds(
+    start_pdp: Callable[[], PermitPDP],
+    addresses: dict[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    control_plane: str,
+    setting: str,
+    *,
+    allowed: bool,
+    sent: bool | None,
+) -> None:
+    """Wherever the control plane is, and whatever it sends for the setting."""
+    addresses["control-plane.example.com"] = ["127.0.0.1"]
+    monkeypatch.setattr(sidecar_config, "CONTROL_PLANE", control_plane)
+    monkeypatch.setenv(ALLOW_LOCAL_ADDRESSES, setting)
+    if sent is not None:
+        overrides = {"DATA_UPDATE_ALLOW_LOCAL_ADDRESSES": sent}
+        monkeypatch.setattr(remote_config.get_remote_config(), "opal_common", overrides)
+
+    start_pdp()
+
+    assert opal_common_config.DATA_UPDATE_ALLOW_LOCAL_ADDRESSES is allowed
+
+
+def test_an_empty_choice_on_local_data_sources_counts_as_none(
     start_pdp: Callable[[], PermitPDP], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """OPAL_DATA_UPDATE_ALLOW_LOCAL_ADDRESSES=true holds with a control plane elsewhere."""
-    monkeypatch.setattr(opal_common_config, "DATA_UPDATE_ALLOW_LOCAL_ADDRESSES", True)
-    monkeypatch.setattr(sidecar_config, "CONTROL_PLANE", "https://api.permit.io")
+    """Compose files and chart templates write an empty value for a setting they leave out."""
+    monkeypatch.setattr(sidecar_config, "CONTROL_PLANE", "http://localhost:8000")
+    monkeypatch.setenv(ALLOW_LOCAL_ADDRESSES, "")
 
     start_pdp()
 
