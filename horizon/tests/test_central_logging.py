@@ -14,15 +14,18 @@ def test_sink_starts_no_helper_process() -> None:
     loguru builds the sink's queue from multiprocessing locks. With forkserver, Linux's default
     start method since Python 3.14, those locks keep a resource tracker process running, which
     warns about leaked semaphores every time the PDP stops. Runs in a child interpreter: the sink
-    is process-wide.
+    is process-wide. The child ships nothing: the real handler has a thread that sends every few
+    seconds, and the child would wait for it when it ends.
     """
     code = """
+    import logging
     from multiprocessing import resource_tracker
+    import horizon.pdp
     from horizon.config import sidecar_config
     from horizon.pdp import PermitPDP, logger
+    horizon.pdp.LogzioHandler = lambda **_: logging.NullHandler()
     sidecar_config.CENTRAL_LOG_ENABLED = True
     sidecar_config.CENTRAL_LOG_TOKEN = "fake-token"
-    sidecar_config.CENTRAL_LOG_DRAIN_URL = "http://127.0.0.1:9"  # nothing listens there
     before = len(logger._core.handlers)
     PermitPDP._configure_cloud_logging(object())  # self is unused
     print("sinks added:", len(logger._core.handlers) - before)
