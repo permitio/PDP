@@ -59,8 +59,6 @@ from horizon.state import PersistentStateHandler
 from horizon.system.api import init_system_api_router
 from horizon.system.consts import GUNICORN_EXIT_APP
 
-OPA_LOGGER_MODULE = "opal_client.opa.logger"
-
 # OPAL starts OPA on loopback by default. OPA's port is part of the image's interface: applications
 # query OPA directly, and OPA asks them for the PDP's token unless PDP_OPA_BEARER_TOKEN_REQUIRED is
 # off.
@@ -719,10 +717,6 @@ class PermitPDP:
         # override OPAL client default config to show OPA logs
         if sidecar_config.OPA_DECISION_LOG_CONSOLE:
             opal_client_config.INLINE_OPA_LOG_FORMAT = EngineLogFormat.FULL
-            exclude_list = opal_common_config.LOG_MODULE_EXCLUDE_LIST.copy()
-            if OPA_LOGGER_MODULE in exclude_list:
-                exclude_list.remove(OPA_LOGGER_MODULE)
-                opal_common_config.LOG_MODULE_EXCLUDE_LIST = exclude_list
 
     def _configure_opal_data_updater(self):
         # Each data source fetch gets 14 attempts with random exponential backoff. The wait after

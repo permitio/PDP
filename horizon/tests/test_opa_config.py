@@ -20,7 +20,7 @@ from typing import Any, NamedTuple
 import pytest
 import yaml
 from loguru import logger
-from opal_client.config import EngineLogFormat, opal_client_config, opal_common_config
+from opal_client.config import EngineLogFormat, opal_client_config
 from opal_client.engine.options import OpaServerOptions
 
 from horizon.config import sidecar_config
@@ -29,7 +29,7 @@ from horizon.enforcer.opa.config_maker import (
     OPAL_HEALTHCHECK_POLICY_PACKAGE,
     get_opa_config_file_path,
 )
-from horizon.pdp import OPA_LOGGER_MODULE, PermitPDP
+from horizon.pdp import PermitPDP
 
 API_KEY = "test-pdp-api-key"
 BACKEND_TIER = "https://logs.example.test"
@@ -102,9 +102,6 @@ def inline_opa_config(monkeypatch) -> OpaServerOptions:
         opal_client_config, "POLICY_STORE_AUTH_TYPE", opal_client_config.POLICY_STORE_AUTH_TYPE
     )
     monkeypatch.setattr(opal_client_config, "INLINE_OPA_LOG_FORMAT", EngineLogFormat.NONE)
-    monkeypatch.setattr(
-        opal_common_config, "LOG_MODULE_EXCLUDE_LIST", ["uvicorn", OPA_LOGGER_MODULE]
-    )
     return shipped
 
 
@@ -229,7 +226,6 @@ def test_opa_gets_the_config_file_when_decision_logs_console_plugins_or_opal_hea
     # Console decision logs reach the PDP's output only with OPA's log lines shown.
     shown = opal_client_config.INLINE_OPA_LOG_FORMAT == EngineLogFormat.FULL
     assert shown == settings.console
-    assert (OPA_LOGGER_MODULE not in opal_common_config.LOG_MODULE_EXCLUDE_LIST) == settings.console
 
 
 @pytest.mark.usefixtures("inline_opa_config")
